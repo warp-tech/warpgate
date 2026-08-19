@@ -39,6 +39,11 @@
             value: TargetKind.Rdp,
             description: 'Expose access to a Windows remote desktop',
         },
+        {
+            value: TargetKind.Redis,
+            description: 'Expose access to a Redis-compatible server',
+            experimental: true,
+        },
     ]
 </script>
 
