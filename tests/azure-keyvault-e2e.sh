@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+#
+# Provision a throwaway Azure key vault, run the Key Vault secret backend tests
+# against it, and remove everything again.
+#
+# There is no Key Vault emulator, so a real vault is the only way to exercise
+# the backend. Everything is named with one random suffix and lives in one
+# resource group. The vault's firewall only admits the public IP this script
+# runs from, and access is Entra ID RBAC only. The trap tears down on success,
+# failure and interrupt alike, and purges the vault so its name is not held by
+# soft-delete.
+#
+# Usage:   SUBSCRIPTION=<name or id> tests/azure-keyvault-e2e.sh [pytest args...]
+#          KEEP=1 ... tests/azure-keyvault-e2e.sh   # leave the resources up
+#
+set -euo pipefail
+
+# Required and never defaulted: the account's default subscription is whatever
+# was last selected, and throwaway resources should not land there by accident.
+SUBSCRIPTION="${SUBSCRIPTION:?set SUBSCRIPTION to the subscription name or id to provision in}"
+LOCATION="${LOCATION:-westeurope}"
+SUFFIX="$(python3 -c 'import secrets, string; print("".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(8)))')"
+RG="wg-kv-e2e-${SUFFIX}"
+# Vault names are 3-24 chars: letters, digits and dashes.
+VAULT="wgkv${SUFFIX}"
+SP_NAME="wg-kv-e2e-${SUFFIX}"
+SECRET_NAME="wg-ssh-password"
+OTHER_SECRET="wg-not-allowed"
+KEEP="${KEEP:-0}"
+
+SP_APP_ID=""
+VAULT_CREATED=0
+
+cleanup() {
+    local status=$?
+    if [ "$KEEP" = "1" ]; then
+        echo
+        echo "KEEP=1, leaving these in place; delete them yourself when done:"
+        echo "  az keyvault delete --name $VAULT && az keyvault purge --name $VAULT"
+        echo "  az group delete --name $RG --yes --no-wait"
+        [ -n "$SP_APP_ID" ] && echo "  az ad sp delete --id $SP_APP_ID"
+        return $status
+    fi
+    echo
+    echo "==> Tearing down"
+    # Best-effort: a failure here must not mask the test's own exit status.
+    if [ -n "$SP_APP_ID" ]; then
+        az ad sp delete --id "$SP_APP_ID" 2>/dev/null \
+            && echo "    service principal deleted" \
+            || echo "    WARNING: could not delete service principal $SP_APP_ID"
+    fi
+    if [ "$VAULT_CREATED" = "1" ]; then
+        az keyvault delete --name "$VAULT" -o none 2>/dev/null \
+            && az keyvault purge --name "$VAULT" -o none 2>/dev/null \
+            && echo "    vault $VAULT deleted and purged" \
+            || echo "    WARNING: could not delete and purge vault $VAULT"
+    fi
+    az group delete --name "$RG" --yes --no-wait 2>/dev/null \
+        && echo "    resource group $RG deletion started" \
+        || echo "    WARNING: could not delete resource group $RG"
+    return $status
+}
+trap cleanup EXIT INT TERM
+
+# Built before anything is provisioned: the tests run whatever binary is in
+# target/, so skipping this would test a stale build, or nothing at all.
+echo "==> Building warpgate"
+(cd "$(dirname "$0")/.." && cargo build -p warpgate)
+
+echo "==> Subscription"
+az account set --subscription "$SUBSCRIPTION"
+az account show --query '{name:name, id:id, user:user.name}' -o table
+TENANT_ID="$(az account show --query tenantId -o tsv)"
+
+MY_IP="$(python3 -c 'import urllib.request; print(urllib.request.urlopen("https://api.ipify.org").read().decode())')"
+
+echo
+echo "==> Creating resource group $RG in $LOCATION"
+az group create --name "$RG" --location "$LOCATION" \
+    --tags purpose=warpgate-kv-e2e ephemeral=true -o none
+
+echo "==> Creating key vault $VAULT"
+# RBAC rather than access policies, so roles are scoped like any other Azure
+# resource. No purge protection: the vault must be purgeable on teardown. The
+# firewall denies everything except this machine.
+az keyvault create \
+    --name "$VAULT" \
+    --resource-group "$RG" \
+    --location "$LOCATION" \
+    --enable-rbac-authorization true \
+    --enable-purge-protection false \
+    --retention-days 7 \
+    --default-action Deny \
+    --network-acls-ips "$MY_IP/32" \
+    --tags purpose=warpgate-kv-e2e ephemeral=true \
+    -o none
+VAULT_CREATED=1
+VAULT_SCOPE="$(az keyvault show --name "$VAULT" --query id -o tsv)"
+VAULT_URL="$(az keyvault show --name "$VAULT" --query properties.vaultUri -o tsv)"
+
+echo "==> Granting the signed-in user secret access"
+# Writing the test secrets and running the DeveloperTools mode both act as the
+# signed-in user; owning the vault does not grant data-plane access.
+CURRENT_USER_ID="$(az ad signed-in-user show --query id -o tsv)"
+az role assignment create \
+    --assignee-object-id "$CURRENT_USER_ID" \
+    --assignee-principal-type User \
+    --role "Key Vault Secrets Officer" \
+    --scope "$VAULT_SCOPE" -o none
+
+echo "==> Creating service principal $SP_NAME"
+# Read-only, which is all the backend needs.
+SP_JSON="$(az ad sp create-for-rbac \
+    --name "$SP_NAME" \
+    --role "Key Vault Secrets User" \
+    --scopes "$VAULT_SCOPE" \
+    -o json)"
+SP_APP_ID="$(echo "$SP_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin)["appId"])')"
+SP_SECRET="$(echo "$SP_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin)["password"])')"
+
+echo "==> Waiting for the role assignments to propagate"
+# Entra role assignments are eventually consistent; without this the first
+# request fails with a 403 that looks like a bug in the backend.
+sleep 45
+
+echo "==> Writing the test secrets"
+SECRET_VERSION="$(az keyvault secret set --vault-name "$VAULT" --name "$SECRET_NAME" \
+    --value hunter2 --query id -o tsv | awk -F/ '{print $NF}')"
+az keyvault secret set --vault-name "$VAULT" --name "$OTHER_SECRET" --value other -o none
+
+echo
+echo "==> Running the tests"
+export WARPGATE_AZURE_TEST_KEYVAULT_URL="$VAULT_URL"
+export WARPGATE_AZURE_TEST_SECRET_NAME="$SECRET_NAME"
+export WARPGATE_AZURE_TEST_SECRET_VERSION="$SECRET_VERSION"
+export WARPGATE_AZURE_TEST_OTHER_SECRET="$OTHER_SECRET"
+export WARPGATE_AZURE_TEST_TENANT_ID="$TENANT_ID"
+export WARPGATE_AZURE_TEST_CLIENT_ID="$SP_APP_ID"
+export WARPGATE_AZURE_TEST_CLIENT_SECRET="$SP_SECRET"
+
+cd "$(dirname "$0")"
+poetry run pytest -v --timeout 300 test_secret_backend_azure_keyvault.py "$@"
