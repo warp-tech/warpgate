@@ -2,7 +2,8 @@ use sea_orm::entity::prelude::*;
 use uuid::Uuid;
 use warpgate_common::{BackendType, SecretBackendConfig, VaultAuthConfig};
 
-/// A Vault / OpenBao server that `secret://` references resolve against.
+/// A Vault / OpenBao server or an Azure Key Vault that `secret://`
+/// references resolve against.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "secret_backends")]
 pub struct Model {
@@ -18,8 +19,8 @@ pub struct Model {
     #[sea_orm(column_type = "Json")]
     pub auth: VaultAuthConfig,
     pub tls_skip_verify: bool,
-    /// One path prefix per line (`mount/path`, or `mount/sign/role` for SSH
-    /// signing); empty allows every path.
+    /// One path prefix per line (`mount/path`, `mount/sign/role` for SSH
+    /// signing, a secret name for Azure Key Vault); empty allows every path.
     #[sea_orm(column_type = "Text")]
     pub allowed_paths: String,
 }

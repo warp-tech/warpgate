@@ -1,5 +1,6 @@
 pub mod api;
 pub mod auth;
+pub mod azure;
 mod config;
 pub mod consts;
 pub mod encryption;
@@ -15,12 +16,17 @@ mod try_macro;
 mod types;
 pub mod version;
 
+pub use azure::{
+    AzureCredentials, DeveloperToolsCredentials, ManagedIdentityCredentials,
+    ServicePrincipalCredentials, WorkloadIdentityCredentials,
+};
 pub use config::*;
 pub use error::{LoginRefusal, UserFacingReason, WarpgateError, io_connect_reason};
 pub use helpers::password_policy::{PasswordPolicy, PasswordPolicyViolation, validate_password};
 pub use secrets::{
-    BackendType, MaybeSecretRef, SecretBackendConfig, SecretError, SecretRef, SecretResolver,
-    StoredSecrets, VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth, VaultTokenAuth,
+    AzureKeyVaultAuth, BackendType, MaybeSecretRef, SecretBackendConfig, SecretError, SecretRef,
+    SecretResolver, StoredSecrets, VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth,
+    VaultTokenAuth,
 };
 pub use sso_error::SsoError;
 pub use state::GlobalParams;

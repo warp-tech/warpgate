@@ -318,7 +318,7 @@ pub fn check_document(doc: &Document) -> (Option<Resource>, Vec<Diagnostic>) {
     (Some(resource), diagnostics)
 }
 
-const MALFORMED_REFERENCE: &str = "not a valid secret://backend/mount/path#field reference";
+const MALFORMED_REFERENCE: &str = "not a valid secret://backend/path[#field] reference";
 
 /// Paths of the `secret://` references in the options that don't parse
 fn malformed_references(options: &TargetOptions) -> Vec<Path> {

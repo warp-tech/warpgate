@@ -3,7 +3,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
-use warpgate_common::{PostQuantumService, Secret, SecretError, SecretRef, SecretResolver};
+use warpgate_azure::KeyVaultBackend;
+use warpgate_common::{
+    BackendType, PostQuantumService, Secret, SecretError, SecretRef, SecretResolver,
+};
 use warpgate_common_cache::Cache;
 use warpgate_db_entities::{Parameters, SecretBackend};
 use warpgate_secrets_vault::VaultBackend;
@@ -11,11 +14,47 @@ use warpgate_tls::TlsCryptoLevel;
 
 use crate::logging::AuditEvent;
 
+enum Backend {
+    Vault(VaultBackend),
+    AzureKeyVault(KeyVaultBackend),
+}
+
+impl Backend {
+    async fn new(
+        row: &SecretBackend::Model,
+        crypto_level: TlsCryptoLevel,
+    ) -> Result<Self, SecretError> {
+        let config = row.config();
+        Ok(match row.backend_type {
+            BackendType::Vault | BackendType::OpenBao => {
+                Self::Vault(VaultBackend::new(&config, crypto_level).await?)
+            }
+            BackendType::AzureKeyVault => {
+                Self::AzureKeyVault(KeyVaultBackend::new(&config, crypto_level)?)
+            }
+        })
+    }
+
+    async fn health(&self) -> Result<(), SecretError> {
+        match self {
+            Self::Vault(b) => b.health().await,
+            Self::AzureKeyVault(b) => b.health().await,
+        }
+    }
+
+    async fn resolve(&self, reference: &SecretRef) -> Result<Secret<String>, SecretError> {
+        match self {
+            Self::Vault(b) => b.resolve(reference).await,
+            Self::AzureKeyVault(b) => b.resolve(reference).await,
+        }
+    }
+}
+
 /// Resolves references against the backends stored in the database.
 pub struct SecretBackendRegistry {
     db: DatabaseConnection,
     // Key = backend name
-    clients: Cache<String, (SecretBackend::Model, TlsCryptoLevel), Arc<VaultBackend>>,
+    clients: Cache<String, (SecretBackend::Model, TlsCryptoLevel), Arc<Backend>>,
 }
 
 impl SecretBackendRegistry {
@@ -26,7 +65,7 @@ impl SecretBackendRegistry {
         }
     }
 
-    async fn get(&self, name: &str) -> Result<Arc<VaultBackend>, SecretError> {
+    async fn get(&self, name: &str) -> Result<Arc<Backend>, SecretError> {
         let row = SecretBackend::Entity::find()
             .filter(SecretBackend::Column::Name.eq(name))
             .one(&self.db)
@@ -43,9 +82,7 @@ impl SecretBackendRegistry {
         let config = (row, crypto_level);
         self.clients
             .get_or_build(&config.0.name, &config, || async {
-                Ok(Arc::new(
-                    VaultBackend::new(&config.0.config(), crypto_level).await?,
-                ))
+                Ok(Arc::new(Backend::new(&config.0, crypto_level).await?))
             })
             .await
     }
@@ -66,11 +103,16 @@ impl SecretBackendRegistry {
         key_id: &str,
     ) -> Result<String, SecretError> {
         let result = match self.get(backend).await {
-            Ok(backend) => {
-                backend
-                    .sign_ssh_key(mount, role, public_key, principal, key_id)
-                    .await
-            }
+            Ok(backend) => match &*backend {
+                Backend::Vault(backend) => {
+                    backend
+                        .sign_ssh_key(mount, role, public_key, principal, key_id)
+                        .await
+                }
+                Backend::AzureKeyVault(_) => Err(SecretError::Backend(
+                    "Azure Key Vault backends cannot sign SSH certificates".into(),
+                )),
+            },
             Err(e) => Err(e),
         };
 

@@ -6304,7 +6304,7 @@
       },
       "AzureCredentials": {
         "type": "object",
-        "description": "How a client authenticates to Azure Storage.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "description": "How a client authenticates to Azure Storage or Key Vault.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
         "oneOf": [
           {
             "$ref": "#/components/schemas/AzureCredentials_ManagedIdentityCredentials"
@@ -6330,7 +6330,7 @@
         }
       },
       "AzureCredentials_DeveloperToolsCredentials": {
-        "description": "How a client authenticates to Azure Storage.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "description": "How a client authenticates to Azure Storage or Key Vault.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
         "allOf": [
           {
             "type": "object",
@@ -6353,7 +6353,7 @@
         ]
       },
       "AzureCredentials_ManagedIdentityCredentials": {
-        "description": "How a client authenticates to Azure Storage.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "description": "How a client authenticates to Azure Storage or Key Vault.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
         "allOf": [
           {
             "type": "object",
@@ -6376,7 +6376,7 @@
         ]
       },
       "AzureCredentials_ServicePrincipalCredentials": {
-        "description": "How a client authenticates to Azure Storage.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "description": "How a client authenticates to Azure Storage or Key Vault.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
         "allOf": [
           {
             "type": "object",
@@ -6399,7 +6399,7 @@
         ]
       },
       "AzureCredentials_WorkloadIdentityCredentials": {
-        "description": "How a client authenticates to Azure Storage.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "description": "How a client authenticates to Azure Storage or Key Vault.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
         "allOf": [
           {
             "type": "object",
@@ -6461,7 +6461,8 @@
         "type": "string",
         "enum": [
           "vault",
-          "openbao"
+          "openbao",
+          "azurekeyvault"
         ]
       },
       "BlockedIpInfo": {
@@ -7272,7 +7273,7 @@
           },
           "reference": {
             "type": "string",
-            "description": "A `secret://backend/mount/path#field` reference; the field must resolve to\na private key in OpenSSH or PKCS#8 PEM format.",
+            "description": "A `secret://` reference that must resolve to\na private key in OpenSSH or PKCS#8 PEM format.",
             "maxLength": 1024
           },
           "is_default": {
@@ -9336,6 +9337,7 @@
       },
       "SecretBackendAuth": {
         "type": "object",
+        "description": "How a backend signs in. `Azure` is for Azure Key Vault backends, the\nothers for Vault / OpenBao.",
         "oneOf": [
           {
             "$ref": "#/components/schemas/SecretBackendAuth_VaultTokenAuth"
@@ -9345,6 +9347,9 @@
           },
           {
             "$ref": "#/components/schemas/SecretBackendAuth_VaultKubernetesAuth"
+          },
+          {
+            "$ref": "#/components/schemas/SecretBackendAuth_AzureKeyVaultAuth"
           }
         ],
         "discriminator": {
@@ -9352,11 +9357,13 @@
           "mapping": {
             "Token": "#/components/schemas/SecretBackendAuth_VaultTokenAuth",
             "AppRole": "#/components/schemas/SecretBackendAuth_VaultAppRoleAuth",
-            "Kubernetes": "#/components/schemas/SecretBackendAuth_VaultKubernetesAuth"
+            "Kubernetes": "#/components/schemas/SecretBackendAuth_VaultKubernetesAuth",
+            "Azure": "#/components/schemas/SecretBackendAuth_AzureKeyVaultAuth"
           }
         }
       },
       "SecretBackendAuth_VaultAppRoleAuth": {
+        "description": "How a backend signs in. `Azure` is for Azure Key Vault backends, the\nothers for Vault / OpenBao.",
         "allOf": [
           {
             "type": "object",
@@ -9379,6 +9386,7 @@
         ]
       },
       "SecretBackendAuth_VaultKubernetesAuth": {
+        "description": "How a backend signs in. `Azure` is for Azure Key Vault backends, the\nothers for Vault / OpenBao.",
         "allOf": [
           {
             "type": "object",
@@ -9401,6 +9409,7 @@
         ]
       },
       "SecretBackendAuth_VaultTokenAuth": {
+        "description": "How a backend signs in. `Azure` is for Azure Key Vault backends, the\nothers for Vault / OpenBao.",
         "allOf": [
           {
             "type": "object",
@@ -9460,7 +9469,7 @@
           },
           "allowed_paths": {
             "type": "array",
-            "description": "Path prefixes the backend may be used for, matched on whole segments:\n`mount/path` for KV secrets, `mount/sign/role` for SSH certificate\nsigning. Empty allows any.",
+            "description": "Path prefixes the backend may be used for, matched on whole segments:\n`mount/path` for KV secrets, `mount/sign/role` for SSH certificate\nsigning, a secret name for Azure Key Vault. Empty allows any.",
             "default": [],
             "items": {
               "type": "string",
@@ -11935,6 +11944,42 @@
       "WorkloadIdentityCredentials": {
         "type": "object",
         "title": "WorkloadIdentityCredentials"
+      },
+      "AzureKeyVaultAuth": {
+        "type": "object",
+        "title": "AzureKeyVaultAuth",
+        "description": "Entra ID sign-in for an Azure Key Vault backend",
+        "required": [
+          "credentials"
+        ],
+        "properties": {
+          "credentials": {
+            "$ref": "#/components/schemas/AzureCredentials"
+          }
+        }
+      },
+      "SecretBackendAuth_AzureKeyVaultAuth": {
+        "description": "How a backend signs in. `Azure` is for Azure Key Vault backends, the\nothers for Vault / OpenBao.",
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "method"
+            ],
+            "properties": {
+              "method": {
+                "type": "string",
+                "enum": [
+                  "Azure"
+                ],
+                "example": "Azure"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/AzureKeyVaultAuth"
+          }
+        ]
       }
     },
     "securitySchemes": {

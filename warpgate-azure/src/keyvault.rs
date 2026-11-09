@@ -1,0 +1,252 @@
+use std::future::Future;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use azure_core::http::StatusCode;
+use azure_security_keyvault_secrets::models::{
+    SecretClientGetSecretOptions, SecretClientListSecretPropertiesOptions,
+};
+use azure_security_keyvault_secrets::{SecretClient, SecretClientOptions};
+use futures::TryStreamExt;
+use tracing::info;
+use warpgate_common::secrets::path_allowed;
+use warpgate_common::{
+    Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, VaultAuthConfig,
+};
+use warpgate_tls::TlsCryptoLevel;
+
+use crate::blob::client_options;
+use crate::credentials::token_credential;
+
+/// Bounds every Key Vault round-trip, sign-in included, so a stalled endpoint
+/// fails a connection attempt instead of holding it.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Resolves `secret://backend/name[/version]` against one Azure Key Vault.
+pub struct KeyVaultBackend {
+    name: String,
+    client: SecretClient,
+    /// Secret names this backend may be asked for, empty = any.
+    allowed_paths: Vec<String>,
+}
+
+impl KeyVaultBackend {
+    pub fn new(
+        config: &SecretBackendConfig,
+        crypto_level: TlsCryptoLevel,
+    ) -> Result<Self, SecretError> {
+        let VaultAuthConfig::Azure(auth) = &config.auth else {
+            return Err(SecretError::Backend(
+                "an Azure Key Vault backend signs in with Azure credentials".into(),
+            ));
+        };
+        if !config.address.starts_with("https://") {
+            return Err(SecretError::Backend(
+                "the Key Vault URL must use https".into(),
+            ));
+        }
+        let client_options = client_options(crypto_level)
+            .map_err(|e| SecretError::Backend(format!("Key Vault client: {e}")))?;
+        let credential = token_credential(&auth.credentials, &client_options)
+            .map_err(|e| SecretError::Backend(format!("Azure credentials: {e}")))?;
+        let options = SecretClientOptions {
+            client_options,
+            ..Default::default()
+        };
+        let client = SecretClient::new(&config.address, credential, Some(options))
+            .map_err(|e| SecretError::Backend(format!("create Key Vault client: {e}")))?;
+
+        info!(address = %config.address, name = %config.name, "Azure Key Vault backend initialised");
+        Ok(Self {
+            name: config.name.clone(),
+            client,
+            allowed_paths: config.allowed_paths.clone(),
+        })
+    }
+
+    /// Lists one page of secret names, which proves the vault is reachable and
+    /// signs Warpgate in. A 403 still proves both: access may be granted per
+    /// secret rather than on the vault, and resolving a reference checks it.
+    pub async fn health(&self) -> Result<(), SecretError> {
+        let options = SecretClientListSecretPropertiesOptions {
+            maxresults: Some(1),
+            ..Default::default()
+        };
+        let result = timed(async {
+            self.client
+                .list_secret_properties(Some(options))?
+                .into_pages()
+                .try_next()
+                .await
+        })
+        .await?;
+        match result {
+            Ok(_) => Ok(()),
+            Err(e) if e.http_status() == Some(StatusCode::Forbidden) => Ok(()),
+            Err(e) => Err(SecretError::Backend(format!("Key Vault check: {e}"))),
+        }
+    }
+}
+
+#[async_trait]
+impl SecretResolver for KeyVaultBackend {
+    async fn resolve(&self, reference: &SecretRef) -> Result<Secret<String>, SecretError> {
+        let (name, version) = secret_location(reference)?;
+        if !path_allowed(&self.allowed_paths, &reference.path) {
+            return Err(SecretError::PathNotAllowed {
+                backend: self.name.clone(),
+                path: reference.path.clone(),
+            });
+        }
+
+        let options = SecretClientGetSecretOptions {
+            secret_version: version.map(str::to_owned),
+            ..Default::default()
+        };
+        let secret = timed(async {
+            self.client
+                .get_secret(name, Some(options))
+                .await?
+                .into_model()
+        })
+        .await?
+        .map_err(|e| match e.http_status() {
+            Some(StatusCode::NotFound) => SecretError::NotFound {
+                path: reference.path.clone(),
+            },
+            _ => SecretError::Backend(format!("Key Vault read {}: {e}", reference.path)),
+        })?;
+
+        secret
+            .value
+            .map(Secret::new)
+            .ok_or_else(|| SecretError::NotFound {
+                path: reference.path.clone(),
+            })
+    }
+}
+
+async fn timed<T>(request: impl Future<Output = T>) -> Result<T, SecretError> {
+    tokio::time::timeout(REQUEST_TIMEOUT, request)
+        .await
+        .map_err(|_| SecretError::Backend("Key Vault did not answer in time".into()))
+}
+
+/// `name[/version]`, without a field. Both are interpolated into the request
+/// path, so they are held to the characters Key Vault allows.
+fn secret_location(reference: &SecretRef) -> Result<(&str, Option<&str>), SecretError> {
+    let invalid = || SecretError::InvalidRef(reference.to_string());
+    if reference.field.is_some() {
+        return Err(invalid());
+    }
+    let (name, version) = match reference.path.split_once('/') {
+        Some((name, version)) => (name, Some(version)),
+        None => (&*reference.path, None),
+    };
+    let name_ok = name.len() <= 127 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let version_ok = version.is_none_or(|v| v.chars().all(|c| c.is_ascii_alphanumeric()));
+    if !name_ok || !version_ok {
+        return Err(invalid());
+    }
+    Ok((name, version))
+}
+
+#[cfg(test)]
+mod tests {
+    use warpgate_common::{AzureCredentials, AzureKeyVaultAuth, StoredSecret, VaultTokenAuth};
+
+    use super::*;
+
+    fn location(raw: &str) -> Result<(String, Option<String>), SecretError> {
+        let reference: SecretRef = raw.parse().unwrap();
+        secret_location(&reference)
+            .map(|(name, version)| (name.to_owned(), version.map(str::to_owned)))
+    }
+
+    #[test]
+    fn references_name_a_secret_and_optionally_a_version() {
+        assert_eq!(
+            location("secret://kv/db-password").unwrap(),
+            ("db-password".into(), None)
+        );
+        assert_eq!(
+            location("secret://kv/db-password/0f1e2d3c").unwrap(),
+            ("db-password".into(), Some("0f1e2d3c".into()))
+        );
+    }
+
+    #[test]
+    fn vault_shaped_or_unsafe_references_are_rejected() {
+        for raw in [
+            "secret://kv/db-password#field",
+            "secret://kv/db/v1/extra",
+            "secret://kv/db_password",
+            "secret://kv/db.password",
+            "secret://kv/db/v-1",
+            &format!("secret://kv/{}", "a".repeat(128)),
+        ] {
+            assert!(
+                matches!(location(raw), Err(SecretError::InvalidRef(_))),
+                "{raw}"
+            );
+        }
+    }
+
+    fn config(address: &str, auth: VaultAuthConfig) -> SecretBackendConfig {
+        SecretBackendConfig {
+            name: "kv".into(),
+            address: address.into(),
+            namespace: None,
+            auth,
+            tls_skip_verify: false,
+            allowed_paths: vec!["db-password".into()],
+        }
+    }
+
+    fn azure() -> VaultAuthConfig {
+        VaultAuthConfig::Azure(AzureKeyVaultAuth {
+            credentials: AzureCredentials::ManagedIdentity(Default::default()),
+        })
+    }
+
+    #[test]
+    fn needs_azure_credentials_and_https() {
+        let token = VaultAuthConfig::Token(VaultTokenAuth {
+            token: StoredSecret::default(),
+        });
+        assert!(
+            KeyVaultBackend::new(
+                &config("https://v.vault.azure.net", token),
+                TlsCryptoLevel::Normal
+            )
+            .is_err()
+        );
+        assert!(
+            KeyVaultBackend::new(
+                &config("http://v.vault.azure.net", azure()),
+                TlsCryptoLevel::Normal
+            )
+            .is_err()
+        );
+    }
+
+    /// Checked before any request, so this needs no vault.
+    #[tokio::test]
+    async fn names_outside_allowed_paths_are_refused() {
+        let backend = KeyVaultBackend::new(
+            &config("https://v.vault.azure.net", azure()),
+            TlsCryptoLevel::Normal,
+        )
+        .unwrap();
+        for raw in ["secret://kv/db-password-admin", "secret://kv/other"] {
+            let reference: SecretRef = raw.parse().unwrap();
+            assert!(
+                matches!(
+                    backend.resolve(&reference).await,
+                    Err(SecretError::PathNotAllowed { .. })
+                ),
+                "{raw}"
+            );
+        }
+    }
+}
