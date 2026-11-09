@@ -8,6 +8,7 @@ use vaultrs::api::ssh::requests::SignSSHKeyRequest;
 use vaultrs::api::ssh::responses::SignSSHKeyResponse;
 use vaultrs::client::{Client, VaultClient, VaultClientSettingsBuilder};
 use vaultrs::error::ClientError;
+use warpgate_common::secrets::path_allowed;
 use warpgate_common::{
     Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, StoredSecret,
     VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth, VaultTokenAuth,
@@ -161,9 +162,9 @@ impl VaultBackend {
         }
     }
 
-    async fn read_kv(&self, reference: &SecretRef) -> Result<SecretDataMap, ClientError> {
+    async fn read_kv(&self, entry: &KvEntry<'_>) -> Result<SecretDataMap, ClientError> {
         let client = self.client.read().await;
-        vaultrs::kv2::read::<SecretDataMap>(&*client, &reference.mount, &reference.path).await
+        vaultrs::kv2::read::<SecretDataMap>(&*client, entry.mount, entry.path).await
     }
 
     /// Re-logs in after a denied read, at most once per [`REAUTH_MIN_INTERVAL`].
@@ -260,44 +261,49 @@ impl VaultBackend {
 #[async_trait]
 impl SecretResolver for VaultBackend {
     async fn resolve(&self, reference: &SecretRef) -> Result<Secret<String>, SecretError> {
-        self.assert_path_allowed(reference.kv_path())?;
+        let entry = KvEntry::of(reference)?;
+        self.assert_path_allowed(reference.path.clone())?;
 
-        let data = match self.read_kv(reference).await {
+        let data = match self.read_kv(&entry).await {
             Ok(data) => data,
             Err(ClientError::APIError { code: 403, .. }) if self.reauthenticate().await? => self
-                .read_kv(reference)
+                .read_kv(&entry)
                 .await
                 .map_err(|e| read_error(reference, e))?,
             Err(e) => return Err(read_error(reference, e)),
         };
 
-        data.get(&reference.field)
+        data.get(entry.field)
             .map(|v| Secret::new(value_to_string(v)))
             .ok_or_else(|| SecretError::NotFound {
-                path: reference.kv_path(),
+                path: reference.path.clone(),
             })
     }
 }
 
-/// Prefixes match whole path segments: `secret/app` covers `secret/app/db`
-/// but not `secret/apple`.
-fn path_allowed(allowed: &[String], path: &str) -> bool {
-    allowed.is_empty()
-        || allowed.iter().any(|prefix| {
-            let prefix = prefix.trim_end_matches('/');
-            path == prefix
-                || path
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
+/// Where a reference points in a KV v2 engine: `mount/path#field`.
+struct KvEntry<'a> {
+    mount: &'a str,
+    /// The entry within the mount, without the `data/` segment
+    path: &'a str,
+    field: &'a str,
+}
+
+impl<'a> KvEntry<'a> {
+    fn of(reference: &'a SecretRef) -> Result<Self, SecretError> {
+        let invalid = || SecretError::InvalidRef(reference.to_string());
+        let (mount, path) = reference.path.split_once('/').ok_or_else(invalid)?;
+        let field = reference.field.as_deref().ok_or_else(invalid)?;
+        Ok(Self { mount, path, field })
+    }
 }
 
 fn read_error(reference: &SecretRef, error: ClientError) -> SecretError {
     match error {
         ClientError::APIError { code: 404, .. } => SecretError::NotFound {
-            path: reference.kv_path(),
+            path: reference.path.clone(),
         },
-        other => SecretError::Backend(format!("KV v2 read {}: {other}", reference.kv_path())),
+        other => SecretError::Backend(format!("KV v2 read {}: {other}", reference.path)),
     }
 }
 
@@ -447,6 +453,9 @@ async fn authenticate(
             use_token(client, &info.client_token)?;
             Ok(Some(Duration::from_secs(info.lease_duration)))
         }
+        VaultAuthConfig::Azure(_) => Err(SecretError::Backend(
+            "Azure credentials only apply to Azure Key Vault backends".into(),
+        )),
     }
 }
 
@@ -473,15 +482,20 @@ mod tests {
     }
 
     #[test]
-    fn allowed_paths_match_whole_segments() {
-        let allowed = vec!["secret/app".to_string(), "kv/team/".to_string()];
-        assert!(path_allowed(&allowed, "secret/app"));
-        assert!(path_allowed(&allowed, "secret/app/db"));
-        assert!(path_allowed(&allowed, "kv/team/x"));
-        assert!(!path_allowed(&allowed, "secret/apple"));
-        assert!(!path_allowed(&allowed, "secret/app-admin/db"));
-        assert!(!path_allowed(&allowed, "kv/teams/x"));
-        assert!(path_allowed(&[], "anything/at/all"));
+    fn kv_entry_needs_a_mount_and_a_field() {
+        let r = reference("kv/prod/app");
+        let entry = KvEntry::of(&r).unwrap();
+        assert_eq!(
+            (entry.mount, entry.path, entry.field),
+            ("kv", "prod/app", "f")
+        );
+        for raw in ["secret://b/kv/app", "secret://b/app#f"] {
+            let r: SecretRef = raw.parse().unwrap();
+            assert!(
+                matches!(KvEntry::of(&r), Err(SecretError::InvalidRef(_))),
+                "{raw}"
+            );
+        }
     }
 
     #[test]

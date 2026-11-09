@@ -11,9 +11,9 @@ spec:
 apiVersion: warpgate/v1
 kind: SshClientKey
 metadata:
-  name: no-field
+  name: empty-field
 spec:
-  private_key: secret://vault/kv/ssh
+  private_key: secret://vault/kv/ssh#
 ---
 apiVersion: warpgate/v1
 kind: Target

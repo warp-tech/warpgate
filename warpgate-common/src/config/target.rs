@@ -962,9 +962,8 @@ mod tests {
     fn reference() -> MaybeSecretRef {
         SecretRef {
             backend: "vault-prod".into(),
-            mount: "secret".into(),
-            path: "db".into(),
-            field: "password".into(),
+            path: "secret/db".into(),
+            field: Some("password".into()),
         }
         .into()
     }

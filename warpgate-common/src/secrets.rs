@@ -11,11 +11,11 @@ use sea_orm::{DeriveActiveEnum, EnumIter, FromJsonQueryResult};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::encryption::EncryptionError;
-use crate::{Secret, StoredSecret, UserFacingReason, WarpgateError};
+use crate::{AzureCredentials, Secret, StoredSecret, UserFacingReason, WarpgateError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
-    #[error("invalid secret reference '{0}': expected format secret://backend/mount/path#field")]
+    #[error("invalid secret reference '{0}': expected format secret://backend/path[#field]")]
     InvalidRef(String),
     #[error("secret backend '{backend}' is not configured")]
     BackendNotConfigured { backend: String },
@@ -74,6 +74,8 @@ pub enum BackendType {
     Vault,
     #[sea_orm(string_value = "openbao")]
     OpenBao,
+    #[sea_orm(string_value = "azurekeyvault")]
+    AzureKeyVault,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Object)]
@@ -102,6 +104,14 @@ pub struct VaultKubernetesAuth {
     pub mount: Option<String>,
 }
 
+/// Entra ID sign-in for an Azure Key Vault backend
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Object)]
+pub struct AzureKeyVaultAuth {
+    pub credentials: AzureCredentials,
+}
+
+/// How a backend signs in. `Azure` is for Azure Key Vault backends, the
+/// others for Vault / OpenBao.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Union, FromJsonQueryResult)]
 #[serde(tag = "method")]
 #[oai(rename = "SecretBackendAuth", discriminator_name = "method", one_of)]
@@ -109,6 +119,7 @@ pub enum VaultAuthConfig {
     Token(VaultTokenAuth),
     AppRole(VaultAppRoleAuth),
     Kubernetes(VaultKubernetesAuth),
+    Azure(AzureKeyVaultAuth),
 }
 
 impl VaultAuthConfig {
@@ -118,6 +129,7 @@ impl VaultAuthConfig {
             Self::Token(auth) => Some(&auth.token),
             Self::AppRole(auth) => Some(&auth.secret_id),
             Self::Kubernetes(_) => None,
+            Self::Azure(auth) => auth.credentials.stored_secret(),
         }
     }
 
@@ -126,7 +138,13 @@ impl VaultAuthConfig {
             Self::Token(auth) => Some(&mut auth.token),
             Self::AppRole(auth) => Some(&mut auth.secret_id),
             Self::Kubernetes(_) => None,
+            Self::Azure(auth) => auth.credentials.stored_secret_mut(),
         }
+    }
+
+    /// Whether this sign-in method belongs to the given kind of backend
+    pub const fn fits(&self, backend_type: BackendType) -> bool {
+        matches!(self, Self::Azure(_)) == matches!(backend_type, BackendType::AzureKeyVault)
     }
 }
 
@@ -144,38 +162,45 @@ pub struct SecretBackendConfig {
     pub auth: VaultAuthConfig,
     pub tls_skip_verify: bool,
     /// Path prefixes the backend may be used for, empty = any: `mount/path`
-    /// for a KV read, `mount/sign/role` for SSH certificate signing
+    /// for a KV read, `mount/sign/role` for SSH certificate signing, the
+    /// secret name for Azure Key Vault
     pub allowed_paths: Vec<String>,
+}
+
+/// Prefixes match whole path segments: `secret/app` covers `secret/app/db`
+/// but not `secret/apple`.
+pub fn path_allowed(allowed: &[String], path: &str) -> bool {
+    allowed.is_empty()
+        || allowed.iter().any(|prefix| {
+            let prefix = prefix.trim_end_matches('/');
+            path == prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
 }
 
 pub const REFERENCE_SCHEME: &str = "secret://";
 
-/// `secret://backend/mount/path#field`: one field of an entry in a KV v2
-/// engine of one of the configured backends.
+/// `secret://backend/path[#field]`, a secret in one of the configured
+/// backends. What the path and field mean is up to the backend: Vault reads
+/// `#field` of the entry at `mount/path` in a KV v2 engine, Azure Key Vault
+/// reads the secret `name[/version]` and takes no field.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SecretRef {
     pub backend: String,
-    /// The KV v2 engine's mount point
-    pub mount: String,
-    /// The entry within the mount, without the `data/` segment
+    /// One or more `/`-separated segments
     pub path: String,
-    /// The entry field holding the value
-    pub field: String,
-}
-
-impl SecretRef {
-    pub fn kv_path(&self) -> String {
-        format!("{}/{}", self.mount, self.path)
-    }
+    pub field: Option<String>,
 }
 
 impl fmt::Display for SecretRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{REFERENCE_SCHEME}{}/{}/{}#{}",
-            self.backend, self.mount, self.path, self.field
-        )
+        write!(f, "{REFERENCE_SCHEME}{}/{}", self.backend, self.path)?;
+        if let Some(field) = &self.field {
+            write!(f, "#{field}")?;
+        }
+        Ok(())
     }
 }
 
@@ -197,20 +222,19 @@ impl FromStr for SecretRef {
         let (backend, rest) = rest.split_once('/').ok_or_else(invalid)?;
         validate_backend_name(backend)?;
 
-        let (kv_path, field) = rest.split_once('#').ok_or_else(invalid)?;
-        let (mount, path) = kv_path.split_once('/').ok_or_else(invalid)?;
-        if !is_valid_kv_segment(mount)
-            || !path.split('/').all(is_valid_kv_segment)
-            || field.is_empty()
-        {
+        let (path, field) = match rest.split_once('#') {
+            Some((_, "")) => return Err(invalid()),
+            Some((path, field)) => (path, Some(field.to_string())),
+            None => (rest, None),
+        };
+        if !path.split('/').all(is_valid_kv_segment) {
             return Err(invalid());
         }
 
         Ok(Self {
             backend: backend.to_string(),
-            mount: mount.to_string(),
             path: path.to_string(),
-            field: field.to_string(),
+            field,
         })
     }
 }
@@ -405,7 +429,7 @@ impl schemars::JsonSchema for MaybeSecretRef {
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
             "type": "string",
-            "description": "A literal value, or a reference to one: secret://backend/mount/path#field",
+            "description": "A literal value, or a reference to one: secret://backend/path[#field]",
         })
     }
 }
@@ -532,15 +556,59 @@ mod tests {
     const REFERENCE: &str = "secret://vault-prod/secret/db#password";
 
     #[test]
-    fn parses_backend_mount_path_and_field() {
+    fn parses_backend_path_and_field() {
         let r: SecretRef = "secret://vault-prod/kv/prod/myapp#password"
             .parse()
             .unwrap();
         assert_eq!(r.backend, "vault-prod");
-        assert_eq!(r.mount, "kv");
-        assert_eq!(r.path, "prod/myapp");
-        assert_eq!(r.kv_path(), "kv/prod/myapp");
-        assert_eq!(r.field, "password");
+        assert_eq!(r.path, "kv/prod/myapp");
+        assert_eq!(r.field.as_deref(), Some("password"));
+    }
+
+    #[test]
+    fn field_is_optional() {
+        let r: SecretRef = "secret://kv-prod/db-password".parse().unwrap();
+        assert_eq!(r.path, "db-password");
+        assert_eq!(r.field, None);
+        let r: SecretRef = "secret://kv-prod/db-password/0123abcd".parse().unwrap();
+        assert_eq!(r.path, "db-password/0123abcd");
+    }
+
+    #[test]
+    fn allowed_paths_match_whole_segments() {
+        let allowed = vec!["secret/app".to_string(), "kv/team/".to_string()];
+        assert!(path_allowed(&allowed, "secret/app"));
+        assert!(path_allowed(&allowed, "secret/app/db"));
+        assert!(path_allowed(&allowed, "kv/team/x"));
+        assert!(!path_allowed(&allowed, "secret/apple"));
+        assert!(!path_allowed(&allowed, "secret/app-admin/db"));
+        assert!(!path_allowed(&allowed, "kv/teams/x"));
+        assert!(path_allowed(&[], "anything/at/all"));
+    }
+
+    #[test]
+    fn auth_methods_fit_their_backend_type() {
+        let azure = VaultAuthConfig::Azure(AzureKeyVaultAuth {
+            credentials: AzureCredentials::WorkloadIdentity(Default::default()),
+        });
+        let token = VaultAuthConfig::Token(VaultTokenAuth {
+            token: StoredSecret::default(),
+        });
+        assert!(azure.fits(BackendType::AzureKeyVault));
+        assert!(!azure.fits(BackendType::Vault));
+        assert!(token.fits(BackendType::OpenBao));
+        assert!(!token.fits(BackendType::AzureKeyVault));
+    }
+
+    /// Pins the stored form of the Azure sign-in, which lives in a JSON column.
+    #[test]
+    fn azure_auth_stored_form() {
+        let json = r#"{"method":"Azure","credentials":{"mode":"ServicePrincipal","tenant_id":"t","client_id":"c","client_secret":"s"}}"#;
+        let mut auth: VaultAuthConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_string(&auth).unwrap(), json);
+        assert_eq!(auth.secret().unwrap().stored_value(), "s");
+        auth.redact();
+        assert_eq!(auth.secret().unwrap().stored_value(), "");
     }
 
     #[test]
@@ -550,7 +618,6 @@ mod tests {
             "://vault-prod/secret/myapp",
             "secret://vault-prod",
             "secret://vault-prod/",
-            "secret://vault-prod/secret",
             "secret://vault-prod/secret/",
             "secret://vault-prod//myapp#password",
             "secret://vault-prod/secret//myapp#password",
@@ -562,7 +629,6 @@ mod tests {
             "secret://vault-prod/secret/my%2fapp#password",
             "secret://vault-prod/secret/myapp?version=1#password",
             "secret://vault-prod/secret/my\\app#password",
-            "secret://vault-prod/secret/myapp",
             "secret://vault-prod/secret/myapp#",
             "vault://vault-prod/secret/myapp",
         ] {
@@ -594,7 +660,12 @@ mod tests {
 
     #[test]
     fn display_round_trips() {
-        for raw in ["secret://vault-prod/kv/a/b#c", REFERENCE] {
+        for raw in [
+            "secret://vault-prod/kv/a/b#c",
+            REFERENCE,
+            "secret://kv/name",
+            "secret://kv/name/version",
+        ] {
             assert_eq!(SecretRef::from_str(raw).unwrap().to_string(), raw);
         }
     }

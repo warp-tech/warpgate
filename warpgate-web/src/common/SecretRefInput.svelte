@@ -132,14 +132,22 @@
     let draftPath = $state('')
     let draftKey = $state('')
 
+    // Key Vault secrets are a single value: the path is `name[/version]` and
+    // there is no field.
+    let keyVault = $derived(
+        backends.find(b => b.name === draftBackend)?.backendType ===
+            'azurekeyvault',
+    )
     let draft = $derived(
         composeSecretRef({
             backend: draftBackend,
             path: draftPath,
-            key: draftKey,
+            key: keyVault ? '' : draftKey,
         }),
     )
-    let complete = $derived(Boolean(draftBackend && draftPath && draftKey))
+    let complete = $derived(
+        Boolean(draftBackend && draftPath && (keyVault || draftKey)),
+    )
     let sharedWith = $derived(
         (usage.find(u => u.reference === draft)?.usages ?? []).filter(
             u => !dequal(intendedUsage, u),
@@ -301,23 +309,33 @@
                 </div>
             {/if}
         </FormGroup>
-        <FormGroup
-            floating
-            label="Path (mount/path, KV v2, without the data/ segment)"
-        >
-            <input
-                class="form-control font-monospace"
-                placeholder="secret/myapp"
-                bind:value={draftPath}
+        {#if keyVault}
+            <FormGroup floating label="Secret name (name or name/version)">
+                <input
+                    class="form-control font-monospace"
+                    placeholder="db-password"
+                    bind:value={draftPath}
+                >
+            </FormGroup>
+        {:else}
+            <FormGroup
+                floating
+                label="Path (mount/path, KV v2, without the data/ segment)"
             >
-        </FormGroup>
-        <FormGroup floating label="Field">
-            <input
-                class="form-control font-monospace"
-                placeholder="password"
-                bind:value={draftKey}
-            >
-        </FormGroup>
+                <input
+                    class="form-control font-monospace"
+                    placeholder="secret/myapp"
+                    bind:value={draftPath}
+                >
+            </FormGroup>
+            <FormGroup floating label="Field">
+                <input
+                    class="form-control font-monospace"
+                    placeholder="password"
+                    bind:value={draftKey}
+                >
+            </FormGroup>
+        {/if}
         {#if sharedWith.length}
             <div class="form-text">
                 Also used by

@@ -107,7 +107,7 @@ pub struct SecretBackendRequest {
     pub tls_skip_verify: bool,
     /// Path prefixes the backend may be used for, matched on whole segments:
     /// `mount/path` for KV secrets, `mount/sign/role` for SSH certificate
-    /// signing. Empty allows any.
+    /// signing, a secret name for Azure Key Vault. Empty allows any.
     #[oai(default, validator(max_items = 256, max_length = 1024))]
     pub allowed_paths: Vec<String>,
 }
@@ -264,6 +264,18 @@ fn update_active_model(
     existing: Option<&SecretBackend::Model>,
 ) -> Result<(), WarpgateError> {
     validate_backend_name(&body.name)?;
+    if !body.auth.fits(body.backend_type) {
+        return Err(WarpgateError::InvalidRequest(
+            "This authentication method does not apply to this backend type".into(),
+        ));
+    }
+    if body.backend_type == BackendType::AzureKeyVault
+        && (body.namespace.is_some() || body.tls_skip_verify)
+    {
+        return Err(WarpgateError::InvalidRequest(
+            "Azure Key Vault backends take no namespace and always verify TLS".into(),
+        ));
+    }
 
     // A blank login secret keeps the stored one. A caller must not be able to
     // redirect it to another server or to an unverified connection
@@ -628,6 +640,9 @@ mod tests {
     use warpgate_common::secrets::{
         BackendType, VaultAppRoleAuth, VaultAuthConfig, VaultTokenAuth,
     };
+    use warpgate_common::{
+        AzureCredentials, AzureKeyVaultAuth, VaultKubernetesAuth, WarpgateError,
+    };
     use warpgate_db_entities::SecretBackend;
 
     use super::{SecretBackendRequest, update_active_model};
@@ -728,5 +743,52 @@ mod tests {
             None
         );
         assert_eq!(update(&stored, |_| {}), None);
+    }
+
+    fn request(backend_type: BackendType, auth: VaultAuthConfig) -> SecretBackendRequest {
+        SecretBackendRequest {
+            name: "b".into(),
+            backend_type,
+            address: "https://v.vault.azure.net".into(),
+            namespace: None,
+            auth,
+            tls_skip_verify: false,
+            allowed_paths: vec![],
+        }
+    }
+
+    fn azure() -> VaultAuthConfig {
+        VaultAuthConfig::Azure(AzureKeyVaultAuth {
+            credentials: AzureCredentials::ManagedIdentity(Default::default()),
+        })
+    }
+
+    fn kubernetes() -> VaultAuthConfig {
+        VaultAuthConfig::Kubernetes(VaultKubernetesAuth {
+            role: "r".into(),
+            mount: None,
+        })
+    }
+
+    fn apply(body: &SecretBackendRequest) -> Result<(), WarpgateError> {
+        update_active_model(&mut Default::default(), body, None)
+    }
+
+    #[test]
+    fn auth_method_must_match_the_backend_type() {
+        assert!(apply(&request(BackendType::AzureKeyVault, azure())).is_ok());
+        assert!(apply(&request(BackendType::Vault, kubernetes())).is_ok());
+        assert!(apply(&request(BackendType::Vault, azure())).is_err());
+        assert!(apply(&request(BackendType::AzureKeyVault, kubernetes())).is_err());
+    }
+
+    #[test]
+    fn key_vault_takes_no_namespace_or_tls_skip() {
+        let mut body = request(BackendType::AzureKeyVault, azure());
+        body.namespace = Some("ns".into());
+        assert!(apply(&body).is_err());
+        let mut body = request(BackendType::AzureKeyVault, azure());
+        body.tls_skip_verify = true;
+        assert!(apply(&body).is_err());
     }
 }

@@ -158,7 +158,7 @@
       "type": "object"
     },
     "MaybeSecretRef": {
-      "description": "A literal value, or a reference to one: secret://backend/mount/path#field",
+      "description": "A literal value, or a reference to one: secret://backend/path[#field]",
       "type": "string"
     },
     "Metadata": {
