@@ -152,7 +152,7 @@ async fn exec<S: StatementBuilder>(db: &DatabaseTransaction, stmt: &S) -> Result
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use sea_orm::{ConnectionTrait, Database, DatabaseConnection, Statement};
-    use sea_orm_migration::MigratorTrait;
+    use sea_orm_migration::{MigrationName, MigratorTrait};
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 
     use crate::Migrator;
@@ -188,7 +188,15 @@ mod tests {
         Migrator::up(&db, None).await.unwrap();
         assert_eq!(emails(&db).await, [None, Some("a@b".into())]);
 
-        Migrator::down(&db, Some(1)).await.unwrap();
+        // Roll back this migration and any added after it.
+        let after = Migrator::migrations()
+            .iter()
+            .rev()
+            .take_while(|m| m.name() != "m00104_ticket_origin")
+            .count();
+        Migrator::down(&db, Some(u32::try_from(after).unwrap()))
+            .await
+            .unwrap();
         assert_eq!(emails(&db).await, [Some(String::new()), Some("a@b".into())]);
     }
 }
