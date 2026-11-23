@@ -15,8 +15,14 @@
 //!   upgrade passes once they stop changing, so motion stays light and still content
 //!   ends up sharp.
 //!
+//! * The frames-in-flight window and the first-pass quality follow the measured
+//!   frame-acknowledgement delay (see [`LinkControl`]). Cellular operators buffer deeply:
+//!   sending as fast as TCP allows makes acknowledgements arrive a second late, so the
+//!   encoder backs off as soon as queueing delay builds up.
+//!
 //! Viewers that don't open the EGFX channel keep receiving legacy bitmap updates.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError, mpsc as std_mpsc};
 use std::time::{Duration, Instant};
@@ -48,9 +54,17 @@ const TILE_BYTES: usize = TILE * TILE * 4;
 const CODEC_CONTEXT_ID: u32 = 1;
 /// Upper bound for one RLGR-encoded component of a 64x64 tile.
 const COMPONENT_BUF: usize = 16 * 1024;
-/// Frames the viewer may leave unacknowledged before the encoder holds back. The
-/// library default (3) caps the frame rate at about 3 / RTT on high-latency links.
-const MAX_FRAMES_IN_FLIGHT: u32 = 8;
+/// Upper bound for the frames-in-flight window chosen by [`LinkControl`].
+const MAX_FRAMES_IN_FLIGHT: f32 = 16.0;
+/// Starting frames-in-flight window, before any round-trip measurement.
+const INITIAL_FRAMES_IN_FLIGHT: f32 = 4.0;
+/// How often [`LinkControl`] re-evaluates the link.
+const ADAPT_EVERY: Duration = Duration::from_millis(200);
+/// [`LinkControl`] baseline: the lowest smoothed RTT over this many adapt ticks (30 s).
+const BASELINE_TICKS: usize = 150;
+/// Queueing delay tolerated above the baseline before backing off: half the baseline,
+/// at least this much.
+const MIN_QUEUE_ALLOWANCE_MS: f32 = 80.0;
 /// A change touching at most this many tiles is sent at full quality right away.
 const SMALL_CHANGE_TILES: usize = 24;
 /// How long a reduced-quality tile must stay unchanged before it is refined.
@@ -68,6 +82,8 @@ const MOTION_STREAK: u8 = 3;
 const MOTION_SETTLE: Duration = Duration::from_millis(300);
 /// Upgrade passes added to one frame, so refinement never crowds out motion.
 const UPGRADES_PER_FRAME: usize = 128;
+/// Upgrade passes per frame while the link is congested.
+const UPGRADES_PER_FRAME_CONGESTED: usize = 8;
 /// Encoder thread wake-up while tiles are pending (backpressure or refinement).
 const RETRY: Duration = Duration::from_millis(15);
 /// Encoder thread wake-up while idle, so a channel that just became ready gets its
@@ -132,8 +148,25 @@ const REDUCED_QUALITY: ComponentCodecQuant = ComponentCodecQuant {
     hh1: 4,
 };
 
+/// First-pass quality for large changes while the link is congested. It is about 10%
+/// of the size of a full-quality tile.
+const COARSE_QUALITY: ComponentCodecQuant = ComponentCodecQuant {
+    ll3: 2,
+    hl3: 3,
+    lh3: 3,
+    hh3: 4,
+    hl2: 5,
+    lh2: 5,
+    hh2: 6,
+    hl1: 6,
+    lh1: 6,
+    hh1: 7,
+};
+
 /// Index of [`REDUCED_QUALITY`] in each region's `quantProgVals` table.
 const REDUCED_QUALITY_INDEX: u8 = 0;
+/// Index of [`COARSE_QUALITY`] in each region's `quantProgVals` table.
+const COARSE_QUALITY_INDEX: u8 = 1;
 /// Quality byte meaning "full quality" (no progressive shift).
 const FULL_QUALITY: u8 = 0xFF;
 
@@ -197,7 +230,7 @@ impl GfxServerFactory for EgfxFactory {
 
     fn build_server_with_handle(&self, ctx: GfxContext) -> Option<(GfxDvcBridge, GfxServerHandle)> {
         let mut pipeline = GraphicsPipelineServer::new(self.build_gfx_handler(ctx));
-        pipeline.set_max_frames_in_flight(MAX_FRAMES_IN_FLIGHT);
+        pipeline.set_max_frames_in_flight(INITIAL_FRAMES_IN_FLIGHT as u32);
         let server: GfxServerHandle = Arc::new(StdMutex::new(pipeline));
         *lock(&self.egfx.server) = Some(Arc::clone(&server));
         Some((GfxDvcBridge::new(Arc::clone(&server)), server))
@@ -363,6 +396,7 @@ enum EncodedTile {
     First {
         x: u16,
         y: u16,
+        quality: u8,
         data: [Vec<u8>; 3],
     },
     Upgrade {
@@ -412,6 +446,77 @@ struct Encoder {
     frame_index: u32,
     started: Instant,
     stats: Stats,
+    link: LinkControl,
+}
+
+/// Delay-based flow control.
+///
+/// Every [`ADAPT_EVERY`] it compares the smoothed frame-acknowledgement round trip with
+/// a baseline (the lowest smoothed value over the last 30 s). When queueing delay builds
+/// up, it shrinks the frames-in-flight window and switches large changes to a coarse
+/// first pass; while the link keeps up, it grows the window back. The baseline is a
+/// smoothed low rather than the absolute minimum, which is an outlier: idle frames
+/// measured ~120 ms against a 43 ms minimum on the same cellular link.
+struct LinkControl {
+    window: f32,
+    congested: bool,
+    last: Instant,
+    rtt_ms: f32,
+    baseline_ms: f32,
+    history: VecDeque<f32>,
+}
+
+impl LinkControl {
+    fn new() -> Self {
+        Self {
+            window: INITIAL_FRAMES_IN_FLIGHT,
+            congested: false,
+            last: Instant::now(),
+            rtt_ms: 0.0,
+            baseline_ms: 0.0,
+            history: VecDeque::with_capacity(BASELINE_TICKS),
+        }
+    }
+
+    fn adapt(&mut self, pipeline: &mut GraphicsPipelineServer) {
+        let now = Instant::now();
+        if now.duration_since(self.last) < ADAPT_EVERY {
+            return;
+        }
+        self.last = now;
+        let Some(qoe) = pipeline.qoe_snapshot() else {
+            return;
+        };
+        if qoe.total_rtt_samples < 5 {
+            return;
+        }
+        pipeline.set_max_frames_in_flight(self.update(qoe.avg_rtt_ms, qoe.min_rtt_ms));
+    }
+
+    /// Feed one smoothed RTT sample; returns the new frames-in-flight window.
+    fn update(&mut self, avg_rtt_ms: f32, min_rtt_ms: f32) -> u32 {
+        if self.history.len() == BASELINE_TICKS {
+            self.history.pop_front();
+        }
+        self.history.push_back(avg_rtt_ms);
+        let baseline = self
+            .history
+            .iter()
+            .copied()
+            .fold(f32::MAX, f32::min)
+            .max(min_rtt_ms)
+            .max(10.0);
+        let target = baseline + (baseline * 0.5).max(MIN_QUEUE_ALLOWANCE_MS);
+        self.rtt_ms = avg_rtt_ms;
+        self.baseline_ms = baseline;
+        self.congested = avg_rtt_ms > target;
+        self.window = if self.congested {
+            (self.window * 0.75).max(1.0)
+        } else {
+            (self.window + 0.5).min(MAX_FRAMES_IN_FLIGHT)
+        };
+        self.window.round() as u32
+    }
 }
 
 impl Encoder {
@@ -431,6 +536,7 @@ impl Encoder {
             frame_index: 0,
             started: Instant::now(),
             stats: Stats::default(),
+            link: LinkControl::new(),
         }
     }
 
@@ -575,6 +681,7 @@ impl Encoder {
         if !pipeline.is_ready() {
             return;
         }
+        self.link.adapt(&mut pipeline);
         if needs_surface && !self.create_surface(&mut pipeline, generation) {
             return;
         }
@@ -747,6 +854,11 @@ impl Encoder {
                 (i, small_change && !moving)
             })
             .collect();
+        let reduced = if self.link.congested {
+            (COARSE_QUALITY, COARSE_QUALITY_INDEX)
+        } else {
+            (REDUCED_QUALITY, REDUCED_QUALITY_INDEX)
+        };
 
         // First passes for changed tiles, spread over the CPU cores.
         let firsts = {
@@ -755,15 +867,15 @@ impl Encoder {
                 let (prog, quality) = if full_quality {
                     (ComponentCodecQuant::LOSSLESS, FULL_QUALITY)
                 } else {
-                    (REDUCED_QUALITY, REDUCED_QUALITY_INDEX)
+                    reduced
                 };
                 let (i, rect, data, state) = this.encode_first(i, prog, quality, scratch)?;
-                Ok((i, full_quality, rect, data, state))
+                Ok((i, full_quality, quality, rect, data, state))
             })?
         };
         let mut encoded = Vec::with_capacity(firsts.len());
         let mut rects = Vec::with_capacity(firsts.len());
-        for (i, full_quality, rect, data, state) in firsts {
+        for (i, full_quality, quality, rect, data, state) in firsts {
             if let Some(mirror) = self.mirrors.get_mut(i) {
                 *mirror = Some(TileMirror {
                     state,
@@ -776,7 +888,12 @@ impl Encoder {
             encoded.push(if full_quality {
                 EncodedTile::Simple { x, y, data }
             } else {
-                EncodedTile::First { x, y, data }
+                EncodedTile::First {
+                    x,
+                    y,
+                    quality,
+                    data,
+                }
             });
         }
         self.dirty.fill(false);
@@ -797,7 +914,11 @@ impl Encoder {
                 };
                 settled.then_some(i)
             })
-            .take(UPGRADES_PER_FRAME)
+            .take(if self.link.congested {
+                UPGRADES_PER_FRAME_CONGESTED
+            } else {
+                UPGRADES_PER_FRAME
+            })
             .collect();
         let jobs: Vec<(usize, TileMirror)> = settled
             .iter()
@@ -903,6 +1024,10 @@ impl Encoder {
                     self.stats.encode.as_secs_f64() * 1000.0 / frames as f64
                 ),
                 backpressured = self.stats.backpressured,
+                rtt_ms = format!("{:.0}", self.link.rtt_ms),
+                baseline_rtt_ms = format!("{:.0}", self.link.baseline_ms),
+                window = format!("{:.1}", self.link.window),
+                congested = self.link.congested,
                 "EGFX: output stats"
             );
         }
@@ -1103,7 +1228,12 @@ fn encode_stream(
                     tail_data: &[],
                 })
             }
-            EncodedTile::First { x, y, data } => {
+            EncodedTile::First {
+                x,
+                y,
+                quality,
+                data,
+            } => {
                 let [y_data, cb_data, cr_data] = data;
                 ProgressiveTile::First(TileFirst {
                     quant_idx_y: 0,
@@ -1112,7 +1242,7 @@ fn encode_stream(
                     x_idx: *x,
                     y_idx: *y,
                     flags: 0,
-                    quality: REDUCED_QUALITY_INDEX,
+                    quality: *quality,
                     y_data,
                     cb_data,
                     cr_data,
@@ -1155,12 +1285,20 @@ fn encode_stream(
             tile_size: TILE as u8,
             rects,
             quant_vals: vec![BASE_QUANT],
-            quant_prog_vals: vec![ProgressiveCodecQuant {
-                quality: REDUCED_QUALITY_INDEX,
-                y_quant: REDUCED_QUALITY,
-                cb_quant: REDUCED_QUALITY,
-                cr_quant: REDUCED_QUALITY,
-            }],
+            quant_prog_vals: vec![
+                ProgressiveCodecQuant {
+                    quality: REDUCED_QUALITY_INDEX,
+                    y_quant: REDUCED_QUALITY,
+                    cb_quant: REDUCED_QUALITY,
+                    cr_quant: REDUCED_QUALITY,
+                },
+                ProgressiveCodecQuant {
+                    quality: COARSE_QUALITY_INDEX,
+                    y_quant: COARSE_QUALITY,
+                    cb_quant: COARSE_QUALITY,
+                    cr_quant: COARSE_QUALITY,
+                },
+            ],
             flags: 0,
             tiles,
         }),
@@ -1328,6 +1466,73 @@ mod tests {
         // upgrade passes if the first one has had time to settle (slow test runs).
         let second = enc.encode_frame().unwrap();
         assert!(second.is_none_or(|f| f.tiles == 0));
+    }
+
+    #[test]
+    fn congested_link_uses_coarse_first_pass_and_still_refines() {
+        let img = image(1);
+        let mut normal = encoder_with(&img);
+        let normal_bytes = normal.encode_frame().unwrap().unwrap().stream.len();
+
+        let mut enc = encoder_with(&img);
+        enc.link.congested = true;
+        let mut dec = ProgressiveDecoder::new();
+        let mut surface = vec![0u8; img.len()];
+        let first = enc.encode_frame().unwrap().unwrap();
+        decode(&mut dec, &mut surface, &first.stream);
+        let coarse = psnr(&img, &surface);
+        assert!(
+            first.stream.len() * 2 < normal_bytes,
+            "coarse pass must be smaller"
+        );
+
+        // Congested: refinement is rate-limited.
+        settle(&mut enc);
+        let limited = enc.encode_frame().unwrap().unwrap();
+        assert_eq!(limited.upgrades, UPGRADES_PER_FRAME_CONGESTED as u64);
+        decode(&mut dec, &mut surface, &limited.stream);
+
+        // Link recovers: the rest is refined.
+        enc.link.congested = false;
+        settle(&mut enc);
+        let rest = enc.encode_frame().unwrap().unwrap();
+        decode(&mut dec, &mut surface, &rest.stream);
+        assert!(!enc.pending_upgrades());
+        let refined = psnr(&img, &surface);
+        println!(
+            "coarse {coarse:.1} dB in {} B (reduced pass {normal_bytes} B); refined {refined:.1} dB",
+            first.stream.len()
+        );
+        assert!(refined > coarse + 5.0);
+    }
+
+    #[test]
+    fn link_control_backs_off_on_queueing_delay_and_recovers() {
+        let mut link = LinkControl::new();
+        // Steady link: idle frames take ~120 ms, one lucky sample was 43 ms.
+        let mut window = 0;
+        for _ in 0..40 {
+            window = link.update(120.0, 43.0);
+        }
+        assert!(
+            !link.congested,
+            "a lucky minimum must not mark the link congested"
+        );
+        assert_eq!(window, MAX_FRAMES_IN_FLIGHT as u32);
+
+        // Operator buffers fill: acks arrive a second late.
+        for _ in 0..10 {
+            window = link.update(978.0, 43.0);
+        }
+        assert!(link.congested);
+        assert_eq!(window, 1);
+
+        // Queue drains.
+        for _ in 0..40 {
+            window = link.update(125.0, 43.0);
+        }
+        assert!(!link.congested);
+        assert_eq!(window, MAX_FRAMES_IN_FLIGHT as u32);
     }
 
     #[test]
