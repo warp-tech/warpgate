@@ -858,6 +858,38 @@ class Test:
         finally:
             ssh_client.kill()
 
+    def test_failed_connection_setup_closes_the_session(
+        self,
+        processes: ProcessManager,
+        wg_c_ed25519_pubkey,
+        shared_wg: WarpgateProcess,
+    ):
+        # An exec session has no terminal to print the error on. The client
+        # only sees the connection close
+        user, ssh_target = setup_user_and_target(
+            processes,
+            shared_wg,
+            wg_c_ed25519_pubkey,
+            ssh_port=1,
+            jump_host=str(uuid4()),
+        )
+        transport = paramiko.Transport(("localhost", shared_wg.ssh_port))
+        try:
+            transport.connect(
+                username=f"{user.username}:{ssh_target.name}", password="123"
+            )
+            channel = transport.open_session()
+            try:
+                channel.exec_command("true")
+            except (paramiko.SSHException, EOFError):
+                pass
+            transport.join(10)
+            assert not transport.is_active(), (
+                "the session outlived a connection setup that failed"
+            )
+        finally:
+            transport.close()
+
     @pytest.mark.parametrize("request_kind", ["direct-tcpip", "tcpip-forward"])
     def test_unanswered_forwarding_request_does_not_stall_the_session(
         self,

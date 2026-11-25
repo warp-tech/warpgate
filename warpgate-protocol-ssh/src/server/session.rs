@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::str::FromStr;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -25,17 +25,14 @@ use warpgate_common::auth::{
 use warpgate_common::eventhub::{EventHub, EventSender};
 use warpgate_common::helpers::username::username_eq_ci;
 use warpgate_common::{
-    Secret, TargetOptions, TargetSSHOptions, TargetSessionId, UserFacingReason, UserSessionId,
+    Secret, TargetId, TargetOptions, TargetSSHOptions, UserFacingReason, UserSessionId,
     WarpgateError,
 };
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::approvals::{GateOutcome, GatedConnection};
 use warpgate_core::auth::submit_credential;
 use warpgate_core::login_protection::FailedAttemptInfo;
-use warpgate_core::recordings::{
-    ConnectionRecorder, SessionRecordings, TerminalRecorder, TrafficConnectionParams,
-    TrafficRecorder,
-};
+use warpgate_core::recordings::{ConnectionRecorder, TerminalRecorder, TrafficConnectionParams};
 use warpgate_core::{
     AdmittedTarget, ApprovedTarget, AuthorizedIdentity, ConfigProvider, Services,
     TargetAuthorization, TargetSessionStart, WarpgateServerHandle, authorize_and_spend_ticket,
@@ -51,6 +48,7 @@ use super::event_intake::EventIntake;
 use super::russh_handler::ServerHandlerEvent;
 use super::service_output::ServiceOutput;
 use super::session_handle::SessionHandleCommand;
+use super::target_phase::{DirectOpen, NextStep, PendingDirectOpen, TargetPhase};
 use crate::server::get_allowed_auth_methods;
 use crate::server::service_output::{VisualConnectionChainItem, paint_fg};
 use crate::server::target_menu::{MenuEvent, spawn_target_menu_loop};
@@ -79,21 +77,9 @@ const SERVER_CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_PENDING_SERVER_CHANNEL_OPENS: usize = 64;
 
 #[allow(clippy::large_enum_variant)]
-enum TargetSelection {
-    None,
-    Menu,
-    NotFound(String),
-    PendingApproval(TargetAuthorization<TargetSSHOptions>),
-    /// Held at the administrator gate: the authorization is riding on the
-    /// spawned wait, which reports back as [`Event::AdminApprovalResolved`].
-    /// Being a selection state is what makes the claim exclusive — a re-entry
-    /// finds this instead of [`Self::PendingApproval`] and cannot start a
-    /// duplicate wait, the same way [`Self::Connected`] cannot re-dial.
-    AwaitingApproval,
-    /// Carries the capability minted for the target session, so being in this
-    /// state means every pre-dial gate ran for exactly the host to be dialed.
-    Found(AdmittedTarget<TargetSSHOptions>),
-    Connected,
+enum LoginDestination {
+    Menu(AuthorizedIdentity),
+    Target(TargetAuthorization),
 }
 
 #[derive(Debug)]
@@ -147,11 +133,6 @@ pub enum TrafficRecorderKey {
 pub struct ServerSession {
     pub id: UserSessionId,
     user_info: Option<AuthStateUserInfo>,
-    /// The sealed account-wide proof from the completed [`AuthState`], for the
-    /// menu's re-authorization on selection. Deliberately absent for ticket
-    /// sessions: a ticket binds one target and grants no account-wide
-    /// authorization, so a ticket session reaching the menu fails closed.
-    authorized_identity: Option<AuthorizedIdentity>,
     session_handle: Option<russh::server::Handle>,
     channels: ChannelRegistry,
     /// Client-side events for channel ids no registered channel carries yet.
@@ -162,12 +143,10 @@ pub struct ServerSession {
     deferred_server_events: Vec<ServerHandlerEvent>,
     rc_tx: UnboundedSender<(RCCommand, Option<RCCommandReply>)>,
     rc_abort_tx: UnboundedSender<()>,
-    rc_state: RCState,
     remote_address: SocketAddr,
     services: Services,
     server_handle: Arc<Mutex<WarpgateServerHandle>>,
-    target: TargetSelection,
-    target_session: TargetSessionState,
+    target: TargetPhase,
     hub: EventHub<Event>,
     event_sender: EventSender<Event>,
     intake: EventIntake<Event>,
@@ -229,64 +208,6 @@ pub(super) type TrafficRecording = (
     TrafficConnectionParams,
 );
 
-struct PendingDirectOpen {
-    channel: ServerChannelId,
-    operation: ChannelOperation,
-    recording: TrafficRecording,
-    open_handle: ChannelOpenHandle,
-}
-
-/// Recordings are keyed on the target session id. It does not exist while the
-/// target menu is open or an approval is pending. Requests that need it wait
-/// in `Awaiting` until `stamp_approved_target`
-enum TargetSessionState {
-    Awaiting {
-        /// Terminal recordings for the menu's shell and for shell/exec
-        /// requests made while an approval is pending
-        recordings: Vec<(Uuid, SshRecordingMetadata)>,
-        /// Port-forward opens. They stay unanswered, so the client cannot
-        /// send data that would go unrecorded. Dropping a handle rejects its
-        /// open
-        direct_opens: Vec<PendingDirectOpen>,
-    },
-    Stamped(StampedTargetSession),
-}
-
-struct StampedTargetSession {
-    id: TargetSessionId,
-    /// Channels open at the same time to the same destination share a
-    /// recording. Each channel's `ConnectionRecorder` holds it, so it ends
-    /// when the last of them closes
-    traffic_recorders: HashMap<TrafficRecorderKey, Weak<TrafficRecorder>>,
-}
-
-impl StampedTargetSession {
-    /// `None` when recording is disabled
-    async fn record_connection(
-        &mut self,
-        recordings: &SessionRecordings,
-        (key, metadata, params): TrafficRecording,
-    ) -> Result<Option<ConnectionRecorder>> {
-        let recorder =
-            if let Some(recorder) = self.traffic_recorders.get(&key).and_then(Weak::upgrade) {
-                recorder
-            } else {
-                let Some(recorder) = recordings.start(&self.id, None, metadata).await? else {
-                    return Ok(None);
-                };
-                let recorder = Arc::new(recorder);
-                self.traffic_recorders
-                    .retain(|_, recorder| recorder.strong_count() > 0);
-                self.traffic_recorders
-                    .insert(key, Arc::downgrade(&recorder));
-                recorder
-            };
-        let mut connection = recorder.connection(params);
-        connection.write_connection_setup().await?;
-        Ok(Some(connection))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use russh::{MethodKind, MethodSet};
@@ -345,21 +266,15 @@ impl ServerSession {
         let mut this = Self {
             id,
             user_info: None,
-            authorized_identity: None,
             session_handle: None,
             channels: ChannelRegistry::new(),
             deferred_server_events: vec![],
             rc_tx: rc_handles.command_tx.clone(),
             rc_abort_tx: rc_handles.abort_tx,
-            rc_state: RCState::NotInitialized,
             remote_address,
             services: services.clone(),
             server_handle,
-            target: TargetSelection::None,
-            target_session: TargetSessionState::Awaiting {
-                recordings: vec![],
-                direct_opens: vec![],
-            },
+            target: TargetPhase::default(),
             hub,
             event_sender: event_sender.clone(),
             intake,
@@ -444,8 +359,7 @@ impl ServerSession {
 
         Ok(async move {
             let result = loop {
-                let inactivity_timeout = if matches!(this.target, TargetSelection::AwaitingApproval)
-                {
+                let inactivity_timeout = if this.target.is_awaiting_approval() {
                     // Session waiting for approval will produce no events either way
                     // and we don't want to kill it
                     None
@@ -695,10 +609,7 @@ impl ServerSession {
         &mut self,
         recording: TrafficRecording,
     ) -> Result<Option<ConnectionRecorder>> {
-        let TargetSessionState::Stamped(session) = &mut self.target_session else {
-            anyhow::bail!("No target session to record a port forward under");
-        };
-        session
+        self.target
             .record_connection(&self.services.recordings, recording)
             .await
     }
@@ -766,46 +677,38 @@ impl ServerSession {
     /// where a PTY channel is required for the host key prompt, but we've connected
     /// faster than the client could open one.
     pub async fn maybe_connect_remote(&mut self) -> Result<()> {
-        if self.rc_state != RCState::NotInitialized {
-            return Ok(());
-        }
-
-        let admitted = match std::mem::replace(&mut self.target, TargetSelection::None) {
-            TargetSelection::None => {
-                anyhow::bail!("Invalid session state (target not set)")
-            }
-            TargetSelection::Menu => {
-                self.target = TargetSelection::Menu;
-                return Ok(());
-            }
-            TargetSelection::NotFound(name) => {
-                self.emit_service_message(&format!("Selected target not found: {name}"))?;
-                self.disconnect_server().await;
+        match self.target.next_step()? {
+            NextStep::Wait => Ok(()),
+            NextStep::ReportNotFound(name) => {
+                self.abandon_target(&format!("Selected target not found: {name}"))
+                    .await;
                 anyhow::bail!("Target not found: {name}");
             }
-            // Claim the attempt: the gate runs off to the side with the
-            // authorization, and the selection state is the claim. Resumes in
-            // the `Event::AdminApprovalResolved` handler.
-            TargetSelection::PendingApproval(authorization) => {
-                self.target = TargetSelection::AwaitingApproval;
+            // Resumes in the `Event::AdminApprovalResolved` handler
+            NextStep::AwaitApproval(authorization) => {
                 self.spawn_admin_approval_gate(authorization);
-                return Ok(());
+                Ok(())
             }
-            // Nothing to dial while the gate holds the session.
-            TargetSelection::AwaitingApproval => {
-                self.target = TargetSelection::AwaitingApproval;
-                return Ok(());
+            NextStep::Dial(admitted) => {
+                let dialed = self.connect_remote(admitted).await;
+                if let Err(error) = &dialed {
+                    error!(?error, "Failed to connect to the target");
+                    self.abandon_target("Target connection failed").await;
+                }
+                dialed
             }
-            TargetSelection::Found(admitted) => admitted,
-            TargetSelection::Connected => {
-                self.target = TargetSelection::Connected;
-                return Ok(());
-            }
-        };
+        }
+    }
 
-        self.connect_remote(admitted).await?;
-        self.target = TargetSelection::Connected;
-        Ok(())
+    /// End a session that will not get a target. The callers' errors are
+    /// only logged or discarded, so nothing else would disconnect the client
+    async fn abandon_target(&mut self, message: &str) {
+        let _ = self.emit_service_message(message);
+        // Must run before `close`: the target client is only told to
+        // disconnect while the phase has a connection
+        self.request_disconnect();
+        self.target.close();
+        self.disconnect_server().await;
     }
 
     /// Wait for approval in a background task, report back via Event::AdminApprovalResolved
@@ -853,11 +756,10 @@ impl ServerSession {
     }
 
     /// The dial consumes the capability minted when the target session started.
-    async fn connect_remote(&mut self, admitted: AdmittedTarget<TargetSSHOptions>) -> Result<()> {
+    async fn connect_remote(&self, admitted: AdmittedTarget<TargetSSHOptions>) -> Result<()> {
         let ssh_chain = resolve_approved_ssh_chain(&self.services, admitted).await?;
 
         let visual_chain = self.make_visual_connection_chain(&ssh_chain[..]).await?;
-        self.rc_state = RCState::Connecting;
         self.send_command(RCCommand::Connect(
             ssh_chain.into_iter().map(|x| x.ssh_options).collect(),
         ))
@@ -892,7 +794,8 @@ impl ServerSession {
     }
 
     async fn handle_menu_event(&mut self, action: MenuEvent) -> Result<()> {
-        if !matches!(self.target, TargetSelection::Menu) {
+        // An event can still be queued when the menu is left
+        if !self.target.is_menu() {
             return Ok(());
         }
         match action {
@@ -900,60 +803,63 @@ impl ServerSession {
                 self.emit_pty_output(&data)?;
             }
             MenuEvent::Abort => {
-                self.emit_service_message("Session closed")?;
-                self.request_disconnect();
-                self.disconnect_server().await;
+                self.abandon_target("Session closed").await;
             }
-            MenuEvent::Selected(target_id) => {
-                // The proof stored when the login's auth state was accepted;
-                // absent for ticket sessions, which never reach the menu.
-                let identity =
-                    self.authorized_identity
-                        .clone()
-                        .ok_or(WarpgateError::InconsistentState(
-                            "No authorized identity".into(),
-                        ))?;
-                // The menu may have been open for a long time: role, approval
-                // requirement, connection options or the target's very
-                // existence may have changed since, so authorize the current row.
-                let config_provider = self.services.config_provider.as_ref();
-                let authorization = match config_provider.get_target_by_id(target_id).await? {
-                    Some(target) => authorize_for_target(config_provider, &identity, target)
-                        .await?
-                        .and_then(|a| a.narrow::<TargetSSHOptions>().ok()),
-                    None => None,
-                };
-                let Some(authorization) = authorization else {
-                    warn!(
-                        "Target {} not authorized for user {}",
-                        target_id, identity.username
-                    );
-                    self.emit_service_message("Access denied")?;
-                    self.request_disconnect();
-                    self.disconnect_server().await;
-                    return Ok(());
-                };
-                let started = self
-                    .server_handle
-                    .lock()
-                    .await
-                    .start_target_session(authorization)
-                    .await?;
-                match started {
-                    TargetSessionStart::Started(admitted) => {
-                        self.stamp_approved_target(admitted).await?;
-                    }
-                    TargetSessionStart::NeedsApproval(authorization) => {
-                        self.target = TargetSelection::PendingApproval(authorization);
-                    }
-                }
-                // clear screen ; cursor to 1;1
-                self.emit_pty_output(b"\x1b[2J\x1b[H")?;
-                self.maybe_connect_remote().await?;
-            }
+            MenuEvent::Selected(target_id) => match self.enter_selected_target(target_id).await {
+                Ok(false) => self.abandon_target("Access denied").await,
+                entered => self.connect_entered(entered.map(|_| ())).await,
+            },
         }
 
         Ok(())
+    }
+
+    /// `false` if the user may not open the target
+    async fn enter_selected_target(&mut self, target_id: TargetId) -> Result<bool> {
+        let Some(identity) = self.target.menu_identity() else {
+            return Ok(false);
+        };
+        // The menu may have been open for a long time: role, approval
+        // requirement, connection options or the target's very
+        // existence may have changed since, so authorize the current row.
+        let config_provider = self.services.config_provider.as_ref();
+        let authorization = match config_provider.get_target_by_id(target_id).await? {
+            Some(target) => authorize_for_target(config_provider, identity, target)
+                .await?
+                .and_then(|a| a.narrow::<TargetSSHOptions>().ok()),
+            None => None,
+        };
+        let Some(authorization) = authorization else {
+            warn!(
+                "Target {} not authorized for user {}",
+                target_id, identity.username
+            );
+            return Ok(false);
+        };
+        let started = self
+            .server_handle
+            .lock()
+            .await
+            .start_target_session(authorization)
+            .await?;
+        self.enter_target_session(started).await?;
+        // clear screen ; cursor to 1;1
+        self.emit_pty_output(b"\x1b[2J\x1b[H")?;
+        Ok(true)
+    }
+
+    /// Dial the target if `entered` is `Ok`. An error ends the session: the
+    /// event loop only logs handler errors, and the client would wait forever
+    async fn connect_entered(&mut self, entered: Result<()>) {
+        match entered {
+            Ok(()) => {
+                let _ = self.maybe_connect_remote().await;
+            }
+            Err(error) => {
+                error!(?error, "Failed to start the target session");
+                self.abandon_target("Target connection failed").await;
+            }
+        }
     }
 
     fn handle_event<'a>(
@@ -1030,26 +936,17 @@ impl ServerSession {
                     )?;
                 }
                 Event::AdminApprovalResolved { approved } => {
-                    if !matches!(self.target, TargetSelection::AwaitingApproval) {
+                    if !self.target.is_awaiting_approval() {
                         // The user has aborted the wait by now
                         return Ok(());
                     }
-                    self.target = TargetSelection::None;
                     let Some(approved) = approved else {
-                        self.emit_service_message("Session was not approved by an administrator")?;
-                        self.request_disconnect();
-                        self.disconnect_server().await;
+                        self.abandon_target("Session was not approved by an administrator")
+                            .await;
                         return Ok(());
                     };
-                    let admitted = self
-                        .server_handle
-                        .lock()
-                        .await
-                        .register_approved_target_session(approved)
-                        .await?;
-
-                    self.stamp_approved_target(admitted).await?;
-                    self.maybe_connect_remote().await?;
+                    let entered = self.enter_approved_target(approved).await;
+                    self.connect_entered(entered).await;
                 }
                 Event::ClientChannelOpenResult(id, result) => {
                     let span = self.make_logging_span();
@@ -1089,29 +986,40 @@ impl ServerSession {
         .boxed()
     }
 
+    async fn enter_approved_target(
+        &mut self,
+        approved: ApprovedTarget<TargetSSHOptions>,
+    ) -> Result<()> {
+        let admitted = self
+            .server_handle
+            .lock()
+            .await
+            .register_approved_target_session(approved)
+            .await?;
+        self.stamp_approved_target(admitted).await
+    }
+
+    async fn enter_target_session(
+        &mut self,
+        started: TargetSessionStart<TargetSSHOptions>,
+    ) -> Result<()> {
+        match started {
+            TargetSessionStart::Started(admitted) => self.stamp_approved_target(admitted).await,
+            TargetSessionStart::NeedsApproval(authorization) => {
+                Ok(self.target.require_approval(authorization)?)
+            }
+        }
+    }
+
     async fn stamp_approved_target(
         &mut self,
         admitted: AdmittedTarget<TargetSSHOptions>,
     ) -> Result<()> {
-        let awaiting = std::mem::replace(
-            &mut self.target_session,
-            TargetSessionState::Stamped(StampedTargetSession {
-                id: admitted.id(),
-                traffic_recorders: HashMap::new(),
-            }),
-        );
-        self.target = TargetSelection::Found(admitted);
-        let TargetSessionState::Awaiting {
-            recordings,
-            direct_opens,
-        } = awaiting
-        else {
-            return Ok(());
-        };
-        for (channel_id, metadata) in recordings {
+        let parked = self.target.admit(admitted)?;
+        for (channel_id, metadata) in parked.recordings {
             self.start_terminal_recording(channel_id, metadata).await?;
         }
-        for open in direct_opens {
+        for open in parked.direct_opens {
             self._channel_open(
                 open.channel,
                 open.operation,
@@ -1142,7 +1050,7 @@ impl ServerSession {
         Ok(())
     }
 
-    async fn start_target_selection_menu(&self, channel_id: Uuid) -> Result<()> {
+    async fn start_target_selection_menu(&mut self, channel_id: Uuid) -> Result<()> {
         let menu_event_subscription = self
             .hub
             .subscribe(|e| matches!(e, Event::MenuRedraw(_, _) | Event::ConsoleInput(_)))
@@ -1186,7 +1094,7 @@ impl ServerSession {
             .and_then(|c| c.pty_size.as_ref())
             .map_or((220, 24), PtyRequest::screen_size);
 
-        spawn_target_menu_loop(
+        let menu = spawn_target_menu_loop(
             self.id,
             username.to_string(),
             authorized_targets,
@@ -1195,13 +1103,12 @@ impl ServerSession {
             terminal_width,
             terminal_height,
         )?;
+        self.target.attach_menu(menu);
         Ok(())
     }
 
-    async fn maybe_start_target_selection_menu(&self, channel_id: Uuid) -> Result<()> {
-        if matches!(self.target, TargetSelection::Menu)
-            && self.channels.get(&channel_id).is_some_and(Channel::has_pty)
-        {
+    async fn maybe_start_target_selection_menu(&mut self, channel_id: Uuid) -> Result<()> {
+        if self.target.is_menu() && self.channels.get(&channel_id).is_some_and(Channel::has_pty) {
             self.start_target_selection_menu(channel_id).await?;
         }
 
@@ -1404,23 +1311,22 @@ impl ServerSession {
             RCEvent::HopConnected => {
                 self.service_output.notify_hop_connected().await;
             }
-            RCEvent::State(state) => {
-                self.rc_state = state;
-                match &self.rc_state {
-                    RCState::Connected => {
-                        let msg = self
-                            .service_output
-                            .render_final_success_static_frame()
-                            .await;
-                        let _ = self.emit_pty_output(msg.as_bytes());
-                    }
-                    RCState::Disconnected => {
-                        self.service_output.stop_progress();
-                        self.disconnect_server().await;
-                    }
-                    _ => {}
+            RCEvent::State(state) => match state {
+                RCState::Connected => {
+                    self.target.connected();
+                    let msg = self
+                        .service_output
+                        .render_final_success_static_frame()
+                        .await;
+                    let _ = self.emit_pty_output(msg.as_bytes());
                 }
-            }
+                RCState::Disconnected => {
+                    self.target.close();
+                    self.service_output.stop_progress();
+                    self.disconnect_server().await;
+                }
+                _ => {}
+            },
             RCEvent::ConnectionError(error) => {
                 self.service_output.stop_progress();
 
@@ -1762,17 +1668,24 @@ impl ServerSession {
         // dials the target — a direct channel is the whole interaction, so the
         // connection must be initiated here.
         let _ = self.maybe_connect_remote().await;
-        if let TargetSessionState::Awaiting { direct_opens, .. } = &mut self.target_session {
-            debug!(%channel, "Holding port forward until the target session starts");
-            direct_opens.push(PendingDirectOpen {
-                channel,
-                operation,
-                recording,
-                open_handle,
-            });
-            return;
+        let open = PendingDirectOpen {
+            channel,
+            operation,
+            recording,
+            open_handle,
+        };
+        match self.target.direct_open(open) {
+            DirectOpen::Proceed(open) => self._channel_open(
+                open.channel,
+                open.operation,
+                Some(open.recording),
+                open.open_handle,
+            ),
+            DirectOpen::Parked => {
+                debug!(%channel, "Holding port forward until the target session starts");
+            }
+            DirectOpen::Refused => debug!(%channel, "No target, port forward refused"),
         }
-        self._channel_open(channel, operation, Some(recording), open_handle);
     }
 
     /// Forward the client's channel open to the target without waiting for
@@ -1869,7 +1782,7 @@ impl ServerSession {
             return self.fail_on_recording_error(error.into()).await;
         }
 
-        if matches!(self.target, TargetSelection::Menu) {
+        if self.target.is_menu() {
             let (cols, rows) = request.screen_size();
             let _ = self
                 .event_sender
@@ -1885,7 +1798,7 @@ impl ServerSession {
         // after the shell request (#2777). The same applies while the target
         // selection menu or an approval gate holds the session: the size the
         // client has by then is the one the target must get.
-        if self.rc_state == RCState::Disconnected {
+        if self.target.is_closed() {
             return Ok(());
         }
 
@@ -1953,15 +1866,13 @@ impl ServerSession {
         // the target-selection menu is open, or an approval gate is holding the
         // session — the request is parked and replayed on stamp, so a command
         // run through an approved gate is recorded like any other.
-        let target_session_id = match &mut self.target_session {
-            TargetSessionState::Awaiting { recordings, .. } => {
-                recordings.push((channel_id, metadata));
-                if let Some(channel_state) = self.channels.get_mut(&channel_id) {
-                    channel_state.audit.await_recorder();
-                }
-                return Ok(());
+        let Some(target_session_id) = self.target.session_id() else {
+            if self.target.park_recording(channel_id, metadata)
+                && let Some(channel_state) = self.channels.get_mut(&channel_id)
+            {
+                channel_state.audit.await_recorder();
             }
-            TargetSessionState::Stamped(session) => session.id,
+            return Ok(());
         };
         let started = async {
             let recorder = self
@@ -2060,24 +1971,15 @@ impl ServerSession {
         // connection it's payload — RDP's first packet starts with 0x03, and
         // with `ssh -N` it arrives while the target is still connecting (#2658).
         if has_pty
-            && (
-                // aborting connection
-                self.rc_state == RCState::Connecting
-                // aborting admin approval wait
-                || matches!(self.target, TargetSelection::AwaitingApproval)
-            )
+            && (self.target.is_connecting() || self.target.is_awaiting_approval())
             && data.first() == Some(&3)
         {
             info!(channel=%channel_id, "User requested connection abort (Ctrl-C)");
-            let was_held = matches!(self.target, TargetSelection::AwaitingApproval);
-            if was_held {
-                self.target = TargetSelection::None;
-            }
             self.disconnect_token.cancel();
-            self.request_disconnect();
-            if was_held {
-                self.emit_service_message("Session closed")?;
-                self.disconnect_server().await;
+            if self.target.is_awaiting_approval() {
+                self.abandon_target("Session closed").await;
+            } else {
+                self.request_disconnect();
             }
             return Ok(());
         }
@@ -2096,7 +1998,7 @@ impl ServerSession {
         // replays them in order once connected, so early stdin (e.g. rsync,
         // scp or Ansible pipelining payloads sent right after the exec
         // request) must not be dropped (#2065).
-        if matches!(self.target, TargetSelection::Menu) {
+        if self.target.is_menu() {
             return Ok(());
         }
 
@@ -2592,8 +2494,8 @@ impl ServerSession {
                         let Some(identity) = AuthorizedIdentity::from_auth_state(&state) else {
                             return Ok(AuthResult::Rejected);
                         };
-                        let authorization = if target_name.is_empty() {
-                            None
+                        let destination = if target_name.is_empty() {
+                            LoginDestination::Menu(identity)
                         } else {
                             let Some(authorization) = authorize_for_target_by_name(
                                 self.services.config_provider.as_ref(),
@@ -2608,10 +2510,9 @@ impl ServerSession {
                                 );
                                 return Ok(AuthResult::Rejected);
                             };
-                            Some(authorization)
+                            LoginDestination::Target(authorization)
                         };
-                        self.authorized_identity = Some(identity);
-                        self._auth_accept(user_info.clone(), authorization).await?;
+                        self._auth_accept(user_info.clone(), destination).await?;
                         Ok(AuthResult::Accepted { user_info })
                     }
                     x => Ok(x),
@@ -2633,8 +2534,11 @@ impl ServerSession {
                             authorization.target().name
                         );
                         let user_info = authorization.user_info().clone();
-                        self._auth_accept(user_info.clone(), Some(authorization))
-                            .await?;
+                        self._auth_accept(
+                            user_info.clone(),
+                            LoginDestination::Target(authorization),
+                        )
+                        .await?;
 
                         Ok(AuthResult::Accepted { user_info })
                     }
@@ -2647,8 +2551,9 @@ impl ServerSession {
     async fn _auth_accept(
         &mut self,
         user_info: AuthStateUserInfo,
-        authorization: Option<TargetAuthorization>,
-    ) -> Result<(), WarpgateError> {
+        destination: LoginDestination,
+    ) -> Result<()> {
+        self.target.begin_login()?;
         self.user_info = Some(user_info.clone());
         self.server_handle
             .lock()
@@ -2656,18 +2561,17 @@ impl ServerSession {
             .set_user_info(user_info.clone())
             .await?;
 
-        let Some(authorization) = authorization else {
-            self.target = TargetSelection::Menu;
-            return Ok(());
+        let authorization = match destination {
+            LoginDestination::Menu(identity) => return Ok(self.target.show_menu(identity)?),
+            LoginDestination::Target(authorization) => authorization,
         };
 
         // The authorization already carries the resolved target; all that's left is
         // that it be reachable over SSH.
         let target_name = authorization.target().name.clone();
         let Ok(authorization) = authorization.narrow::<TargetSSHOptions>() else {
-            self.target = TargetSelection::NotFound(target_name);
             warn!("Selected target is not an SSH target");
-            return Ok(());
+            return Ok(self.target.target_not_found(target_name)?);
         };
 
         let started = self
@@ -2676,19 +2580,11 @@ impl ServerSession {
             .await
             .start_target_session(authorization)
             .await?;
-        match started {
-            TargetSessionStart::Started(admitted) => {
-                self.stamp_approved_target(admitted).await?;
-            }
-            TargetSessionStart::NeedsApproval(authorization) => {
-                self.target = TargetSelection::PendingApproval(authorization);
-            }
-        }
-        Ok(())
+        self.enter_target_session(started).await
     }
 
     fn _channel_close(&mut self, server_channel_id: ServerChannelId) -> Result<()> {
-        if self.rc_state == RCState::Disconnected || self.session_handle.is_none() {
+        if self.target.is_closed() || self.session_handle.is_none() {
             debug!(channel=%server_channel_id.0, "Ignoring close after backend shutdown");
             return Ok(());
         }
@@ -2704,7 +2600,7 @@ impl ServerSession {
     }
 
     fn _channel_eof(&self, server_channel_id: ServerChannelId) -> Result<()> {
-        if self.rc_state == RCState::Disconnected || self.session_handle.is_none() {
+        if self.target.is_closed() || self.session_handle.is_none() {
             debug!(channel=%server_channel_id.0, "Ignoring eof after backend shutdown");
             return Ok(());
         }
@@ -2716,7 +2612,7 @@ impl ServerSession {
     }
 
     pub fn _channel_signal(&self, server_channel_id: ServerChannelId, signal: Sig) -> Result<()> {
-        if self.rc_state == RCState::Disconnected || self.session_handle.is_none() {
+        if self.target.is_closed() || self.session_handle.is_none() {
             debug!(channel=%server_channel_id.0, ?signal, "Ignoring signal after backend shutdown");
             return Ok(());
         }
@@ -2766,7 +2662,7 @@ impl ServerSession {
     fn request_disconnect(&self) {
         debug!("Disconnecting");
         let _ = self.rc_abort_tx.send(());
-        if self.rc_state != RCState::NotInitialized && self.rc_state != RCState::Disconnected {
+        if self.target.has_connection() {
             let _ = self.send_command(RCCommand::Disconnect);
         }
     }

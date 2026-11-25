@@ -7,6 +7,7 @@ mod service_output;
 mod session;
 mod session_handle;
 mod target_menu;
+mod target_phase;
 use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::sync::Arc;
