@@ -218,24 +218,6 @@ impl TargetPhase {
         matches!(self.0, State::Closed)
     }
 
-    /// Discard what an earlier login of this connection chose. A client can
-    /// complete authentication more than once before russh accepts it, and
-    /// only the last login counts. Fails after the approval wait or the dial
-    /// has started
-    pub fn begin_login(&mut self) -> Result<(), WarpgateError> {
-        match &mut self.0 {
-            State::Selecting { stage, .. } if !matches!(stage, Stage::AwaitingApproval) => {
-                *stage = Stage::Undecided;
-            }
-            State::Stamped {
-                link: Link::Admitted(_),
-                ..
-            } => *self = Self::default(),
-            _ => return Err(invalid("a login")),
-        }
-        Ok(())
-    }
-
     pub fn show_menu(&mut self, identity: AuthorizedIdentity) -> Result<(), WarpgateError> {
         let menu = Stage::Menu {
             identity,
@@ -442,22 +424,17 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_waits_and_a_later_login_replaces_it() {
+    fn the_menu_waits_and_a_login_chooses_once() {
         let mut phase = TargetPhase::default();
-        phase.begin_login().unwrap();
         phase.show_menu(identity()).unwrap();
         assert!(phase.is_menu());
         assert!(phase.menu_identity().is_some());
         assert!(matches!(phase.next_step(), Ok(NextStep::Wait)));
         assert!(phase.park_recording(Uuid::new_v4(), shell()));
 
-        // A second choice needs a new login
         assert!(phase.show_menu(identity()).is_err());
         assert!(phase.target_not_found("x".into()).is_err());
-
-        phase.begin_login().unwrap();
-        assert!(!phase.is_menu());
-        phase.target_not_found("x".into()).unwrap();
+        assert!(phase.is_menu());
     }
 
     #[test]
@@ -467,7 +444,6 @@ mod tests {
         assert!(matches!(phase.next_step(), Ok(NextStep::ReportNotFound(name)) if name == "x"));
         assert!(phase.is_closed());
         assert!(phase.next_step().is_err());
-        assert!(phase.begin_login().is_err());
         assert!(phase.show_menu(identity()).is_err());
         assert!(!phase.park_recording(Uuid::new_v4(), shell()));
     }

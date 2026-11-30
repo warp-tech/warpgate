@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::str::FromStr;
@@ -10,37 +9,30 @@ use bytes::Bytes;
 use futures::{Future, FutureExt};
 use russh::keys::{PublicKey, PublicKeyBase64};
 use russh::server::ChannelOpenHandle;
-use russh::{ChannelId, ChannelOpenFailure, MethodKind, MethodSet, Sig};
+use russh::{ChannelId, ChannelOpenFailure, Sig};
 use termcolor::Color;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Mutex, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::*;
-use url::Url;
 use uuid::Uuid;
-use warpgate_common::auth::{
-    AuthCredential, AuthResult, AuthSelector, AuthState, AuthStateUserInfo, CredentialKind,
-    RememberApprovalBy,
-};
+use warpgate_common::auth::{AuthStateUserInfo, RememberApprovalBy};
 use warpgate_common::eventhub::{EventHub, EventSender};
-use warpgate_common::helpers::username::username_eq_ci;
 use warpgate_common::{
     Secret, TargetId, TargetOptions, TargetSSHOptions, UserFacingReason, UserSessionId,
     WarpgateError,
 };
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::approvals::{GateOutcome, GatedConnection};
-use warpgate_core::auth::submit_credential;
-use warpgate_core::login_protection::FailedAttemptInfo;
 use warpgate_core::recordings::{ConnectionRecorder, TerminalRecorder, TrafficConnectionParams};
 use warpgate_core::{
-    AdmittedTarget, ApprovedTarget, AuthorizedIdentity, ConfigProvider, Services,
-    TargetAuthorization, TargetSessionStart, WarpgateServerHandle, authorize_and_spend_ticket,
-    authorize_for_target, authorize_for_target_by_name,
+    AdmittedTarget, ApprovedTarget, ConfigProvider, Services, TargetAuthorization,
+    TargetSessionStart, WarpgateServerHandle, authorize_for_target,
 };
 use warpgate_db_entities::Parameters;
 use warpgate_db_entities::Parameters::SshHostKeyVerificationMode;
 
+use super::auth::{AuthAttempt, AuthVerdict, Authenticator, Login, LoginDestination};
 use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
 use super::channel_writer::ChannelWriter;
 use super::client_closer::ClientCloser;
@@ -49,7 +41,6 @@ use super::russh_handler::ServerHandlerEvent;
 use super::service_output::ServiceOutput;
 use super::session_handle::SessionHandleCommand;
 use super::target_phase::{DirectOpen, NextStep, PendingDirectOpen, TargetPhase};
-use crate::server::get_allowed_auth_methods;
 use crate::server::service_output::{VisualConnectionChainItem, paint_fg};
 use crate::server::target_menu::{MenuEvent, spawn_target_menu_loop};
 use crate::{
@@ -76,12 +67,6 @@ const SERVER_CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// refused
 const MAX_PENDING_SERVER_CHANNEL_OPENS: usize = 64;
 
-#[allow(clippy::large_enum_variant)]
-enum LoginDestination {
-    Menu(AuthorizedIdentity),
-    Target(TargetAuthorization),
-}
-
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum Event {
@@ -100,28 +85,6 @@ pub enum Event {
     AdminApprovalResolved {
         approved: Option<ApprovedTarget<TargetSSHOptions>>,
     },
-}
-
-struct PendingKeyboardInteractiveAuth {
-    otp_prompt_sent: bool,
-    web_approval_retry_count: Option<u8>,
-}
-
-enum ProbeState {
-    /// New session
-    NoAttempt,
-    /// Charged with suspicious probing
-    Probe {
-        username: String,
-        method: &'static str,
-    },
-    /// Vindicated by a successful auth or guilty as charged with a failed login
-    Settled,
-}
-
-struct CachedSuccessfulTicketAuth {
-    ticket: Secret<String>,
-    user_info: AuthStateUserInfo,
 }
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone)]
@@ -152,17 +115,10 @@ pub struct ServerSession {
     intake: EventIntake<Event>,
     service_output: ServiceOutput,
     channel_writer: ChannelWriter,
-    /// Cached auth state together with the target name it was created for. The
-    /// state's `target_name` is fixed at construction and scopes web approvals,
-    /// so it can only be reused for that same target.
-    auth_state: Option<(Arc<Mutex<AuthState>>, String)>,
+    auth: Authenticator,
+    remember_approval_by: RememberApprovalBy,
     /// A disconnect event used for the approval waiter
     disconnect_token: CancellationToken,
-    keyboard_interactive_state: Option<PendingKeyboardInteractiveAuth>,
-    cached_successful_ticket_auth: Option<CachedSuccessfulTicketAuth>,
-    allowed_auth_methods: MethodSet,
-    /// Track the state of a client snooping around pre-auth
-    probe: ProbeState,
     /// Closes the client connection at teardown. Without it the connection
     /// would last until russh's inactivity timer. `None` once used
     client_closer: Option<ClientCloser>,
@@ -179,59 +135,11 @@ fn shell_recording_metadata(server_channel_id: ServerChannelId) -> SshRecordingM
     }
 }
 
-fn format_web_auth_instructions(login_url: Option<Url>, identification_string: &str) -> String {
-    let spaced_key = identification_string
-        .chars()
-        .map(|c| c.to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let url_line = login_url.map(|u| format!("{u}\n")).unwrap_or_default();
-    format!(
-        "-----------------------------------------------------------------------\n\
-         Please verify the SSH authentication request in your browser.\n\
-         {url_line}\n\
-         Make sure you're seeing this security key: {spaced_key}\n\
-         -----------------------------------------------------------------------\n"
-    )
-}
-
-fn reject_with_allowed_auth_methods(allowed_auth_methods: MethodSet) -> russh::server::Auth {
-    russh::server::Auth::Reject {
-        proceed_with_methods: Some(allowed_auth_methods),
-        partial_success: false,
-    }
-}
-
 pub(super) type TrafficRecording = (
     TrafficRecorderKey,
     SshRecordingMetadata,
     TrafficConnectionParams,
 );
-
-#[cfg(test)]
-mod tests {
-    use russh::{MethodKind, MethodSet};
-
-    use super::reject_with_allowed_auth_methods;
-
-    #[test]
-    fn rejected_public_key_auth_advertises_only_configured_methods() {
-        let configured_methods = MethodSet::from(&[MethodKind::PublicKey][..]);
-        let auth = reject_with_allowed_auth_methods(configured_methods.clone());
-
-        let russh::server::Auth::Reject {
-            proceed_with_methods: Some(advertised_methods),
-            ..
-        } = auth
-        else {
-            panic!("expected an authentication rejection with advertised methods");
-        };
-
-        assert_eq!(advertised_methods, configured_methods);
-        assert!(!advertised_methods.contains(&MethodKind::Password));
-        assert!(!advertised_methods.contains(&MethodKind::KeyboardInteractive));
-    }
-}
 
 impl std::fmt::Debug for ServerSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -280,12 +188,9 @@ impl ServerSession {
             intake,
             service_output: ServiceOutput::new(),
             channel_writer,
-            auth_state: None,
+            auth: Authenticator::new(id, remote_address.ip(), services).await?,
+            remember_approval_by: RememberApprovalBy::Nothing,
             disconnect_token: CancellationToken::new(),
-            keyboard_interactive_state: None,
-            cached_successful_ticket_auth: None,
-            allowed_auth_methods: get_allowed_auth_methods(services).await?,
-            probe: ProbeState::NoAttempt,
             client_closer: Some(client_closer),
         };
 
@@ -388,113 +293,10 @@ impl ServerSession {
                 }
             };
             debug!("No more events");
-            this.settle_failed_probe().await;
+            this.auth.settle_failed_probe().await;
             result?;
             Ok::<_, anyhow::Error>(())
         })
-    }
-
-    /// Based on the global params (#1957)
-    fn supported_credential_kinds(&self) -> Vec<CredentialKind> {
-        let mut kinds = vec![];
-        if self.allowed_auth_methods.contains(&MethodKind::Password) {
-            kinds.push(CredentialKind::Password);
-        }
-        if self.allowed_auth_methods.contains(&MethodKind::PublicKey) {
-            kinds.push(CredentialKind::PublicKey);
-        }
-        if self
-            .allowed_auth_methods
-            .contains(&MethodKind::KeyboardInteractive)
-        {
-            kinds.push(CredentialKind::Totp);
-            kinds.push(CredentialKind::WebUserApproval);
-        }
-        kinds
-    }
-
-    /// `rate_limit_credential_type` is forwarded to `Services::create_auth_state`
-    /// so an unknown username is recorded as a failed attempt for IP blocking —
-    /// `None` for benign contexts (public-key offers) that must not be counted.
-    async fn get_auth_state(
-        &mut self,
-        username: &str,
-        target_name: &str,
-        rate_limit_credential_type: Option<&str>,
-    ) -> Result<Arc<Mutex<AuthState>>, WarpgateError> {
-        // The cached state may only be reused for the same username *and* the
-        // same target: its `target_name` scopes web approvals, so switching
-        // targets on one connection must not carry over the previous target's
-        // approval.
-        if let Some((state, cached_target)) = &self.auth_state
-            && cached_target == target_name
-            && username_eq_ci(&state.lock().await.user_info().username, username)
-        {
-            return Ok(state.clone());
-        }
-
-        let state = self
-            .services
-            .create_auth_state(
-                &self.id,
-                username,
-                crate::PROTOCOL_NAME,
-                target_name,
-                &self.supported_credential_kinds(),
-                Some(self.remote_address.ip()),
-                rate_limit_credential_type,
-            )
-            .await?;
-        self.auth_state = Some((state.clone(), target_name.to_string()));
-        Ok(state)
-    }
-
-    /// SSH counts only password/OTP guesses toward rate-limiting — public-key
-    /// offers legitimately fail as clients try each agent key in turn, so they
-    /// aren't counted as brute-force attempts.
-    const fn rate_limited_credential_type(credential: &AuthCredential) -> Option<&'static str> {
-        match credential {
-            AuthCredential::Password(_) => Some("password"),
-            AuthCredential::Otp(_) => Some("otp"),
-            _ => None,
-        }
-    }
-
-    async fn record_failed_login_attempt(&mut self, username: &str, credential_type: &str) {
-        self.probe = ProbeState::Settled;
-        let _ = self
-            .services
-            .login_protection
-            .record_failed_attempt(FailedAttemptInfo {
-                username: username.to_string(),
-                remote_ip: self.remote_address.ip(),
-                protocol: crate::PROTOCOL_NAME,
-                credential_type: credential_type.to_string(),
-            })
-            .await;
-    }
-
-    fn note_probe(&mut self, selector: &AuthSelector, method: &'static str) {
-        if let AuthSelector::User { username, .. } = selector
-            && !matches!(self.probe, ProbeState::Settled)
-        {
-            self.probe = ProbeState::Probe {
-                username: username.clone(),
-                method,
-            };
-        }
-    }
-
-    /// At session end, record a failure if session only did
-    /// unsuccessful probes
-    async fn settle_failed_probe(&mut self) {
-        if self.user_info.is_some() {
-            return;
-        }
-        if let ProbeState::Probe { username, method } = &self.probe {
-            let (username, method) = (username.clone(), *method);
-            self.record_failed_login_attempt(&username, method).await;
-        }
     }
 
     pub fn make_logging_span(&self) -> tracing::Span {
@@ -719,13 +521,9 @@ impl ServerSession {
         let cancel = self.disconnect_token.clone();
         let event_sender = self.event_sender.clone();
         let notify_sender = self.event_sender.clone();
-        let auth_state = self.auth_state.as_ref().map(|(state, _)| state.clone());
+        let credentials = self.remember_approval_by.clone();
 
         tokio::spawn(async move {
-            let credentials = match auth_state {
-                Some(state) => state.lock().await.remembered_by(),
-                None => RememberApprovalBy::Nothing,
-            };
             let gate = services.require_admin_approval(
                 authorization,
                 session_id,
@@ -1197,19 +995,22 @@ impl ServerSession {
             }
 
             ServerHandlerEvent::AuthPublicKey(username, key, reply) => {
-                let _ = reply.send(self._auth_publickey(username, key).await);
+                let attempt = AuthAttempt::PublicKey(key);
+                let _ = reply.send(self.authenticate(&username, attempt).await);
             }
 
             ServerHandlerEvent::AuthPublicKeyOffer(username, key, reply) => {
-                let _ = reply.send(self._auth_publickey_offer(username, key).await);
+                let _ = reply.send(self.auth.offer_public_key(&username, &key).await);
             }
 
             ServerHandlerEvent::AuthPassword(username, password, reply) => {
-                let _ = reply.send(self._auth_password(username, password).await);
+                let attempt = AuthAttempt::Password(password);
+                let _ = reply.send(self.authenticate(&username, attempt).await);
             }
 
             ServerHandlerEvent::AuthKeyboardInteractive(username, responses, reply) => {
-                let _ = reply.send(self._auth_keyboard_interactive(username, responses).await?);
+                let attempt = AuthAttempt::KeyboardInteractive(responses);
+                let _ = reply.send(self.authenticate(&username, attempt).await);
             }
 
             ServerHandlerEvent::Data(channel, data, reply) => {
@@ -2069,518 +1870,55 @@ impl ServerSession {
         Ok(())
     }
 
-    async fn _auth_publickey_offer(
+    async fn authenticate(
         &mut self,
-        ssh_username: Secret<String>,
-        key: PublicKey,
+        username: &Secret<String>,
+        attempt: AuthAttempt,
     ) -> russh::server::Auth {
-        let selector: AuthSelector = ssh_username.expose_secret().into();
-
-        info!(
-            "Client offers public key auth as {selector:?} with key {}",
-            key.public_key_base64()
-        );
-        self.note_probe(&selector, "public_key");
-
-        if !self.allowed_auth_methods.contains(&MethodKind::PublicKey) {
-            warn!("Client attempted public key auth even though it was not advertised");
-            return russh::server::Auth::reject();
-        }
-
-        if matches!(
-            self.try_validate_public_key_offer(
-                &selector,
-                Some(AuthCredential::PublicKey {
-                    kind: key.algorithm(),
-                    public_key_bytes: Bytes::from(key.public_key_bytes()),
-                }),
-            )
-            .await,
-            Ok(true)
-        ) {
-            return russh::server::Auth::Accept;
-        }
-
-        match self.try_auth_lazy(&selector, None).await {
-            Ok(AuthResult::Need(kinds)) => russh::server::Auth::Reject {
-                proceed_with_methods: Some(self.get_remaining_auth_methods(kinds)),
-                partial_success: false,
+        match self.auth.attempt(username, attempt).await {
+            AuthVerdict::Accepted(login) => match self.commit_login(login).await {
+                Ok(()) => russh::server::Auth::Accept,
+                Err(error) => {
+                    error!(?error, "Failed to start the session after authentication");
+                    russh::server::Auth::reject()
+                }
             },
-            _ => russh::server::Auth::reject(),
+            AuthVerdict::Refused(auth) => auth,
         }
     }
 
-    async fn _auth_publickey(
-        &mut self,
-        ssh_username: Secret<String>,
-        key: PublicKey,
-    ) -> russh::server::Auth {
-        let selector: AuthSelector = ssh_username.expose_secret().into();
-
-        info!(
-            "Public key auth as {selector:?} with key {}",
-            key.public_key_base64()
-        );
-        self.note_probe(&selector, "public_key");
-
-        if !self.allowed_auth_methods.contains(&MethodKind::PublicKey) {
-            warn!("Client attempted public key auth even though it was not advertised");
-            return russh::server::Auth::reject();
-        }
-
-        let key = Some(AuthCredential::PublicKey {
-            kind: key.algorithm(),
-            public_key_bytes: Bytes::from(key.public_key_bytes()),
-        });
-
-        let result = self.try_auth_lazy(&selector, key.clone()).await;
-
-        match result {
-            Ok(AuthResult::Accepted { .. }) => {
-                // Update last_used timestamp
-                if let Err(err) = self
-                    .services
-                    .config_provider
-                    .update_public_key_last_used(key.clone())
-                    .await
-                {
-                    warn!(?err, "Failed to update last_used for public key");
-                }
-                russh::server::Auth::Accept
-            }
-            Ok(AuthResult::Rejected) => {
-                reject_with_allowed_auth_methods(self.allowed_auth_methods.clone())
-            }
-            Ok(AuthResult::Need(kinds)) => russh::server::Auth::Reject {
-                proceed_with_methods: Some(self.get_remaining_auth_methods(kinds)),
-                partial_success: false,
-            },
-            Err(error) => {
-                error!(?error, "Failed to verify credentials");
-                russh::server::Auth::Reject {
-                    proceed_with_methods: None,
-                    partial_success: false,
-                }
-            }
-        }
-    }
-
-    async fn _auth_password(
-        &mut self,
-        ssh_username: Secret<String>,
-        password: Secret<String>,
-    ) -> russh::server::Auth {
-        let selector: AuthSelector = ssh_username.expose_secret().into();
-        info!("Password auth as {selector:?}");
-        self.note_probe(&selector, "password");
-
-        if !self.allowed_auth_methods.contains(&MethodKind::Password) {
-            warn!("Client attempted password auth even though it was not advertised");
-            if let AuthSelector::User { username, .. } = &selector {
-                self.record_failed_login_attempt(username, "password").await;
-            }
-            return russh::server::Auth::reject();
-        }
-
-        let result = self
-            .try_auth_lazy(&selector, Some(AuthCredential::Password(password)))
-            .await;
-
-        match result {
-            Ok(AuthResult::Accepted { .. }) => russh::server::Auth::Accept,
-            Ok(AuthResult::Rejected) => russh::server::Auth::reject(),
-            Ok(AuthResult::Need(kinds)) => russh::server::Auth::Reject {
-                proceed_with_methods: Some(self.get_remaining_auth_methods(kinds)),
-                partial_success: false,
-            },
-            Err(error) => {
-                error!(?error, "Failed to verify credentials");
-                russh::server::Auth::Reject {
-                    proceed_with_methods: None,
-                    partial_success: false,
-                }
-            }
-        }
-    }
-
-    async fn _auth_keyboard_interactive(
-        &mut self,
-        ssh_username: Secret<String>,
-        responses: Vec<Secret<String>>,
-    ) -> Result<russh::server::Auth> {
-        let selector: AuthSelector = ssh_username.expose_secret().into();
-        info!("Keyboard-interactive auth as {:?}", selector);
-        self.note_probe(&selector, "keyboard_interactive");
-
-        if !self
-            .allowed_auth_methods
-            .contains(&MethodKind::KeyboardInteractive)
-        {
-            warn!("Client attempted keyboard-interactive auth even though it was not advertised");
-            return Ok(russh::server::Auth::reject());
-        }
-
-        let keyboard_interactive_state = self.keyboard_interactive_state.take();
-        let maybe_otp_cred = keyboard_interactive_state.as_ref().and_then(|s| {
-            if s.otp_prompt_sent {
-                responses.into_iter().next().map(AuthCredential::Otp)
-            } else {
-                None
-            }
-        });
-        let pending_web_auth_retries =
-            keyboard_interactive_state.and_then(|s| s.web_approval_retry_count);
-
-        Ok(match self.try_auth_lazy(&selector, maybe_otp_cred).await {
-            Ok(AuthResult::Accepted { .. }) => russh::server::Auth::Accept,
-            Ok(AuthResult::Rejected) => russh::server::Auth::reject(),
-            Ok(AuthResult::Need(kinds)) => {
-                let mut auth_name = "Warpgate authentication".to_string();
-                let mut auth_instructions = String::new();
-                let mut auth_prompts = vec![];
-
-                let Some((auth_state, _)) = self.auth_state.as_ref() else {
-                    return Ok(russh::server::Auth::Reject {
-                        proceed_with_methods: None,
-                        partial_success: false,
-                    });
-                };
-
-                let mut next_pending = PendingKeyboardInteractiveAuth {
-                    otp_prompt_sent: false,
-                    web_approval_retry_count: None,
-                };
-
-                if kinds.contains(&CredentialKind::Totp) {
-                    next_pending.otp_prompt_sent = true;
-                    auth_name = "Two-factor authentication".into();
-                    auth_prompts.push(("One-time password: ".into(), true));
-                }
-
-                if kinds.contains(&CredentialKind::WebUserApproval) {
-                    let identification_string =
-                        auth_state.lock().await.identification_string().to_owned();
-
-                    let ext_url =
-                        construct_external_url(None, &*self.services.config.lock().await, None)
-                            .await
-                            .inspect_err(|error| {
-                                warn!(?error, "Failed to construct external URL");
-                            })
-                            .ok();
-
-                    let auth_state = auth_state.lock().await;
-                    let login_url =
-                        ext_url.map(|ext_url| auth_state.construct_web_approval_url(ext_url));
-
-                    auth_instructions.push_str(&format_web_auth_instructions(
-                        login_url,
-                        &identification_string,
-                    ));
-                    auth_prompts.push(("Press Enter when done: ".into(), true));
-
-                    #[allow(clippy::items_after_statements)]
-                    const MAX_RETRIES: u8 = 3;
-                    if let Some(retries) = pending_web_auth_retries {
-                        if retries >= MAX_RETRIES {
-                            drop(auth_state);
-                            self.auth_state = None;
-                            return Ok(russh::server::Auth::reject());
-                        }
-
-                        auth_instructions.push_str(
-                            "\n[!] Browser authentication was not confirmed, please try again.\n",
-                        );
-                        next_pending.web_approval_retry_count = Some(retries + 1);
-                    } else {
-                        next_pending.web_approval_retry_count = Some(0);
-                    }
-                }
-
-                if auth_prompts.is_empty() {
-                    russh::server::Auth::Reject {
-                        proceed_with_methods: None,
-                        partial_success: false,
-                    }
-                } else {
-                    self.keyboard_interactive_state = Some(next_pending);
-                    russh::server::Auth::Partial {
-                        name: auth_name.into(),
-                        instructions: auth_instructions.into(),
-                        prompts: auth_prompts.into(),
-                    }
-                }
-            }
-            Err(error) => {
-                error!(?error, "Failed to verify credentials");
-                russh::server::Auth::Reject {
-                    proceed_with_methods: None,
-                    partial_success: false,
-                }
-            }
-        })
-    }
-
-    fn get_remaining_auth_methods(&self, kinds: HashSet<CredentialKind>) -> MethodSet {
-        let mut m = MethodSet::empty();
-
-        for cred_kind in kinds {
-            let method_kind = match cred_kind {
-                CredentialKind::Password => MethodKind::Password,
-                CredentialKind::Totp | CredentialKind::WebUserApproval | CredentialKind::Sso => {
-                    MethodKind::KeyboardInteractive
-                }
-                CredentialKind::PublicKey => MethodKind::PublicKey,
-                CredentialKind::Certificate => {
-                    // Certificate authentication is not supported for SSH protocol
-                    // This credential type is primarily for Kubernetes
-                    continue;
-                }
-            };
-            if self.allowed_auth_methods.contains(&method_kind) {
-                m.push(method_kind);
-            }
-        }
-
-        if m.contains(&MethodKind::KeyboardInteractive) {
-            // Ensure keyboard-interactive is always the last method
-            m.push(MethodKind::KeyboardInteractive);
-        }
-
-        m
-    }
-
-    async fn try_validate_public_key_offer(
-        &self,
-        selector: &AuthSelector,
-        credential: Option<AuthCredential>,
-    ) -> Result<bool> {
-        match selector {
-            AuthSelector::User { username, .. } => {
-                let cp = self.services.config_provider.clone();
-
-                if let Some(credential) = credential {
-                    // The offer phase only asks whether the key would work;
-                    // nothing is added to the auth state here.
-                    return Ok(cp
-                        .validate_credential(username, &credential)
-                        .await?
-                        .is_some());
-                }
-
-                Ok(false)
-            }
-            AuthSelector::Ticket { .. } => Ok(true),
-        }
-    }
-
-    /// As try_auth_lazy is called multiple times, this memoization prevents
-    /// consuming the ticket multiple times, depleting its uses.
-    async fn try_auth_lazy(
-        &mut self,
-        selector: &AuthSelector,
-        credential: Option<AuthCredential>,
-    ) -> Result<AuthResult> {
-        if let AuthSelector::Ticket { secret } = selector {
-            if let Some(ref csta) = self.cached_successful_ticket_auth {
-                // Only if the client hasn't maliciously changed the username
-                // between auth attempts
-                if &csta.ticket == secret {
-                    return Ok(AuthResult::Accepted {
-                        user_info: csta.user_info.clone(),
-                    });
-                }
-            }
-
-            let result = self.try_auth_eager(selector, credential).await?;
-            if let AuthResult::Accepted { ref user_info } = result {
-                self.cached_successful_ticket_auth = Some(CachedSuccessfulTicketAuth {
-                    ticket: secret.clone(),
-                    user_info: user_info.clone(),
-                });
-            }
-
-            return Ok(result);
-        }
-        self.try_auth_eager(selector, credential).await
-    }
-
-    async fn try_auth_eager(
-        &mut self,
-        selector: &AuthSelector,
-        credential: Option<AuthCredential>,
-    ) -> Result<AuthResult> {
-        let remote_ip = self.remote_address.ip();
-
-        // Login protection applies to every auth path, tickets included:
-        // reject attempts from blocked IPs before evaluating anything.
-        if self
-            .services
-            .login_protection
-            .check_ip_blocked(&remote_ip)
-            .await?
-            .is_some()
-        {
-            warn!(ip = %remote_ip, "SSH auth from blocked IP");
-            return Ok(AuthResult::Rejected);
-        }
-
-        match selector {
-            AuthSelector::User {
-                username,
-                target_name,
-            } => {
-                if self
-                    .services
-                    .login_protection
-                    .check_user_locked(username)
-                    .await?
-                    .is_some()
-                {
-                    warn!(username = %username, "SSH auth for locked user");
-                    return Ok(AuthResult::Rejected);
-                }
-
-                let state_arc = self
-                    .get_auth_state(
-                        username,
-                        target_name,
-                        credential
-                            .as_ref()
-                            .and_then(Self::rate_limited_credential_type),
-                    )
-                    .await?;
-                let mut state = state_arc.lock().await;
-
-                if let Some(credential) = credential {
-                    let credential_type = Self::rate_limited_credential_type(&credential);
-                    let outcome = submit_credential(
-                        &mut state,
-                        credential,
-                        self.services.config_provider.as_ref(),
-                        &self.services.login_protection,
-                    )
-                    .await?;
-
-                    if outcome.is_valid() {
-                        self.probe = ProbeState::Settled;
-                    } else if let Some(credential_type) = credential_type {
-                        self.record_failed_login_attempt(username, credential_type)
-                            .await;
-                    }
-                }
-
-                if matches!(state.verify(), AuthResult::Need(ref kinds) if kinds.contains(&CredentialKind::WebUserApproval))
-                {
-                    drop(state);
-                    // An explicit decision recorded for this session wins over
-                    // a remembered grant, so it is pulled first.
-                    self.services.apply_recorded_user_decision(&self.id).await?;
-                    self.services.try_web_approval_bypass(&state_arc).await?;
-                    state = state_arc.lock().await;
-                }
-
-                let user_auth_result = state.verify();
-
-                match user_auth_result {
-                    AuthResult::Accepted { user_info } => {
-                        // Successful auth clears the failed-attempt counters.
-                        let _ = self
-                            .services
-                            .login_protection
-                            .clear_failed_attempts(&remote_ip, &user_info.username)
-                            .await;
-                        // The state is `Accepted` here, so this yields the sealed proof.
-                        let Some(identity) = AuthorizedIdentity::from_auth_state(&state) else {
-                            return Ok(AuthResult::Rejected);
-                        };
-                        let destination = if target_name.is_empty() {
-                            LoginDestination::Menu(identity)
-                        } else {
-                            let Some(authorization) = authorize_for_target_by_name(
-                                self.services.config_provider.as_ref(),
-                                &identity,
-                                target_name,
-                            )
-                            .await?
-                            else {
-                                warn!(
-                                    "Target {} not authorized for user {}",
-                                    target_name, username
-                                );
-                                return Ok(AuthResult::Rejected);
-                            };
-                            LoginDestination::Target(authorization)
-                        };
-                        self._auth_accept(user_info.clone(), destination).await?;
-                        Ok(AuthResult::Accepted { user_info })
-                    }
-                    x => Ok(x),
-                }
-            }
-            AuthSelector::Ticket { secret } => {
-                match authorize_and_spend_ticket(
-                    &self.services.db,
-                    &self.services.login_protection,
-                    secret,
-                    Some(remote_ip),
-                    crate::PROTOCOL_NAME,
-                )
-                .await?
-                {
-                    Some(authorization) => {
-                        info!(
-                            "Authorized for {} with a ticket",
-                            authorization.target().name
-                        );
-                        let user_info = authorization.user_info().clone();
-                        self._auth_accept(
-                            user_info.clone(),
-                            LoginDestination::Target(authorization),
-                        )
-                        .await?;
-
-                        Ok(AuthResult::Accepted { user_info })
-                    }
-                    None => Ok(AuthResult::Rejected),
-                }
-            }
-        }
-    }
-
-    async fn _auth_accept(
-        &mut self,
-        user_info: AuthStateUserInfo,
-        destination: LoginDestination,
-    ) -> Result<()> {
-        self.target.begin_login()?;
-        self.user_info = Some(user_info.clone());
+    /// russh is told to accept only if this succeeds
+    async fn commit_login(&mut self, login: Login) -> Result<()> {
         self.server_handle
             .lock()
             .await
-            .set_user_info(user_info.clone())
+            .set_user_info(login.user_info.clone())
             .await?;
 
-        let authorization = match destination {
-            LoginDestination::Menu(identity) => return Ok(self.target.show_menu(identity)?),
-            LoginDestination::Target(authorization) => authorization,
-        };
+        match login.destination {
+            LoginDestination::Menu(identity) => self.target.show_menu(identity)?,
+            LoginDestination::Target(authorization) => {
+                // The authorization already carries the resolved target; all that's left is
+                // that it be reachable over SSH.
+                let target_name = authorization.target().name.clone();
+                if let Ok(authorization) = authorization.narrow::<TargetSSHOptions>() {
+                    let started = self
+                        .server_handle
+                        .lock()
+                        .await
+                        .start_target_session(authorization)
+                        .await?;
+                    self.enter_target_session(started).await?;
+                } else {
+                    warn!("Selected target is not an SSH target");
+                    self.target.target_not_found(target_name)?;
+                }
+            }
+        }
 
-        // The authorization already carries the resolved target; all that's left is
-        // that it be reachable over SSH.
-        let target_name = authorization.target().name.clone();
-        let Ok(authorization) = authorization.narrow::<TargetSSHOptions>() else {
-            warn!("Selected target is not an SSH target");
-            return Ok(self.target.target_not_found(target_name)?);
-        };
-
-        let started = self
-            .server_handle
-            .lock()
-            .await
-            .start_target_session(authorization)
-            .await?;
-        self.enter_target_session(started).await
+        self.user_info = Some(login.user_info);
+        self.remember_approval_by = login.remember_approval_by;
+        Ok(())
     }
 
     fn _channel_close(&mut self, server_channel_id: ServerChannelId) -> Result<()> {

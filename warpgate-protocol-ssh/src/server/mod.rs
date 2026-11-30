@@ -1,3 +1,4 @@
+mod auth;
 mod channel_registry;
 mod channel_writer;
 mod client_closer;
