@@ -175,7 +175,7 @@ pub async fn watch_config(
                 }
             }
 
-            match load_config(&params, false) {
+            match load_config(&params, true) {
                 Ok(new_config) => {
                     *(config.lock().await) = new_config.clone();
                     let _ = tx2.send(new_config);
