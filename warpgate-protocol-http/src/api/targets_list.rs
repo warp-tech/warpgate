@@ -35,6 +35,7 @@ pub struct TargetSnapshot {
     pub default_http_path: Option<String>,
     pub group: Option<GroupInfo>,
     pub default_database_name: Option<String>,
+    pub tls_enabled: bool,
 }
 
 #[derive(ApiResponse)]
@@ -107,6 +108,7 @@ impl Api {
                         .options
                         .default_database_name()
                         .map(ToString::to_string),
+                    tls_enabled: t.options.tls_enabled(),
                     group,
                 }
             })

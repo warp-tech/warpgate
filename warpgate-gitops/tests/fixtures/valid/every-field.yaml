@@ -206,6 +206,25 @@ spec:
 apiVersion: warpgate/v1
 kind: Target
 metadata:
+  name: oracle
+spec:
+  options:
+    oracle:
+      host: oracle.internal
+      port: 1521
+      username: app
+      service_name: FREEPDB1
+      idle_timeout: 10m
+      tls:
+        mode: disabled
+        verify: false
+      auth:
+        kind: password
+        password: secret://vault/kv/oracle#password
+---
+apiVersion: warpgate/v1
+kind: Target
+metadata:
   name: vnc
 spec:
   options:

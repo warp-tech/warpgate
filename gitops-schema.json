@@ -622,6 +622,18 @@
         {
           "additionalProperties": false,
           "properties": {
+            "oracle": {
+              "$ref": "#/$defs/TargetOracleOptions"
+            }
+          },
+          "required": [
+            "oracle"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "vnc": {
               "$ref": "#/$defs/TargetVncOptions"
             }
@@ -644,6 +656,56 @@
           "type": "object"
         }
       ]
+    },
+    "TargetOracleOptions": {
+      "properties": {
+        "auth": {
+          "$ref": "#/$defs/DatabaseTargetAuth",
+          "default": {
+            "kind": "password",
+            "password": ""
+          }
+        },
+        "host": {
+          "default": "",
+          "type": "string"
+        },
+        "idle_timeout": {
+          "default": "10m",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "default": 1521,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service_name": {
+          "default": null,
+          "description": "Oracle service name (TNS `CONNECT_DATA` `SERVICE_NAME`), e.g. `FREEPDB1`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tls": {
+          "$ref": "#/$defs/Tls",
+          "default": {
+            "mode": "preferred",
+            "verify": true
+          }
+        },
+        "username": {
+          "default": "root",
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false
     },
     "TargetPostgresOptions": {
       "properties": {
