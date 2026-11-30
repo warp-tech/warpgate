@@ -176,6 +176,33 @@ async fn reconcile_ldap_ssh_keys(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LdapKeySync {
+    Always,
+    OnMiss,
+}
+
+async fn stored_public_key(
+    db: &DatabaseConnection,
+    user: &entities::User::Model,
+    openssh_public_key: &str,
+) -> Result<Option<StoredCredential>, WarpgateError> {
+    Ok(user
+        .find_related(entities::PublicKeyCredential::Entity)
+        .order_by_asc(entities::PublicKeyCredential::Column::Id)
+        .all(db)
+        .await?
+        .into_iter()
+        .find(|c| c.openssh_public_key == openssh_public_key)
+        .map(|c| {
+            StoredCredential::new(
+                StoredCredentialKind::PublicKey,
+                c.id,
+                StoredCredentialFingerprint::of_stored_verifier(c.openssh_public_key.as_bytes()),
+            )
+        }))
+}
+
 impl DatabaseConfigProvider {
     pub fn new(db: &DatabaseConnection) -> Self {
         Self { db: db.clone() }
@@ -228,6 +255,57 @@ impl DatabaseConfigProvider {
         );
 
         Ok(())
+    }
+
+    async fn user_for_login(
+        &self,
+        username: &str,
+    ) -> Result<Option<entities::User::Model>, WarpgateError> {
+        let user_model = entities::User::Entity::find()
+            .filter(entities::User::Entity::username_eq_ci(username))
+            .one(&self.db)
+            .await?;
+        if user_model.is_none() {
+            error!("Selected user not found: {}", username);
+        }
+        Ok(user_model)
+    }
+
+    async fn match_public_key(
+        &self,
+        user_model: &entities::User::Model,
+        kind: &russh::keys::Algorithm,
+        public_key_bytes: &[u8],
+        key_sync: LdapKeySync,
+    ) -> Result<Option<StoredCredential>, WarpgateError> {
+        let db = &self.db;
+        let openssh_public_key = format!("{kind} {}", BASE64.encode(public_key_bytes));
+        debug!(
+            username = &user_model.username[..],
+            "Client key: {openssh_public_key}"
+        );
+
+        let ldap_link = user_model.ldap_server_id.zip(user_model.ldap_object_uuid);
+        let mut matched = if ldap_link.is_some() && key_sync == LdapKeySync::Always {
+            None
+        } else {
+            stored_public_key(db, user_model, &openssh_public_key).await?
+        };
+        if matched.is_none()
+            && let Some((ldap_server_id, ldap_object_uuid)) = ldap_link
+        {
+            if let Err(e) = self
+                .sync_ldap_ssh_keys(db, user_model.id, ldap_server_id, &ldap_object_uuid)
+                .await
+            {
+                warn!(
+                    "Failed to sync SSH keys from LDAP for user {}: {}",
+                    user_model.username, e
+                );
+            }
+            matched = stored_public_key(db, user_model, &openssh_public_key).await?;
+        }
+        Ok(matched)
     }
 
     async fn maybe_autocreate_sso_user(
@@ -614,57 +692,17 @@ impl ConfigProvider for DatabaseConfigProvider {
     ) -> Result<Option<StoredCredential>, WarpgateError> {
         let db = &self.db;
 
-        let user_model = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
-            .one(db)
-            .await?;
-
-        let Some(user_model) = user_model else {
-            error!("Selected user not found: {}", username);
+        let Some(user_model) = self.user_for_login(username).await? else {
             return Ok(None);
         };
-
-        // Sync SSH keys from LDAP if user is linked
-        if matches!(client_credential, AuthCredential::PublicKey { .. })
-            && let (Some(ldap_server_id), Some(ldap_object_uuid)) =
-                (user_model.ldap_server_id, &user_model.ldap_object_uuid)
-            && let Err(e) = self
-                .sync_ldap_ssh_keys(db, user_model.id, ldap_server_id, ldap_object_uuid)
-                .await
-        {
-            warn!(
-                "Failed to sync SSH keys from LDAP for user {}: {}",
-                username, e
-            );
-        }
 
         let matched: Option<StoredCredential> = match client_credential {
             AuthCredential::PublicKey {
                 kind,
                 public_key_bytes,
             } => {
-                let openssh_public_key = format!("{kind} {}", BASE64.encode(public_key_bytes));
-                debug!(
-                    username = &user_model.username[..],
-                    "Client key: {openssh_public_key}"
-                );
-
-                user_model
-                    .find_related(entities::PublicKeyCredential::Entity)
-                    .order_by_asc(entities::PublicKeyCredential::Column::Id)
-                    .all(db)
+                self.match_public_key(&user_model, kind, public_key_bytes, LdapKeySync::Always)
                     .await?
-                    .into_iter()
-                    .find(|c| c.openssh_public_key == openssh_public_key)
-                    .map(|c| {
-                        StoredCredential::new(
-                            StoredCredentialKind::PublicKey,
-                            c.id,
-                            StoredCredentialFingerprint::of_stored_verifier(
-                                c.openssh_public_key.as_bytes(),
-                            ),
-                        )
-                    })
             }
 
             AuthCredential::Password(client_password) => user_model
@@ -738,6 +776,21 @@ impl ConfigProvider for DatabaseConfigProvider {
         };
 
         Ok(matched)
+    }
+
+    async fn validate_public_key_offer(
+        &self,
+        username: &str,
+        kind: &russh::keys::Algorithm,
+        public_key_bytes: &[u8],
+    ) -> Result<bool, WarpgateError> {
+        let Some(user_model) = self.user_for_login(username).await? else {
+            return Ok(false);
+        };
+        Ok(self
+            .match_public_key(&user_model, kind, public_key_bytes, LdapKeySync::OnMiss)
+            .await?
+            .is_some())
     }
 
     async fn authorize_target(

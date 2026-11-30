@@ -53,6 +53,13 @@ pub trait ConfigProvider {
         client_credential: &AuthCredential,
     ) -> Result<Option<StoredCredential>, WarpgateError>;
 
+    async fn validate_public_key_offer(
+        &self,
+        username: &str,
+        kind: &russh::keys::Algorithm,
+        public_key_bytes: &[u8],
+    ) -> Result<bool, WarpgateError>;
+
     async fn username_for_sso_credential(
         &self,
         client_credential: &AuthCredential,

@@ -2192,14 +2192,7 @@ impl ServerSession {
         };
 
         if matches!(
-            self.try_validate_public_key_offer(
-                username,
-                &AuthCredential::PublicKey {
-                    kind: key.algorithm(),
-                    public_key_bytes: Bytes::from(key.public_key_bytes()),
-                },
-            )
-            .await,
+            self.try_validate_public_key_offer(username, &key).await,
             Ok(true)
         ) {
             return russh::server::Auth::Accept;
@@ -2462,17 +2455,12 @@ impl ServerSession {
 
     /// Adds nothing to the auth state, and a miss is not a failed login.
     /// Does no login protection checks
-    async fn try_validate_public_key_offer(
-        &self,
-        username: &str,
-        credential: &AuthCredential,
-    ) -> Result<bool> {
+    async fn try_validate_public_key_offer(&self, username: &str, key: &PublicKey) -> Result<bool> {
         Ok(self
             .services
             .config_provider
-            .validate_credential(username, credential)
-            .await?
-            .is_some())
+            .validate_public_key_offer(username, &key.algorithm(), &key.public_key_bytes())
+            .await?)
     }
 
     /// As try_auth_lazy is called multiple times, this memoization prevents
