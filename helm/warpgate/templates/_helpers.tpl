@@ -179,6 +179,12 @@ expanded from the container's environment.
 {{- with .Values.setup.kubernetes }}
 - --kubernetes-port={{ . }}
 {{- end }}
+{{- with .Values.setup.rdp }}
+- --rdp-port={{ . }}
+{{- end }}
+{{- with .Values.setup.vnc }}
+- --vnc-port={{ . }}
+{{- end }}
 {{- with include "warpgate.databaseUrl" . }}
 - {{ printf "--database-url=%s" (regexReplaceAll `\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)` . "$$(${1}${2})") | quote }}
 {{- end }}
@@ -331,6 +337,20 @@ postgres:
 {{- end }}
 {{- with .Values.setup.kubernetes }}
 kubernetes:
+  enable: true
+  listen: "{{ $host }}:{{ . }}"
+  certificate: /data/tls.certificate.pem
+  key: /data/tls.key.pem
+{{- end }}
+{{- with .Values.setup.rdp }}
+rdp:
+  enable: true
+  listen: "{{ $host }}:{{ . }}"
+  certificate: /data/tls.certificate.pem
+  key: /data/tls.key.pem
+{{- end }}
+{{- with .Values.setup.vnc }}
+vnc:
   enable: true
   listen: "{{ $host }}:{{ . }}"
   certificate: /data/tls.certificate.pem
