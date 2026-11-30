@@ -48,6 +48,7 @@ use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
 use super::channel_writer::ChannelWriter;
 use super::client_closer::ClientCloser;
 use super::event_intake::EventIntake;
+use super::exec_recording::is_scp_transfer;
 use super::russh_handler::ServerHandlerEvent;
 use super::service_output::ServiceOutput;
 use super::session_handle::SessionHandleCommand;
@@ -1907,24 +1908,16 @@ impl ServerSession {
         })?;
         info!(channel=%channel_id, command=%command, "Exec command");
 
-        let is_scp = command == "scp" || command.starts_with("scp ");
         let _ = self.maybe_connect_remote().await;
         self.maybe_start_target_selection_menu(channel_id).await?;
 
-        let should_record = if is_scp {
-            let db = &self.services.db;
-            let should_record = Parameters::Entity::get(db)
+        let should_record = !is_scp_transfer(command)
+            || Parameters::Entity::get(&self.services.db)
                 .await
                 .map_or(true, |p| p.record_scp);
-
-            if !should_record {
-                info!(channel=%channel_id, "Not recording SCP exec session, command was '{command}'");
-            }
-
-            should_record
-        } else {
-            true
-        };
+        if !should_record {
+            info!(channel=%channel_id, "Not recording SCP exec session, command was '{command}'");
+        }
 
         if should_record {
             self.start_terminal_recording(
@@ -2185,13 +2178,26 @@ impl ServerSession {
             return russh::server::Auth::reject();
         }
 
+        let username = match &selector {
+            // The signature step spends the ticket. Any key passes the offer
+            AuthSelector::Ticket { .. } => return russh::server::Auth::Accept,
+            AuthSelector::User { username, .. } => username,
+        };
+
+        // Blocked IPs, locked users and IPs outside the user's ranges are
+        // rejected here, before the key lookup can tell them anything
+        let auth_result = match self.try_auth_lazy(&selector, None).await {
+            Ok(AuthResult::Rejected) | Err(_) => return russh::server::Auth::reject(),
+            Ok(auth_result) => auth_result,
+        };
+
         if matches!(
             self.try_validate_public_key_offer(
-                &selector,
-                Some(AuthCredential::PublicKey {
+                username,
+                &AuthCredential::PublicKey {
                     kind: key.algorithm(),
                     public_key_bytes: Bytes::from(key.public_key_bytes()),
-                }),
+                },
             )
             .await,
             Ok(true)
@@ -2199,8 +2205,8 @@ impl ServerSession {
             return russh::server::Auth::Accept;
         }
 
-        match self.try_auth_lazy(&selector, None).await {
-            Ok(AuthResult::Need(kinds)) => russh::server::Auth::Reject {
+        match auth_result {
+            AuthResult::Need(kinds) => russh::server::Auth::Reject {
                 proceed_with_methods: Some(self.get_remaining_auth_methods(kinds)),
                 partial_success: false,
             },
@@ -2454,28 +2460,22 @@ impl ServerSession {
         m
     }
 
+    /// Adds nothing to the auth state, and a miss is not a failed login.
+    /// Does no login protection checks
     async fn try_validate_public_key_offer(
         &self,
-        selector: &AuthSelector,
-        credential: Option<AuthCredential>,
+        username: &str,
+        credential: &AuthCredential,
     ) -> Result<bool> {
         match selector {
             AuthSelector::User { username, .. } => {
                 let cp = self.services.config_provider.clone();
-
-                if let Some(credential) = credential {
-                    // The offer phase only asks whether the key would work;
-                    // nothing is added to the auth state here.
-                    return Ok(cp
-                        .validate_credential(username, &credential)
-                        .await?
-                        .is_some());
-                }
-
-                Ok(false)
-            }
-            AuthSelector::Ticket { .. } => Ok(true),
-        }
+        Ok(self
+            .services
+            .config_provider
+            .validate_credential(username, credential)
+            .await?
+            .is_some())
     }
 
     /// As try_auth_lazy is called multiple times, this memoization prevents
