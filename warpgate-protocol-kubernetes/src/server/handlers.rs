@@ -115,12 +115,16 @@ fn redact_headers(headers: &http::HeaderMap) -> http::HeaderMap {
     redacted
 }
 
+fn is_request_header_auth_header(name: &http::HeaderName) -> bool {
+    name.as_str().starts_with("x-remote-")
+}
+
 /// The client's headers that may go upstream. `Impersonate-*` is never among
 /// them: see [`upstream_impersonation_headers`].
 fn forwardable_request_headers(client_headers: &http::HeaderMap) -> http::HeaderMap {
     let mut headers = http::HeaderMap::new();
     for (name, value) in client_headers {
-        if is_impersonation_header(name.as_str()) {
+        if is_impersonation_header(name.as_str()) || is_request_header_auth_header(name) {
             continue;
         }
         // Still forward Accept-Encoding to allow for chunked encoding
@@ -1615,9 +1619,13 @@ mod tests {
         );
         client.append("x-custom", "a".parse().unwrap());
         client.append("x-custom", "b".parse().unwrap());
+        client.insert("X-Remote-User", "system:admin".parse().unwrap());
+        client.insert("x-remote-group", "system:masters".parse().unwrap());
+        client.insert("x-remote-extra-scopes", "all".parse().unwrap());
 
         let headers = forwardable_request_headers(&client);
         assert!(!headers.keys().any(|k| is_impersonation_header(k.as_str())));
+        assert!(!headers.keys().any(|k| k.as_str().starts_with("x-remote-")));
         assert_eq!(headers.get("accept").unwrap(), "application/json");
         assert_eq!(headers.get_all("x-custom").iter().count(), 2);
 
