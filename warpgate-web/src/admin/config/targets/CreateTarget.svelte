@@ -2,6 +2,7 @@
     import { Alert, Button, Form, FormGroup } from '@sveltestrap/sveltestrap'
     import {
         api,
+        KubernetesImpersonation,
         RdpTargetCompression,
         RdpTlsSecurity,
         type TargetGroup,
@@ -90,6 +91,7 @@
                         certificate: '',
                         privateKey: '',
                     },
+                    impersonation: KubernetesImpersonation.Off,
                 },
                 Vnc: {
                     kind: TargetKind.Vnc,

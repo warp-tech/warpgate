@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-beta.3-1-g4c42c581f-modified"
+    "version": "v0.31.0-beta.3-5-gda7a82eaf-modified"
   },
   "servers": [
     {
@@ -6676,6 +6676,14 @@
           }
         }
       },
+      "KubernetesImpersonation": {
+        "type": "string",
+        "enum": [
+          "Off",
+          "AllowAll",
+          "WarpgateUsername"
+        ]
+      },
       "KubernetesTargetAuth": {
         "type": "object",
         "oneOf": [
@@ -9163,7 +9171,8 @@
         "required": [
           "cluster_url",
           "tls",
-          "auth"
+          "auth",
+          "impersonation"
         ],
         "properties": {
           "cluster_url": {
@@ -9174,6 +9183,9 @@
           },
           "auth": {
             "$ref": "#/components/schemas/KubernetesTargetAuth"
+          },
+          "impersonation": {
+            "$ref": "#/components/schemas/KubernetesImpersonation"
           }
         }
       },

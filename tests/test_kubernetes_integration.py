@@ -84,6 +84,7 @@ def _provision_kubernetes_target(processes, shared_wg, label):
                         kind="Kubernetes",
                         cluster_url=f"https://127.0.0.1:{k3s.port}",
                         tls=sdk.Tls(mode=sdk.TlsMode.PREFERRED, verify=False),
+                        impersonation=sdk.KubernetesImpersonation.OFF,
                         auth=sdk.KubernetesTargetAuth(
                             sdk.KubernetesTargetAuthKubernetesTargetTokenAuth(
                                 kind="Token", token=k3s.token
@@ -470,6 +471,7 @@ class TestKubernetesIntegration:
                             kind="Kubernetes",
                             cluster_url=f"https://127.0.0.1:{k3s_port}",
                             tls=sdk.Tls(mode=sdk.TlsMode.PREFERRED, verify=False),
+                            impersonation=sdk.KubernetesImpersonation.OFF,
                             auth=sdk.KubernetesTargetAuth(
                                 sdk.KubernetesTargetAuthKubernetesTargetTokenAuth(
                                     kind="Token", token=k3s_token
@@ -629,6 +631,7 @@ class TestKubernetesIntegration:
                             kind="Kubernetes",
                             cluster_url=f"https://127.0.0.1:{k3s_port}",
                             tls=sdk.Tls(mode=sdk.TlsMode.PREFERRED, verify=False),
+                            impersonation=sdk.KubernetesImpersonation.OFF,
                             auth=sdk.KubernetesTargetAuth(
                                 sdk.KubernetesTargetAuthKubernetesTargetTokenAuth(
                                     kind="Token", token=k3s_token
@@ -749,6 +752,7 @@ class TestKubernetesIntegration:
                             kind="Kubernetes",
                             cluster_url=f"https://127.0.0.1:{k3s.port}",
                             tls=sdk.Tls(mode=sdk.TlsMode.PREFERRED, verify=False),
+                            impersonation=sdk.KubernetesImpersonation.OFF,
                             auth=sdk.KubernetesTargetAuth(
                                 sdk.KubernetesTargetAuthKubernetesTargetTokenAuth(
                                     kind="Token", token=k3s.token
@@ -1172,6 +1176,7 @@ class TestKubernetesIntegration:
                             kind="Kubernetes",
                             cluster_url=f"https://127.0.0.1:{k3s_port}",
                             tls=sdk.Tls(mode=sdk.TlsMode.PREFERRED, verify=False),
+                            impersonation=sdk.KubernetesImpersonation.OFF,
                             auth=sdk.KubernetesTargetAuth(
                                 sdk.KubernetesTargetAuthKubernetesTargetCertificateAuth(
                                     kind="Certificate",
@@ -1859,6 +1864,7 @@ class TestKubernetesIntegration:
                             kind="Kubernetes",
                             cluster_url=f"https://127.0.0.1:{k3s.port}",
                             tls=sdk.Tls(mode=sdk.TlsMode.PREFERRED, verify=False),
+                            impersonation=sdk.KubernetesImpersonation.OFF,
                             auth=sdk.KubernetesTargetAuth(
                                 sdk.KubernetesTargetAuthKubernetesTargetTokenAuth(
                                     kind="Token", token=k3s.token
@@ -2021,6 +2027,7 @@ class TestKubernetesIntegration:
                             kind="Kubernetes",
                             cluster_url=f"https://127.0.0.1:{k3s.port}",
                             tls=sdk.Tls(mode=sdk.TlsMode.PREFERRED, verify=False),
+                            impersonation=sdk.KubernetesImpersonation.OFF,
                             auth=sdk.KubernetesTargetAuth(
                                 sdk.KubernetesTargetAuthKubernetesTargetTokenAuth(
                                     kind="Token", token=k3s.token
