@@ -33,6 +33,14 @@ use crate::desktop_size::{MAX_DESKTOP_DIM, bound_desktop_size};
 #[cfg(test)]
 use crate::desktop_size::{MAX_FRAME_BYTES, MIN_DESKTOP_DIM};
 
+/// Largest message a viewer may send on a static channel. Reassembly otherwise keeps up to
+/// the client-declared 32-bit length. Clipboard content arrives as one message, so this has
+/// to fit a full-screen bitmap copied at 4K (~33 MB as a DIB).
+const MAX_STATIC_CHANNEL_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
+/// Largest message a viewer may send on a dynamic channel; the biggest legitimate one is
+/// the 65,542-byte EGFX cache import offer.
+const MAX_DYNAMIC_CHANNEL_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
+
 /// Run the RDP server on a dedicated thread, resolving to its result.
 ///
 /// `RdpServer::run_connection` holds `Rc`s across await points, so its future is not
@@ -143,6 +151,8 @@ where
         }))
         .with_credential_validator(Some(validator))
         .with_cliprdr_factory(Some(Box::new(clipboard)))
+        .with_max_static_channel_message_size(MAX_STATIC_CHANNEL_MESSAGE_SIZE)
+        .with_max_dynamic_channel_message_size(MAX_DYNAMIC_CHANNEL_MESSAGE_SIZE)
         .build();
 
     if let Err(error) = server.run_connection(stream).await {
