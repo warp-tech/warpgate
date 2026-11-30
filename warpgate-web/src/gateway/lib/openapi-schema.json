@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.0-beta.1-42-gc0f81ca86-modified"
+    "version": "v0.31.0-7-g64ab9e375-modified"
   },
   "servers": [
     {
@@ -437,7 +437,7 @@
       }
     },
     "/sso/logout": {
-      "get": {
+      "post": {
         "responses": {
           "200": {
             "description": "",
