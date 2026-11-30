@@ -2467,9 +2467,6 @@ impl ServerSession {
         username: &str,
         credential: &AuthCredential,
     ) -> Result<bool> {
-        match selector {
-            AuthSelector::User { username, .. } => {
-                let cp = self.services.config_provider.clone();
         Ok(self
             .services
             .config_provider
