@@ -7943,7 +7943,7 @@
           "generation": {
             "type": "integer",
             "format": "int32",
-            "description": "Storage layout: 1 = single legacy file, 2 = folder (`data.ndjson`, plus an\n`index.ndjson` for desktop recordings), 3 = folder with an `index.ndjson` for\nterminal recordings too. Defaults to 1 for rows created before the folder layout."
+            "description": "Storage layout: 1 = single legacy file, 2 = folder (`data.ndjson`, plus an\n`index.ndjson` for desktop recordings), 3 = folder with an `index.ndjson` for\nterminal recordings too, 4 = for Kubernetes API recordings too. Defaults to 1\nfor rows created before the folder layout."
           }
         }
       },

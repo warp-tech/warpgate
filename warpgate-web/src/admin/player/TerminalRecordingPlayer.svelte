@@ -7,7 +7,7 @@
     import Fa from 'svelte-fa'
     import PlayerToolbar from './PlayerToolbar.svelte'
     import { PlaybackController } from './playbackController'
-    import { type Keyframe, RangeStream } from './rangeStream'
+    import { fetchNdjson, type Keyframe, RangeStream } from './rangeStream'
 
     export let recording: Recording
 
@@ -191,24 +191,9 @@
     // Parse the whole (small) index once: seek anchors, the sizes to restore them at, and
     // the total duration.
     async function loadIndex() {
-        const response = await fetch(INDEX_URL)
-        if (!response.ok) {
-            throw new Error(
-                `Failed to fetch index: ${response.status} ${response.statusText}`,
-            )
-        }
         const keyframes: Keyframe[] = []
         let total = 0
-        for (const line of (await response.text()).split('\n')) {
-            if (!line.trim()) {
-                continue
-            }
-            let entry: IndexLine
-            try {
-                entry = JSON.parse(line) as IndexLine
-            } catch {
-                continue
-            }
+        for (const entry of await fetchNdjson<IndexLine>(INDEX_URL)) {
             total = Math.max(total, entry.time)
             switch (entry.type) {
                 case 'keyframe':
