@@ -32,7 +32,7 @@ use writer::{RecordingCompletion, WriterShutdown};
 /// (just under kubernetes default)
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(25);
 
-const RECORDING_GENERATION: i32 = 3;
+const RECORDING_GENERATION: i32 = 4;
 
 /// The live-broadcast channel for a recording's primary data stream, keyed by
 /// recording id. Each item carries its end byte offset so a viewer can splice

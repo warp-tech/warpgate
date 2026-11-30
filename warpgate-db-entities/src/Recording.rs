@@ -34,7 +34,8 @@ pub struct Model {
     pub metadata: String,
     /// Storage layout: 1 = single legacy file, 2 = folder (`data.ndjson`, plus an
     /// `index.ndjson` for desktop recordings), 3 = folder with an `index.ndjson` for
-    /// terminal recordings too. Defaults to 1 for rows created before the folder layout.
+    /// terminal recordings too, 4 = for Kubernetes API recordings too. Defaults to 1
+    /// for rows created before the folder layout.
     #[sea_orm(default_value = 1)]
     pub generation: i32,
     /// The node writing the recording. It serves live views until the
