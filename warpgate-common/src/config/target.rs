@@ -387,6 +387,27 @@ pub struct TargetKubernetesOptions {
 
     #[serde(default)]
     pub auth: KubernetesTargetAuth,
+
+    // What reaches the cluster as `Impersonate-*` headers. Plain comment: a
+    // field description wraps the enum in allOf, which typescript-fetch
+    // misgenerates.
+    #[serde(default)]
+    pub impersonation: KubernetesImpersonation,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default, Enum, JsonSchema)]
+pub enum KubernetesImpersonation {
+    /// Client-supplied impersonation headers are dropped
+    #[serde(rename = "off")]
+    #[default]
+    Off,
+    /// Client-supplied impersonation headers are forwarded as-is
+    #[serde(rename = "allow_all")]
+    AllowAll,
+    /// `Impersonate-User` is set to the Warpgate username; client-supplied
+    /// impersonation headers are dropped
+    #[serde(rename = "warpgate_username")]
+    WarpgateUsername,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Union, JsonSchema)]

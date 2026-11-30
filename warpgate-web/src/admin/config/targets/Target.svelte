@@ -41,6 +41,7 @@
     import { replace } from 'svelte-spa-router'
     import TlsConfiguration from '../../TlsConfiguration.svelte'
     import HttpHeadersEditor from './http/HeadersEditor.svelte'
+    import TargetKubernetesOptions from './kubernetes/Options.svelte'
     import ProtocolDocs from './ProtocolDocs.svelte'
     import TargetRdpOptions from './rdp/Options.svelte'
     import TargetSshOptions from './ssh/Options.svelte'
@@ -444,77 +445,11 @@
                         {/if}
 
                         {#if target.options.kind === 'Kubernetes'}
-                            <Section title="Connection" id="connection">
-                                <FormGroup floating label="Cluster URL">
-                                    <input
-                                        class="form-control"
-                                        bind:value={target.options.clusterUrl}
-                                        placeholder="https://kubernetes.example.com:6443"
-                                    >
-                                </FormGroup>
-                                <TlsConfiguration
-                                    bind:value={target.options.tls}
-                                />
-                            </Section>
-
-                            <Section title="Authentication" id="authentication">
-                                <FormGroup floating label="Auth Type">
-                                    <select
-                                        class="form-control"
-                                        bind:value={target.options.auth.kind}
-                                    >
-                                        <option value="Certificate">
-                                            Certificate
-                                        </option>
-                                        <option value="Token">Token</option>
-                                        {#if $serverInfo?.runningOnEc2}
-                                            <option value="IamRole">
-                                                IAM Role
-                                            </option>
-                                        {/if}
-                                    </select>
-                                </FormGroup>
-
-                                {#if target.options.auth.kind === 'Certificate'}
-                                    <FormGroup
-                                        floating
-                                        label="Client Certificate"
-                                    >
-                                        <textarea
-                                            class="form-control"
-                                            style="height: 18rem;"
-                                            bind:value={target.options.auth
-                                                .certificate}
-                                            placeholder="-----BEGIN CERTIFICATE-----"
-                                        ></textarea>
-                                    </FormGroup>
-                                    <FormGroup
-                                        floating
-                                        label="Client Private Key"
-                                    >
-                                        <textarea
-                                            class="form-control"
-                                            style="height: 12rem;"
-                                            bind:value={target.options.auth
-                                                .privateKey}
-                                            placeholder="-----BEGIN RSA PRIVATE KEY-----"
-                                        ></textarea>
-                                    </FormGroup>
-                                {/if}
-
-                                {#if target.options.auth.kind === 'Token'}
-                                    <SecretRefInput
-                                        bind:value={target.options.auth.token}
-                                        inlineLabel="Bearer Token"
-                                        disabled={!$adminPermissions.targetsEdit}
-                                        intendedUsage={{
-                                            kind: 'Target',
-                                            id: target.id,
-                                            name: target.name,
-                                        }}
-                                    />
-                                {/if}
-                            </Section>
+                            <TargetKubernetesOptions
+                                id={target.id}
+                                name={target.name}
+                                bind:options={target.options}
+                            />
                         {/if}
 
                         <Section

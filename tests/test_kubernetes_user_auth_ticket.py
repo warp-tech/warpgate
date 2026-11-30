@@ -16,7 +16,7 @@ from .api_client import admin_client, sdk
 from .util import alloc_port, poll, wait_port
 
 
-def target_request(name, port, token="upstream-token"):
+def target_request(name, port, token="upstream-token", impersonation=sdk.KubernetesImpersonation.OFF):
     return sdk.TargetDataRequest(
         name=name,
         require_approval=False,
@@ -26,6 +26,7 @@ def target_request(name, port, token="upstream-token"):
             kind="Kubernetes",
             cluster_url=f"http://127.0.0.1:{port}",
             tls=sdk.Tls(mode=sdk.TlsMode.DISABLED, verify=False),
+            impersonation=impersonation,
             auth=sdk.KubernetesTargetAuth(
                 sdk.KubernetesTargetAuthKubernetesTargetTokenAuth(
                     kind="Token", token=token,
@@ -150,6 +151,30 @@ def test_ticket_selects_target_and_shares_one_use(shared_wg, ticket_setup):
     second = create_ticket(ticket_setup, number_of_uses=1)
     assert request(shared_wg, second.secret).status_code == 200
     assert uses_left(ticket_setup, second) == 0
+
+
+def test_impersonation_modes(shared_wg, ticket_setup, echo_server_port):
+    api, user, target = ticket_setup
+    ticket = create_ticket(ticket_setup)
+    modes = sdk.KubernetesImpersonation
+    for mode, expected in [
+        (modes.OFF, {}),
+        (modes.ALLOWALL, {"impersonate-user": "root", "impersonate-group": "devs"}),
+        (modes.WARPGATEUSERNAME, {"impersonate-user": user.username}),
+    ]:
+        api.update_target(target.id, target_request(target.name, echo_server_port, impersonation=mode))
+        response = requests.get(
+            f"https://localhost:{shared_wg.kubernetes_port}/api",
+            headers={
+                "Authorization": f"Bearer ticket-{ticket.secret}",
+                "Impersonate-User": "root",
+                "Impersonate-Group": "devs",
+            },
+            verify=False, timeout=10,
+        )
+        assert response.status_code == 200, response.text
+        sent = {k.lower(): v for k, v in response.json()["headers"]}
+        assert {k: v for k, v in sent.items() if k.startswith("impersonate-")} == expected
 
 
 def test_ticket_revocation_applies_to_cached_session(shared_wg, ticket_setup):
