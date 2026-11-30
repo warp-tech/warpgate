@@ -1003,7 +1003,7 @@ pub(crate) async fn seed_ticket(
         description: Set(String::new()),
         target_id: Set(target_id),
         uses_left: Set(uses_left),
-        self_service: Set(false),
+        origin: Set(Ticket::TicketOrigin::AdminIssued),
         expiry: Set(expiry),
         created: Set(OffsetDateTime::now_utc()),
     })

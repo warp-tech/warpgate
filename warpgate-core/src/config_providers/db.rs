@@ -65,6 +65,31 @@ impl SelectExists for sea_orm::sea_query::SelectStatement {
     }
 }
 
+/// Whether an active role assignment grants the user the target.
+pub(super) async fn has_role_access(
+    db: &DatabaseConnection,
+    user_id: UserId,
+    target_id: TargetId,
+) -> Result<bool, WarpgateError> {
+    active_role_assignment_query()
+        .and_where(
+            Expr::col((
+                entities::UserRoleAssignment::Entity,
+                entities::UserRoleAssignment::Column::UserId,
+            ))
+            .eq(user_id),
+        )
+        .and_where(
+            Expr::col((
+                entities::TargetRoleAssignment::Entity,
+                entities::TargetRoleAssignment::Column::TargetId,
+            ))
+            .eq(target_id),
+        )
+        .exists(db)
+        .await
+}
+
 /// What one reconcile did, for the caller's log line.
 struct SshKeySync {
     unchanged: usize,
@@ -774,23 +799,7 @@ impl ConfigProvider for DatabaseConfigProvider {
         user_id: UserId,
         target_id: TargetId,
     ) -> Result<bool, WarpgateError> {
-        active_role_assignment_query()
-            .and_where(
-                Expr::col((
-                    entities::UserRoleAssignment::Entity,
-                    entities::UserRoleAssignment::Column::UserId,
-                ))
-                .eq(user_id),
-            )
-            .and_where(
-                Expr::col((
-                    entities::TargetRoleAssignment::Entity,
-                    entities::TargetRoleAssignment::Column::TargetId,
-                ))
-                .eq(target_id),
-            )
-            .exists(&self.db)
-            .await
+        has_role_access(&self.db, user_id, target_id).await
     }
 
     async fn authorized_target_ids(
