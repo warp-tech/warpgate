@@ -97,6 +97,32 @@ struct SshKeySync {
     removed: usize,
 }
 
+fn desired_ldap_ssh_keys(
+    ldap_user: Option<&warpgate_ldap::LdapUser>,
+) -> Result<HashSet<String>, WarpgateError> {
+    // Normalised so a key that differs only by its comment is the same key
+    let mut desired = HashSet::new();
+    // Deleted/moved user should have their LDAP-backed keys removed asap
+    for ssh_key in ldap_user.into_iter().flat_map(|u| &u.ssh_public_keys) {
+        let ssh_key = ssh_key.trim();
+        if ssh_key.is_empty() {
+            continue;
+        }
+        match russh::keys::PublicKey::from_openssh(ssh_key) {
+            Ok(mut key) => {
+                key.set_comment("");
+                desired.insert(
+                    key.to_openssh()
+                        .map_err(russh::keys::Error::from)?
+                        .to_string(),
+                );
+            }
+            Err(_) => warn!("Invalid SSH key from LDAP: {}", ssh_key),
+        }
+    }
+    Ok(desired)
+}
+
 /// LDAP keys need reconcillation because key IDs are used for approval bypass matching
 async fn reconcile_ldap_ssh_keys(
     db: &DatabaseConnection,
@@ -183,43 +209,22 @@ impl DatabaseConfigProvider {
         // Find user in LDAP by object UUID
         let ldap_user = warpgate_ldap::find_user_by_uuid(&ldap_config, ldap_object_uuid).await?;
 
-        let Some(ldap_user) = ldap_user else {
+        if ldap_user.is_none() {
             warn!(
-                "LDAP user with UUID {} not found in server {}",
+                "LDAP user with UUID {} not found in server {}, withdrawing its SSH keys",
                 ldap_object_uuid, ldap_server.name
             );
-            return Ok(());
-        };
-
-        // Normalised so a key that differs only by its comment is the same key.
-        let mut desired = HashSet::new();
-        for ssh_key in &ldap_user.ssh_public_keys {
-            let ssh_key = ssh_key.trim();
-            if ssh_key.is_empty() {
-                continue;
-            }
-            match russh::keys::PublicKey::from_openssh(ssh_key) {
-                Ok(mut key) => {
-                    key.set_comment("");
-                    desired.insert(
-                        key.to_openssh()
-                            .map_err(russh::keys::Error::from)?
-                            .to_string(),
-                    );
-                }
-                Err(_) => warn!("Invalid SSH key from LDAP: {}", ssh_key),
-            }
         }
 
         let SshKeySync {
             unchanged,
             added,
             removed,
-        } = reconcile_ldap_ssh_keys(db, user_id, desired).await?;
+        } = reconcile_ldap_ssh_keys(db, user_id, desired_ldap_ssh_keys(ldap_user.as_ref())?)
+            .await?;
 
         info!(
-            "Synced SSH keys from LDAP for {}: {unchanged} unchanged, {added} added, {removed} removed",
-            ldap_user.username,
+            "Synced SSH keys from LDAP for {ldap_object_uuid}: {unchanged} unchanged, {added} added, {removed} removed",
         );
 
         Ok(())
@@ -1160,6 +1165,12 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// Deprovisioning in the directory must withdraw the keys it granted.
+    #[test]
+    fn a_missing_ldap_user_has_no_desired_keys() {
+        assert!(desired_ldap_ssh_keys(None).unwrap().is_empty());
     }
 
     async fn user_named(db: &DatabaseConnection, username: &str) -> UserId {
