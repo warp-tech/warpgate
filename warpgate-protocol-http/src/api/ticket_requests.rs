@@ -333,7 +333,7 @@ impl Api {
         // Only show self-service tickets — admin-created tickets are not visible to the user
         let tickets = Ticket::Entity::find()
             .filter(Ticket::Column::UserId.eq(user_model.id))
-            .filter(Ticket::Column::SelfService.eq(true))
+            .filter(Ticket::Column::Origin.ne(Ticket::TicketOrigin::AdminIssued))
             .order_by_desc(Ticket::Column::Created)
             .all(db)
             .await?;
@@ -375,7 +375,7 @@ impl Api {
         // Users can only delete their own self-service tickets, not admin-issued ones
         let Some(ticket) = Ticket::Entity::find_by_id(id.0)
             .filter(Ticket::Column::UserId.eq(user_model.id))
-            .filter(Ticket::Column::SelfService.eq(true))
+            .filter(Ticket::Column::Origin.ne(Ticket::TicketOrigin::AdminIssued))
             .one(db)
             .await?
         else {

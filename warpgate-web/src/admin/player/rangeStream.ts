@@ -83,6 +83,21 @@ export class RangeStream {
     }
 }
 
+// All items of an NDJSON file. Blank and unparseable lines are skipped. A live
+// recording can end in a partly written line
+export async function fetchNdjson<T>(url: string): Promise<T[]> {
+    const response = await fetch(url)
+    if (!response.ok) {
+        throw new Error(
+            `Failed to fetch ${url}: ${response.status} ${response.statusText}`,
+        )
+    }
+    return (await response.text())
+        .split('\n')
+        .map(line => parseItem<T>(line))
+        .filter((item): item is T => item !== null)
+}
+
 function parseItem<T>(line: string): T | null {
     try {
         return JSON.parse(line) as T

@@ -256,19 +256,26 @@ impl Authenticator {
             // request does it (#1053)
             return Auth::Accept;
         };
-        // The offer phase only asks whether the key would work;
-        // nothing is added to the auth state here.
+
+        // Blocked IPs, locked users and IPs outside the user's ranges are
+        // rejected here, before the key lookup can tell them anything
+        let evaluation = match self.evaluate(&selector, None).await {
+            Ok(Evaluation::Rejected) | Err(_) => return Auth::reject(),
+            Ok(evaluation) => evaluation,
+        };
+
+        // Adds nothing to the auth state, and a miss is not a failed login
         let known = self
             .services
             .config_provider
-            .validate_credential(username, &public_key_credential(key))
+            .validate_public_key_offer(username, &key.algorithm(), &key.public_key_bytes())
             .await;
-        if matches!(known, Ok(Some(_))) {
+        if matches!(known, Ok(true)) {
             return Auth::Accept;
         }
 
-        match self.evaluate(&selector, None).await {
-            Ok(Evaluation::Need { kinds, .. }) => need_more(&self.allowed_methods, kinds, false),
+        match evaluation {
+            Evaluation::Need { kinds, .. } => need_more(&self.allowed_methods, kinds, false),
             _ => Auth::reject(),
         }
     }

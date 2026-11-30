@@ -110,7 +110,7 @@ impl StampedTargetSession {
             if let Some(recorder) = self.traffic_recorders.get(&key).and_then(Weak::upgrade) {
                 recorder
             } else {
-                let Some(recorder) = recordings.start(&self.id, None, metadata).await? else {
+                let Some(recorder) = recordings.start(&self.id, metadata).await? else {
                     return Ok(None);
                 };
                 let recorder = Arc::new(recorder);

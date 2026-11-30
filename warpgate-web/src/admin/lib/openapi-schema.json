@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-beta.1-42-gc0f81ca86-modified"
+    "version": "v0.31.0-beta.3-5-gda7a82eaf-modified"
   },
   "servers": [
     {
@@ -5787,6 +5787,10 @@
           "credentials": {
             "$ref": "#/components/schemas/AzureCredentials"
           },
+          "scratch_path": {
+            "type": "string",
+            "description": "Local directory buffering recordings before upload, resolved against the\nconfig file's directory unless absolute. Defaults to `data/recordings-scratch`."
+          },
           "serve_through_warpgate": {
             "type": "boolean",
             "description": "Stream recordings through Warpgate instead of redirecting the browser to\na SAS URL.\n\nRedirecting is cheaper — the bytes never touch Warpgate — but it needs\nthe container to carry a CORS policy allowing this origin to issue Range\nrequests, and it needs the browser to be able to reach the storage\naccount at all, which it cannot when the account sits behind a private\nendpoint.",
@@ -6671,6 +6675,14 @@
             "type": "string"
           }
         }
+      },
+      "KubernetesImpersonation": {
+        "type": "string",
+        "enum": [
+          "Off",
+          "AllowAll",
+          "WarpgateUsername"
+        ]
       },
       "KubernetesTargetAuth": {
         "type": "object",
@@ -7939,7 +7951,7 @@
           "generation": {
             "type": "integer",
             "format": "int32",
-            "description": "Storage layout: 1 = single legacy file, 2 = folder (`data.ndjson`, plus an\n`index.ndjson` for desktop recordings), 3 = folder with an `index.ndjson` for\nterminal recordings too. Defaults to 1 for rows created before the folder layout."
+            "description": "Storage layout: 1 = single legacy file, 2 = folder (`data.ndjson`, plus an\n`index.ndjson` for desktop recordings), 3 = folder with an `index.ndjson` for\nterminal recordings too, 4 = for Kubernetes API recordings too. Defaults to 1\nfor rows created before the folder layout."
           }
         }
       },
@@ -9159,7 +9171,8 @@
         "required": [
           "cluster_url",
           "tls",
-          "auth"
+          "auth",
+          "impersonation"
         ],
         "properties": {
           "cluster_url": {
@@ -9170,6 +9183,9 @@
           },
           "auth": {
             "$ref": "#/components/schemas/KubernetesTargetAuth"
+          },
+          "impersonation": {
+            "$ref": "#/components/schemas/KubernetesImpersonation"
           }
         }
       },

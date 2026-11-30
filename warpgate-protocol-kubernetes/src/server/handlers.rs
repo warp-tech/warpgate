@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
@@ -16,13 +16,14 @@ use tracing::{Instrument, debug, error, warn};
 use url::Url;
 use warpgate_common::helpers::websocket::pump_websocket;
 use warpgate_common::http_headers::may_forward_header;
-use warpgate_common::{TargetKubernetesOptions, WarpgateError};
+use warpgate_common::{KubernetesImpersonation, TargetKubernetesOptions, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::logging::{
     get_client_ip, log_request_error, log_request_result, span_for_request,
 };
 use warpgate_common_http::{
-    UpstreamBody, buffer_response, is_same_authority_location, read_body_limited_with_timeout,
+    UpstreamBody, buffer_response, is_same_authority_location, passthrough_accept_encoding,
+    read_body_limited_with_timeout,
 };
 use warpgate_core::logging::KubernetesAuditSubject;
 use warpgate_core::recordings::{TerminalRecorder, TerminalRecordingStreamId};
@@ -31,11 +32,14 @@ use warpgate_core::{Services, WarpgateServerHandle};
 use crate::audit::{
     PendingRun, StreamOperation, classify_node_run, classify_pod_write, classify_stream,
 };
-use crate::correlator::{AdmittedSession, RequestCorrelator, correlated_authorization};
-use crate::recording::{start_recording_api, start_recording_exec};
+use crate::correlator::{
+    KubernetesTargetSession, RequestCorrelator, SessionTarget, correlated_authorization,
+};
+use crate::recording::decode_response_body_for_recording;
 use crate::server::UpstreamClientCache;
 use crate::server::auth::{
-    KubernetesIdentity, authenticate_kubernetes_user, create_authenticated_client, unauthorized,
+    KubernetesIdentity, authenticate_kubernetes_user, create_authenticated_client,
+    resolve_kubernetes_target, unauthorized,
 };
 
 /// The kube-apiserver's hardcoded cap on a write request body (twice etcd's
@@ -46,31 +50,104 @@ const MAX_REQUEST_BODY_BYTES: usize = 3 * 1024 * 1024;
 /// Responses up to this size are buffered. Larger ones are streamed and
 /// recorded without their body. The limit equals [`MAX_REQUEST_BODY_BYTES`]
 /// because a write usually returns the object it was sent. It applies to the
-/// body after reqwest has decompressed it.
+/// body as received, which may be gzip-encoded: responses are not decoded on
+/// their way to the client. A recording stores the decoded body only if that
+/// also fits the limit.
 const MAX_BUFFERED_RESPONSE_BYTES: usize = 3 * 1024 * 1024;
 
-/// A client-supplied impersonation header (`Impersonate-User`,
-/// `Impersonate-Group`, `Impersonate-Uid`, `Impersonate-Extra-*`). These let a
-/// caller assume another identity on the cluster and must never be forwarded,
-/// recorded, or logged.
 fn is_impersonation_header(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with("impersonate-")
 }
 
-/// Headers whose values are secrets or identity-spoofing vectors and so must
-/// never be written to a recording or a log line.
-fn is_sensitive_header(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower == "authorization" || lower == "cookie" || is_impersonation_header(&lower)
+/// The `Impersonate-*` headers to send upstream. No other path may carry one
+/// to the cluster.
+fn upstream_impersonation_headers(
+    mode: KubernetesImpersonation,
+    client_headers: &http::HeaderMap,
+    username: &str,
+) -> Result<http::HeaderMap, WarpgateError> {
+    let mut headers = http::HeaderMap::new();
+    match mode {
+        KubernetesImpersonation::Off => {}
+        KubernetesImpersonation::AllowAll => {
+            for (name, value) in client_headers {
+                if is_impersonation_header(name.as_str()) {
+                    headers.append(name.clone(), value.clone());
+                }
+            }
+        }
+        KubernetesImpersonation::WarpgateUsername => {
+            headers.insert(
+                "impersonate-user",
+                // Not `from_str`: that rejects the non-ASCII usernames the cluster
+                // accepts as UTF-8.
+                http::HeaderValue::from_bytes(username.as_bytes())
+                    .context("username as a header value")?,
+            );
+        }
+    }
+    Ok(headers)
 }
 
-/// Copy of `headers` with sensitive entries removed, for recording and logging.
-fn redact_headers(headers: &HashMap<String, String>) -> HashMap<String, String> {
+/// One entry per header name, repeated values comma-joined: the form headers
+/// take in a recording and in an audit event.
+fn combined_header_values<C: FromIterator<(String, String)>>(headers: &http::HeaderMap) -> C {
     headers
-        .iter()
-        .filter(|(name, _)| !is_sensitive_header(name))
-        .map(|(k, v)| (k.clone(), v.clone()))
+        .keys()
+        .map(|name| {
+            let values = headers
+                .get_all(name)
+                .iter()
+                .map(|value| String::from_utf8_lossy(value.as_bytes()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            (name.to_string(), values)
+        })
         .collect()
+}
+
+/// Copy of `headers` without the ones whose values are secrets, for recording
+/// and logging.
+fn redact_headers(headers: &http::HeaderMap) -> http::HeaderMap {
+    let mut redacted = headers.clone();
+    redacted.remove(http::header::AUTHORIZATION);
+    redacted.remove(http::header::COOKIE);
+    redacted
+}
+
+fn is_request_header_auth_header(name: &http::HeaderName) -> bool {
+    name.as_str().starts_with("x-remote-")
+}
+
+/// The client's headers that may go upstream. `Impersonate-*` is never among
+/// them: see [`upstream_impersonation_headers`].
+fn forwardable_request_headers(client_headers: &http::HeaderMap) -> http::HeaderMap {
+    let mut headers = http::HeaderMap::new();
+    for (name, value) in client_headers {
+        if is_impersonation_header(name.as_str()) || is_request_header_auth_header(name) {
+            continue;
+        }
+        // Still forward Accept-Encoding to allow for chunked encoding
+        if !may_forward_header(name) && name != http::header::ACCEPT_ENCODING {
+            continue;
+        }
+        let mut value = value.clone();
+        if name == http::header::ACCEPT
+            && let Ok(accept) = value.to_str()
+        {
+            let accept = accept
+                .split(',')
+                .map(str::trim)
+                .filter(|s| *s != "application/vnd.kubernetes.protobuf") // cannot parse protobuf yet
+                .collect::<Vec<_>>()
+                .join(", ");
+            if let Ok(accept) = http::HeaderValue::from_str(&accept) {
+                value = accept;
+            }
+        }
+        headers.append(name.clone(), value);
+    }
+    headers
 }
 
 /// Whether a pump failure only means a peer had already gone: a client killed
@@ -116,6 +193,24 @@ fn construct_target_url(
     })?)
 }
 
+/// A request that has joined its session, with what the plain and the
+/// websocket handler both need to proxy it
+struct AdmittedRequest<'a> {
+    req: &'a Request,
+    /// The path exactly as the API server will see it
+    api_path: &'a str,
+    /// A borrow, so a handler cannot move the session into a response stream.
+    /// That would keep its API recording open until the stream ends
+    session: &'a KubernetesTargetSession,
+    target: &'a SessionTarget,
+    audit_subject: &'a KubernetesAuditSubject,
+    /// The `Impersonate-*` headers to send upstream
+    impersonation: http::HeaderMap,
+    services: &'a Services,
+    closed: CancellationToken,
+    handle: Arc<Mutex<WarpgateServerHandle>>,
+}
+
 #[handler]
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_api_request(
@@ -136,14 +231,21 @@ pub async fn handle_api_request(
     // resolved once per correlated session and reused, so a single `kubectl`
     // command's fan-out of requests only prompts for approval once.
     let identity = authenticate_kubernetes_user(req, ctx.services()).await?;
-    let (target_name, path) = match &identity {
+    // The target is resolved on every request. A session lasts up to
+    // `session_max_age`, and a rename or an edited credential or URL must
+    // apply to its next request
+    let (target, path) = match &identity {
         // Ticket credentials select the target; the entire URI belongs to the
         // upstream API, including discovery endpoints such as /api and /version.
         KubernetesIdentity::Ticket(ticket) => (
-            ticket.target().name.clone(),
+            ticket.target().clone(),
             req.uri().path().trim_start_matches('/').to_owned(),
         ),
-        KubernetesIdentity::User { .. } => named_target_path(req.uri().path())?,
+        KubernetesIdentity::User { .. } => {
+            let (target_name, path) = named_target_path(req.uri().path())?;
+            let target = resolve_kubernetes_target(ctx.services(), &target_name).await?;
+            (target, path)
+        }
     };
 
     // The path exactly as the API server will see it. The url crate resolves
@@ -156,7 +258,7 @@ pub async fn handle_api_request(
         .to_owned();
 
     let (handle, admitted, closed) =
-        correlated_authorization(correlator.0, req, identity, &target_name, ctx.services()).await?;
+        correlated_authorization(correlator.0, req, identity, &target, ctx.services()).await?;
     // Close may have arrived after the correlator lookup.
     if closed.is_cancelled() {
         return Err(unauthorized());
@@ -172,59 +274,68 @@ pub async fn handle_api_request(
         )
     };
 
-    // Built once per request and handed to both branches, so every Kubernetes
-    // audit event names the same actor, session and target. The *user* session
-    // id is the one the log layer keys entries by — recordings key off the
-    // target session id instead, and the two must not be confused.
-    let audit_subject = {
-        let target = admitted.target();
-        KubernetesAuditSubject {
-            session_id: user_session_id.0,
-            user_id: admitted.user_info().id,
-            username: admitted.user_info().username.clone(),
-            target_id: target.id,
-            target_name: target.name.clone(),
-        }
-    };
-
     async {
-        let response = if let Some(ws) = ws {
-            _handle_websocket_request_inner(
-                ws,
+        let response = async {
+            let target = admitted.target_for_request(target)?;
+
+            // Built once per request and handed to both branches, so every
+            // Kubernetes audit event names the same actor, session and target.
+            // The *user* session id is the one the log layer keys entries by —
+            // recordings key off the target session id instead, and the two
+            // must not be confused.
+            let impersonation = upstream_impersonation_headers(
+                target.options().impersonation,
+                req.headers(),
+                &admitted.user_info().username,
+            )?;
+            let audit_subject = KubernetesAuditSubject {
+                session_id: user_session_id.0,
+                user_id: admitted.user_info().id,
+                username: admitted.user_info().username.clone(),
+                target_id: target.id,
+                target_name: target.name.clone(),
+                impersonation: (!impersonation.is_empty())
+                    .then(|| {
+                        serde_json::to_string(&combined_header_values::<BTreeMap<_, _>>(
+                            &impersonation,
+                        ))
+                    })
+                    .transpose()
+                    .map_err(poem::error::InternalServerError)?,
+            };
+
+            let request = AdmittedRequest {
                 req,
-                admitted,
-                &api_path,
-                &audit_subject,
-                ctx.services(),
-                closed.clone(),
-                handle.clone(),
-            )
-            .await
-            .map(IntoResponse::into_response)
-            .map_err(poem::Error::from)
-        } else {
-            // Not `.context(...)`: that converts the `WarpgateError` to an
-            // `anyhow::Error`, which poem renders through `Display` instead
-            // of `as_response()`.
-            _handle_normal_request_inner(
-                req,
-                body,
-                admitted,
-                upstream_clients.0,
-                &api_path,
-                &audit_subject,
-                ctx.services(),
+                api_path: &api_path,
+                session: &admitted,
+                target: &target,
+                audit_subject: &audit_subject,
+                impersonation,
+                services: ctx.services(),
                 closed,
-                handle.clone(),
-            )
-            .await
-            .map(IntoResponse::into_response)
-            .map_err(|error| match error {
-                // Closed mid-request: the caller is no longer authorized.
-                WarpgateError::UserSessionEnded => unauthorized(),
-                error => poem::Error::from(error),
-            })
-        };
+                handle,
+            };
+
+            if let Some(ws) = ws {
+                _handle_websocket_request_inner(request, ws)
+                    .await
+                    .map(IntoResponse::into_response)
+                    .map_err(poem::Error::from)
+            } else {
+                // Not `.context(...)`: that converts the `WarpgateError` to an
+                // `anyhow::Error`, which poem renders through `Display` instead
+                // of `as_response()`.
+                _handle_normal_request_inner(request, body, upstream_clients.0)
+                    .await
+                    .map(IntoResponse::into_response)
+                    .map_err(|error| match error {
+                        // Closed mid-request: the caller is no longer authorized.
+                        WarpgateError::UserSessionEnded => unauthorized(),
+                        error => poem::Error::from(error),
+                    })
+            }
+        }
+        .await;
 
         let client_ip = get_client_ip(req, ctx.services()).await;
         let response = response.inspect_err(|e| {
@@ -352,20 +463,24 @@ async fn take_response_body(
     .context("reading kubernetes response")?)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn _handle_normal_request_inner(
-    req: &Request,
+    request: AdmittedRequest<'_>,
     body: Body,
-    admitted: AdmittedSession,
     upstream_clients: &UpstreamClientCache,
-    api_path: &str,
-    audit_subject: &KubernetesAuditSubject,
-    services: &Services,
-    closed: CancellationToken,
-    handle: Arc<Mutex<WarpgateServerHandle>>,
 ) -> Result<Response, WarpgateError> {
-    let k8s_options = admitted.options();
-    let target_id = admitted.target().id;
+    let AdmittedRequest {
+        req,
+        api_path,
+        session,
+        target,
+        audit_subject,
+        impersonation,
+        services,
+        closed,
+        handle,
+    } = request;
+    let k8s_options = target.options();
+    let target_id = target.id;
     let client = upstream_clients
         .get_or_build(&target_id, k8s_options, || async {
             create_authenticated_client(k8s_options, services)
@@ -390,36 +505,14 @@ async fn _handle_normal_request_inner(
     let full_url =
         construct_target_url(req, api_path, k8s_options).context("constructing target URL")?;
 
-    // Extract headers
-    let mut headers = HashMap::new();
-    for (name, value) in req.headers() {
-        // Client-supplied impersonation must never reach the cluster (nor be
-        // recorded or logged), so drop it at the point of ingestion.
-        if is_impersonation_header(name.as_str()) {
-            continue;
-        }
-        // Still forward Accept-Encoding to allow for chunked encoding
-        if !may_forward_header(name) && name != http::header::ACCEPT_ENCODING {
-            continue;
-        }
-        if let Ok(mut value_str) = value.to_str().map(ToString::to_string) {
-            if name == http::header::ACCEPT {
-                let values = value
-                    .to_str()
-                    .unwrap_or_default()
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| *s != "application/vnd.kubernetes.protobuf") // cannot parse protobuf yet
-                    .collect::<Vec<_>>();
-                value_str = values.join(", ");
-            }
-            headers.insert(name.to_string(), value_str.clone());
-        }
-    }
+    let headers = forwardable_request_headers(req.headers());
 
     // Bearer tokens and cookies must not be persisted to a recording or emitted
-    // to a log line; this redacted view is used for both.
-    let redacted_headers = redact_headers(&headers);
+    // to a log line; this redacted view is used for both. It includes the
+    // impersonation headers sent upstream.
+    let mut redacted_headers: HashMap<String, String> =
+        combined_header_values(&redact_headers(&headers));
+    redacted_headers.extend(combined_header_values::<Vec<_>>(&impersonation));
 
     // Cancel slow uploads when the session closes.
     let body_bytes = closed
@@ -431,46 +524,34 @@ async fn _handle_normal_request_inner(
         .await
         .ok_or(WarpgateError::UserSessionEnded)??;
 
-    let mut recorder_opt = match start_recording_api(&admitted.id(), &services.recordings).await {
-        Ok(recorder) => recorder,
-        Err(e) => {
-            warn!("Failed to start recording: {}", e);
-            None
-        }
-    };
-
     // Forward request to Kubernetes API
     let mut request_builder = client.request(
         http::Method::from_bytes(method.as_bytes()).context("request method")?,
         full_url.clone(),
     );
 
-    // Add headers (excluding authorization, host, and content-length as they'll be set by reqwest)
-    let mut upstream_headers = HashMap::new();
-    for (name, value) in &headers {
-        let header_name_lower = name.to_lowercase();
-        if [
-            "host",
-            "content-length",
-            "connection",
-            "transfer-encoding",
-            "authorization",
-        ]
-        .contains(&header_name_lower.as_str())
-        {
-            debug!(header = name, "Filtering out header from upstream request");
-        } else if let (Ok(header_name), Ok(header_value)) = (
-            http::HeaderName::from_bytes(name.as_bytes()),
-            http::HeaderValue::from_str(value),
-        ) {
-            request_builder = request_builder.header(header_name, header_value);
-            upstream_headers.insert(name.clone(), value.clone());
-        }
+    // Host and Content-Length are set by reqwest, Authorization by the
+    // client's target credential, and Accept-Encoding below.
+    let mut upstream_headers = headers;
+    for name in [
+        http::header::HOST,
+        http::header::CONTENT_LENGTH,
+        http::header::CONNECTION,
+        http::header::TRANSFER_ENCODING,
+        http::header::AUTHORIZATION,
+        http::header::ACCEPT_ENCODING,
+    ] {
+        upstream_headers.remove(name);
     }
-
     debug!(
         filtered_headers = ?redact_headers(&upstream_headers),
         "Headers being sent to upstream Kubernetes API"
+    );
+    request_builder = request_builder.headers(upstream_headers);
+    request_builder = request_builder.headers(impersonation);
+    request_builder = request_builder.header(
+        http::header::ACCEPT_ENCODING,
+        passthrough_accept_encoding(req.headers()),
     );
 
     if !body_bytes.is_empty() {
@@ -559,21 +640,25 @@ async fn _handle_normal_request_inner(
             ),
         };
 
-    // Record the response
-    if let Some(ref mut recorder) = recorder_opt
-        && let Err(e) = recorder
-            .record_response(
-                method,
-                full_url.as_ref(),
-                redacted_headers,
-                &body_bytes,
-                status.as_u16(),
+    session
+        .record_api(&services.recordings, async |recorder| {
+            let body_for_recording = decode_response_body_for_recording(
+                response_headers.get(http::header::CONTENT_ENCODING),
                 &body_for_recording,
-            )
-            .await
-    {
-        warn!("Failed to record Kubernetes response: {}", e);
-    }
+                MAX_BUFFERED_RESPONSE_BYTES,
+            );
+            recorder
+                .record_response(
+                    method,
+                    full_url.as_ref(),
+                    redacted_headers,
+                    &body_bytes,
+                    status.as_u16(),
+                    &body_for_recording,
+                )
+                .await
+        })
+        .await;
 
     let poem_response =
         copy_response_headers(Response::builder().status(status), &response_headers);
@@ -626,18 +711,22 @@ async fn run_websocket_recording(recorder: TerminalRecorder, mut rx: mpsc::Recei
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn _handle_websocket_request_inner(
+    request: AdmittedRequest<'_>,
     ws: WebSocket,
-    req: &Request,
-    admitted: AdmittedSession,
-    api_path: &str,
-    audit_subject: &KubernetesAuditSubject,
-    services: &Services,
-    closed: CancellationToken,
-    handle: Arc<Mutex<WarpgateServerHandle>>,
 ) -> anyhow::Result<impl IntoResponse> {
-    let k8s_options = admitted.options();
+    let AdmittedRequest {
+        req,
+        api_path,
+        session,
+        target,
+        audit_subject,
+        impersonation,
+        services,
+        closed,
+        handle,
+    } = request;
+    let k8s_options = target.options();
     let full_url = construct_target_url(req, api_path, k8s_options)?;
 
     let client = create_authenticated_client(k8s_options, services)
@@ -654,7 +743,11 @@ async fn _handle_websocket_request_inner(
         .as_ref()
         .and_then(StreamOperation::recording_metadata)
     {
-        match start_recording_exec(&admitted.id(), &services.recordings, metadata).await {
+        match services
+            .recordings
+            .start::<TerminalRecorder, _>(&session.id(), metadata)
+            .await
+        {
             Err(e) => {
                 error!("Failed to start recording: {}", e);
             }
@@ -666,6 +759,7 @@ async fn _handle_websocket_request_inner(
     }
 
     let ws_protocols = requested_websocket_protocols(req.headers());
+    let upstream_request = client.get(full_url).headers(impersonation);
 
     // Poem commits downstream protocol headers at on_upgrade, so negotiate
     // upstream first. Audit 101 before validation: the cluster's stream has
@@ -673,7 +767,7 @@ async fn _handle_websocket_request_inner(
     let connection = tokio::select! {
         biased;
         () = closed.cancelled() => bail!("Session closed while upgrading the Kubernetes websocket"),
-        result = connect_upstream_websocket(&client, full_url, &ws_protocols, || {
+        result = connect_upstream_websocket(upstream_request, &ws_protocols, || {
             if let Some(operation) = &operation {
                 operation.audit_event(audit_subject).emit();
             }
@@ -860,12 +954,11 @@ fn forward_rejected_upstream_response(response: reqwest::Response) -> Response {
 /// Connect before replying downstream so both sides use the selected protocol.
 /// Audit a 101 before validation: the cluster has already started the stream.
 async fn connect_upstream_websocket(
-    client: &reqwest::Client,
-    url: Url,
+    request: reqwest::RequestBuilder,
     protocols: &[String],
     on_switching_protocols: impl FnOnce(),
 ) -> anyhow::Result<UpstreamWebsocket> {
-    let response = KubernetesWebsocketRequest(client.get(url))
+    let response = KubernetesWebsocketRequest(request)
         .upgrade()
         .protocols(protocols.to_vec())
         .send()
@@ -942,6 +1035,148 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn watchlist_gzip_members_reach_the_client_whole() {
+        use std::io::Read;
+
+        use futures::TryStreamExt;
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+        use tokio_util::sync::CancellationToken;
+        use warpgate_common_http::UpstreamBody;
+
+        use super::take_response_body;
+        use crate::recording::tests::gzip_member;
+        use crate::server::auth::upstream_client_builder;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+        let mut events: String = (0..4)
+            .map(|i| {
+                format!(r#"{{"type":"ADDED","object":{{"metadata":{{"name":"svc-{i}"}}}}}}"#) + "\n"
+            })
+            .collect();
+        events.push_str(
+            r#"{"type":"BOOKMARK","object":{"metadata":{"annotations":{"k8s.io/initial-events-end":"true"}}}}"#,
+        );
+        events.push('\n');
+
+        // One gzip member per event, each in its own chunk.
+        let members: Vec<Vec<u8>> = events
+            .split_inclusive('\n')
+            .map(|line| gzip_member(line.as_bytes()))
+            .collect();
+        let mut wire = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        for member in &members {
+            wire.extend_from_slice(format!("{:x}\r\n", member.len()).as_bytes());
+            wire.extend_from_slice(member);
+            wire.extend_from_slice(b"\r\n");
+        }
+        wire.extend_from_slice(b"0\r\n\r\n");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            drain_request_head(&mut stream).await;
+            stream.write_all(&wire).await.unwrap();
+            stream.flush().await.unwrap();
+        });
+
+        let client = upstream_client_builder(&format!("http://{address}"))
+            .build()
+            .unwrap();
+        let query = "watch=true&sendInitialEvents=true&resourceVersionMatch=NotOlderThan";
+        let response = client
+            .get(format!("http://{address}/api/v1/services?{query}"))
+            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response
+                .headers()
+                .get(http::header::CONTENT_ENCODING)
+                .unwrap(),
+            "gzip"
+        );
+
+        let taken = take_response_body(response, false, Some(query), &CancellationToken::new())
+            .await
+            .unwrap();
+        let UpstreamBody::Streamed(stream) = taken else {
+            panic!("a watch response must be streamed");
+        };
+        let received = stream
+            .try_collect::<Vec<bytes::Bytes>>()
+            .await
+            .unwrap()
+            .concat();
+        assert_eq!(received, members.concat());
+
+        let mut decoded = String::new();
+        flate2::read::MultiGzDecoder::new(received.as_slice())
+            .read_to_string(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, events);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn gzipped_list_is_buffered_as_received() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+        use tokio_util::sync::CancellationToken;
+        use warpgate_common_http::UpstreamBody;
+
+        use super::take_response_body;
+        use crate::server::auth::upstream_client_builder;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+        let gz = crate::recording::tests::gzip_member(br#"{"kind":"ServiceList","items":[]}"#);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let reply = gz.clone();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            drain_request_head(&mut stream).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                reply.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream.write_all(&reply).await.unwrap();
+            stream.flush().await.unwrap();
+        });
+
+        let client = upstream_client_builder(&format!("http://{address}"))
+            .build()
+            .unwrap();
+        let response = client
+            .get(format!("http://{address}/api/v1/services"))
+            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response
+                .headers()
+                .get(http::header::CONTENT_LENGTH)
+                .unwrap(),
+            gz.len().to_string().as_str()
+        );
+
+        let taken = take_response_body(response, false, None, &CancellationToken::new())
+            .await
+            .unwrap();
+        let UpstreamBody::Buffered(raw) = taken else {
+            panic!("a small list must be buffered");
+        };
+        assert_eq!(raw.as_ref(), gz.as_slice());
+        server.await.unwrap();
     }
 
     #[test]
@@ -1054,7 +1289,7 @@ mod tests {
             let client = reqwest::Client::builder().http1_only().build().unwrap();
             let url = url::Url::parse(&format!("http://{address}/exec")).unwrap();
             let protocols = offered.iter().map(|p| p.to_string()).collect::<Vec<_>>();
-            let result = connect_upstream_websocket(&client, url, &protocols, || {}).await;
+            let result = connect_upstream_websocket(client.get(url), &protocols, || {}).await;
             assert_eq!(
                 result.is_ok(),
                 succeeds,
@@ -1106,7 +1341,7 @@ mod tests {
         let url = Url::parse(&format!("http://127.0.0.1:{port}/exec")).unwrap();
 
         let started = AtomicBool::new(false);
-        let result = connect_upstream_websocket(&client, url, &[], || {
+        let result = connect_upstream_websocket(client.get(url), &[], || {
             started.store(true, Ordering::SeqCst);
         })
         .await;
@@ -1164,7 +1399,7 @@ mod tests {
         let url = Url::parse(&format!("http://127.0.0.1:{port}/exec")).unwrap();
 
         let UpstreamWebsocket::Rejected(response) =
-            connect_upstream_websocket(&client, url, &[], || {
+            connect_upstream_websocket(client.get(url), &[], || {
                 panic!("a rejected upgrade must not run the started callback")
             })
             .await
@@ -1248,9 +1483,14 @@ mod tests {
         }
     }
 
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
-    use super::{is_impersonation_header, named_target_path, redact_headers};
+    use warpgate_common::KubernetesImpersonation;
+
+    use super::{
+        combined_header_values, forwardable_request_headers, is_impersonation_header,
+        named_target_path, redact_headers, upstream_impersonation_headers,
+    };
 
     #[test]
     fn cross_authority_redirects_are_dropped() {
@@ -1334,20 +1574,63 @@ mod tests {
     }
 
     #[test]
-    fn redact_drops_secrets_and_impersonation() {
-        let mut headers = HashMap::new();
-        headers.insert("Authorization".into(), "Bearer secret".into());
-        headers.insert("Cookie".into(), "session=1".into());
-        headers.insert("Impersonate-User".into(), "root".into());
-        headers.insert("Impersonate-Group".into(), "system:masters".into());
-        headers.insert("Accept".into(), "application/json".into());
+    fn impersonation_modes() {
+        let mut client = http::HeaderMap::new();
+        client.insert("impersonate-user", "root".parse().unwrap());
+        client.append("impersonate-group", "system:masters".parse().unwrap());
+        client.append("impersonate-group", "devs".parse().unwrap());
+        client.insert("accept", "*/*".parse().unwrap());
+        let headers = |mode| upstream_impersonation_headers(mode, &client, "alice").unwrap();
 
-        let redacted = redact_headers(&headers);
+        assert!(headers(KubernetesImpersonation::Off).is_empty());
 
-        assert_eq!(redacted.len(), 1);
-        assert!(redacted.contains_key("Accept"));
-        assert!(!redacted.contains_key("Authorization"));
-        assert!(!redacted.contains_key("Cookie"));
-        assert!(!redacted.keys().any(|k| is_impersonation_header(k)));
+        let all = headers(KubernetesImpersonation::AllowAll);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.get_all("impersonate-group").iter().count(), 2);
+        assert!(!all.contains_key("accept"));
+        assert_eq!(
+            serde_json::to_string(&combined_header_values::<BTreeMap<_, _>>(&all)).unwrap(),
+            r#"{"impersonate-group":"system:masters, devs","impersonate-user":"root"}"#
+        );
+
+        let own = headers(KubernetesImpersonation::WarpgateUsername);
+        assert_eq!(own.len(), 1);
+        assert_eq!(own.get("impersonate-user").unwrap(), "alice");
+
+        let mode = KubernetesImpersonation::WarpgateUsername;
+        let utf8 = upstream_impersonation_headers(mode, &client, "józef").unwrap();
+        assert_eq!(
+            utf8.get("impersonate-user").unwrap().as_bytes(),
+            "józef".as_bytes()
+        );
+        assert!(upstream_impersonation_headers(mode, &client, "a\r\nb").is_err());
+    }
+
+    #[test]
+    fn forwardable_headers_keep_repeats_and_drop_impersonation() {
+        let mut client = http::HeaderMap::new();
+        client.insert("authorization", "Bearer secret".parse().unwrap());
+        client.insert("impersonate-user", "root".parse().unwrap());
+        client.insert(
+            "accept",
+            "application/vnd.kubernetes.protobuf, application/json"
+                .parse()
+                .unwrap(),
+        );
+        client.append("x-custom", "a".parse().unwrap());
+        client.append("x-custom", "b".parse().unwrap());
+        client.insert("X-Remote-User", "system:admin".parse().unwrap());
+        client.insert("x-remote-group", "system:masters".parse().unwrap());
+        client.insert("x-remote-extra-scopes", "all".parse().unwrap());
+
+        let headers = forwardable_request_headers(&client);
+        assert!(!headers.keys().any(|k| is_impersonation_header(k.as_str())));
+        assert!(!headers.keys().any(|k| k.as_str().starts_with("x-remote-")));
+        assert_eq!(headers.get("accept").unwrap(), "application/json");
+        assert_eq!(headers.get_all("x-custom").iter().count(), 2);
+
+        let recorded: BTreeMap<String, String> = combined_header_values(&redact_headers(&headers));
+        assert!(!recorded.contains_key("authorization"));
+        assert_eq!(recorded["x-custom"], "a, b");
     }
 }

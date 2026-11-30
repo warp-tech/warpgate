@@ -6,7 +6,7 @@ use bytes::Bytes;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Mutex, oneshot};
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 use warpgate_common::{TargetSSHOptions, TargetSessionId, UserId, UserSessionId};
 use warpgate_core::WarpgateServerHandle;
@@ -23,6 +23,7 @@ use crate::protocol::ServerMessage;
 /// Terminal output ring: the byte stream is droppable, so an idle/slow client's backlog is
 /// capped at the most recent [`OUTPUT_BUFFER_CAPACITY`] output messages.
 const OUTPUT_BUFFER_CAPACITY: usize = 2048;
+const MAX_CHANNELS_PER_SESSION: usize = 256;
 
 impl Sheddable for ServerMessage {
     fn is_droppable(&self) -> bool {
@@ -105,7 +106,6 @@ impl WebSshSession {
         self.recordings
             .start::<TerminalRecorder, _>(
                 target_session_id,
-                None,
                 SshRecordingMetadata::Shell {
                     channel: channel_number,
                 },
@@ -158,6 +158,14 @@ impl WebSshSession {
 
     pub async fn open_shell_channel(&self, cols: u32, rows: u32) -> Option<Uuid> {
         let target_session_id = self.target_session_id.get()?;
+        if self.channel_audits.lock().await.len() >= MAX_CHANNELS_PER_SESSION {
+            warn!(session=%self.id(), "Too many open channels");
+            self.push(ServerMessage::Error {
+                message: "Too many open channels".into(),
+            })
+            .await;
+            return None;
+        }
         let channel_id = Uuid::new_v4();
 
         info!(session=%self.id(), channel=%channel_id, "Opening session channel");

@@ -53,6 +53,13 @@ pub trait ConfigProvider {
         client_credential: &AuthCredential,
     ) -> Result<Option<StoredCredential>, WarpgateError>;
 
+    async fn validate_public_key_offer(
+        &self,
+        username: &str,
+        kind: &russh::keys::Algorithm,
+        public_key_bytes: &[u8],
+    ) -> Result<bool, WarpgateError>;
+
     async fn username_for_sso_credential(
         &self,
         client_credential: &AuthCredential,
@@ -440,8 +447,18 @@ pub async fn validate_ticket(
             return Ok(None);
         }
 
-        // A ticket binds user↔target directly, so it mints the proof without a
-        // role check — that's what makes it a ticket.
+        // A ticket binds user↔target directly and mints the proof without a
+        // role check, unless role access was the only reason it was issued.
+        if ticket.origin == e::Ticket::TicketOrigin::RoleAccess
+            && !db::has_role_access(db, user.id, target.id).await?
+        {
+            warn!(
+                "Ticket {} needs role access to its target, which its user no longer has",
+                &ticket.id
+            );
+            return Ok(None);
+        }
+
         Ok(Some(ValidatedTicket {
             id: ticket.id,
             authorization: TargetAuthorization {
@@ -574,7 +591,7 @@ mod tests {
             description: Set(String::new()),
             target_id: Set(target.id),
             uses_left: Set(uses_left),
-            self_service: Set(false),
+            origin: Set(e::Ticket::TicketOrigin::AdminIssued),
             expiry: Set(None),
             created: Set(OffsetDateTime::now_utc()),
         }
@@ -672,6 +689,75 @@ mod tests {
                 .uses_left,
             Some(0)
         );
+    }
+
+    /// An auto-approved ticket works only while an active role assignment
+    /// grants its user the target.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_role_bound_ticket_is_refused_without_role_access() {
+        use sea_orm::ActiveValue::Set;
+        use sea_orm::sea_query::Expr;
+        use warpgate_common::RoleId;
+
+        let (db, login_protection, target, ticket_id, secret) = ticket_fixture(false, None).await;
+        let validate = || validate_ticket(&db, &login_protection, &secret, None, Protocol::Http);
+        let user_id = e::Ticket::Entity::find_by_id(ticket_id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .user_id;
+
+        e::Ticket::Entity::update_many()
+            .col_expr(
+                e::Ticket::Column::Origin,
+                Expr::value(e::Ticket::TicketOrigin::RoleAccess),
+            )
+            .exec(&db)
+            .await
+            .unwrap();
+        assert!(validate().await.unwrap().is_none());
+
+        let role_id = RoleId(Uuid::new_v4());
+        e::Role::Entity::insert(e::Role::ActiveModel {
+            id: Set(role_id),
+            name: Set("ops".into()),
+            description: Set(String::new()),
+            is_default: Set(false),
+            provider: Set(None),
+        })
+        .exec(&db)
+        .await
+        .unwrap();
+        e::TargetRoleAssignment::Entity::insert(e::TargetRoleAssignment::ActiveModel {
+            target_id: Set(target.id),
+            role_id: Set(role_id),
+        })
+        .exec(&db)
+        .await
+        .unwrap();
+        e::UserRoleAssignment::Entity::insert(e::UserRoleAssignment::ActiveModel {
+            user_id: Set(user_id),
+            role_id: Set(role_id),
+            granted_at: Set(None),
+            expires_at: Set(None),
+            revoked_at: Set(None),
+        })
+        .exec(&db)
+        .await
+        .unwrap();
+        assert!(validate().await.unwrap().is_some());
+
+        e::UserRoleAssignment::Entity::update_many()
+            .col_expr(
+                e::UserRoleAssignment::Column::RevokedAt,
+                Expr::value(Some(OffsetDateTime::now_utc())),
+            )
+            .exec(&db)
+            .await
+            .unwrap();
+        assert!(validate().await.unwrap().is_none());
     }
 
     struct FixedPolicy(bool);

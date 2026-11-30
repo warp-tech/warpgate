@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::Result;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, JoinType, PaginatorTrait, QueryFilter,
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, JoinType, PaginatorTrait, QueryFilter,
     QuerySelect, RelationTrait,
 };
 use time::OffsetDateTime;
@@ -143,15 +143,21 @@ impl Services {
 
     /// Close sessions whose role-based access has ended: their user no longer
     /// holds an active role assignment (not expired, not revoked) that grants
-    /// the target. Ticket-admitted sessions are left to the ticket sweep.
+    /// the target. Includes sessions admitted by tickets that require role
+    /// access; other ticket sessions are left to the ticket sweep.
     pub async fn close_sessions_without_role_access(&self) -> Result<(), WarpgateError> {
         let open: Vec<(UserSessionId, TargetId, Option<UserId>)> = TargetSession::Entity::find()
             .join(
                 JoinType::InnerJoin,
                 TargetSession::Relation::UserSession.def(),
             )
+            .join(JoinType::LeftJoin, TargetSession::Relation::Ticket.def())
             .filter(TargetSession::Column::Ended.is_null())
-            .filter(TargetSession::Column::TicketId.is_null())
+            .filter(
+                Condition::any()
+                    .add(TargetSession::Column::TicketId.is_null())
+                    .add(Ticket::Column::Origin.eq(Ticket::TicketOrigin::RoleAccess)),
+            )
             .select_only()
             .column(TargetSession::Column::UserSessionId)
             .column(TargetSession::Column::TargetId)
@@ -187,9 +193,8 @@ impl Services {
         params: GlobalParams,
     ) -> Result<Self> {
         let db = connect_to_db_and_migrate(&config, &params).await?;
-        let recordings = Arc::new(SessionRecordings::new(db.clone(), &params));
-
         let cluster = Arc::new(Cluster::new(db.clone(), config.store.http.listen.port()).await?);
+        let recordings = Arc::new(SessionRecordings::new(db.clone(), &params, cluster.node_id));
 
         let config = Arc::new(Mutex::new(config));
 

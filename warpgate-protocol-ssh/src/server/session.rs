@@ -37,6 +37,7 @@ use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
 use super::channel_writer::ChannelWriter;
 use super::client_closer::ClientCloser;
 use super::event_intake::EventIntake;
+use super::exec_recording::is_scp_transfer;
 use super::russh_handler::ServerHandlerEvent;
 use super::service_output::ServiceOutput;
 use super::session_handle::SessionHandleCommand;
@@ -1621,24 +1622,16 @@ impl ServerSession {
         })?;
         info!(channel=%channel_id, command=%command, "Exec command");
 
-        let is_scp = command == "scp" || command.starts_with("scp ");
         let _ = self.maybe_connect_remote().await;
         self.maybe_start_target_selection_menu(channel_id).await?;
 
-        let should_record = if is_scp {
-            let db = &self.services.db;
-            let should_record = Parameters::Entity::get(db)
+        let should_record = !is_scp_transfer(command)
+            || Parameters::Entity::get(&self.services.db)
                 .await
                 .map_or(true, |p| p.record_scp);
-
-            if !should_record {
-                info!(channel=%channel_id, "Not recording SCP exec session, command was '{command}'");
-            }
-
-            should_record
-        } else {
-            true
-        };
+        if !should_record {
+            info!(channel=%channel_id, "Not recording SCP exec session, command was '{command}'");
+        }
 
         if should_record {
             self.start_terminal_recording(
@@ -1679,7 +1672,7 @@ impl ServerSession {
             let recorder = self
                 .services
                 .recordings
-                .start::<TerminalRecorder, _>(&target_session_id, None, metadata)
+                .start::<TerminalRecorder, _>(&target_session_id, metadata)
                 .await?;
             if let Some(recorder) = &recorder
                 && let Some(request) = self
