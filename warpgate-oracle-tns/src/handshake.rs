@@ -139,14 +139,12 @@ pub fn target_descriptor(
         return None;
     }
     let cid = |key: &str| {
-        crate::client_info::cid_field(client_descriptor, key)
-            .map(|v| {
-                v.chars()
-                    .filter(|c| !c.is_control() && !matches!(c, '(' | ')' | '=' | '"' | '\''))
-                    .take(64)
-                    .collect::<String>()
-            })
-            .unwrap_or_default()
+        crate::client_info::cid_field(client_descriptor, key).map_or_else(String::new, |v| {
+            v.chars()
+                .filter(|c| !c.is_control() && !matches!(c, '(' | ')' | '=' | '"' | '\''))
+                .take(64)
+                .collect::<String>()
+        })
     };
     let protocol = if use_tls { "TCPS" } else { "TCP" };
     Some(format!(
@@ -254,7 +252,7 @@ fn put(b: &mut [u8], off: usize, bytes: &[u8]) -> Result<()> {
     let got = b.len();
     off.checked_add(bytes.len())
         .and_then(|end| b.get_mut(off..end))
-        .ok_or(Error::Truncated {
+        .ok_or_else(|| Error::Truncated {
             need: off.saturating_add(bytes.len()),
             got,
         })?

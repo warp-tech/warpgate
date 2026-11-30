@@ -100,7 +100,7 @@ impl Header {
         })
     }
 
-    pub fn write(&self, large_length: bool) -> [u8; HEADER_LEN] {
+    pub fn write(self, large_length: bool) -> [u8; HEADER_LEN] {
         let mut h = [0u8; HEADER_LEN];
         if large_length {
             h[0..4].copy_from_slice(&self.length.to_be_bytes());
@@ -119,7 +119,7 @@ pub(crate) fn array_at<const N: usize>(buf: &[u8], off: usize) -> Result<[u8; N]
         .and_then(|end| buf.get(off..end))
         .and_then(|b| b.first_chunk::<N>())
         .copied()
-        .ok_or(Error::Truncated {
+        .ok_or_else(|| Error::Truncated {
             need: off.saturating_add(N),
             got: buf.len(),
         })

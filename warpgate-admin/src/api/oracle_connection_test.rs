@@ -1,8 +1,9 @@
 use poem_openapi::payload::{Json, PlainText};
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::EntityTrait;
-use uuid::Uuid;
-use warpgate_common::{AdminPermission, Target as TargetConfig, TargetOptions, WarpgateError};
+use warpgate_common::{
+    AdminPermission, Target as TargetConfig, TargetId, TargetOptions, WarpgateError,
+};
 use warpgate_db_entities::Target;
 
 use super::AdminContext;
@@ -11,7 +12,7 @@ pub struct Api;
 
 #[derive(Object)]
 struct TestOracleConnectionRequest {
-    target_id: Uuid,
+    target_id: TargetId,
 }
 
 #[derive(Object)]
@@ -68,7 +69,8 @@ impl Api {
 
         // Matched manually (not `?`) so the nested error chain can be formatted
         // with `{:#}` into the operator-facing message, like the SSH endpoint.
-        match warpgate_protocol_oracle::test_connection(&options, &*services.secret_backends).await {
+        match warpgate_protocol_oracle::test_connection(&options, &*services.secret_backends).await
+        {
             Ok(message) => Ok(TestOracleConnectionResponse::Ok(Json(
                 TestOracleConnectionResponseBody { message },
             ))),

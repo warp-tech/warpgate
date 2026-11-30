@@ -35,38 +35,35 @@ impl SqlAuditor {
     /// Fold one parsed EXECUTE call into the audit state, returning the record
     /// to log (if the call is auditable).
     pub fn record(&mut self, call: ExecuteCall) -> Option<AuditRecord> {
-        match call.sql {
-            // The statement was parsed, so its SQL text is present. Remember it
-            // against a real cursor so later re-executes on that cursor can be
-            // attributed; a first parse before the server assigns a cursor
-            // arrives on cursor 0, which we log but cannot store for lookup.
-            Some(text) => {
-                if call.cursor_id != 0
-                    && (self.cursors.len() < MAX_REMEMBERED_CURSORS
-                        || self.cursors.contains_key(&call.cursor_id))
-                {
-                    self.cursors.insert(call.cursor_id, text.clone());
-                }
-                Some(AuditRecord::Statement {
-                    cursor_id: call.cursor_id,
-                    sql: text,
-                })
+        // The statement was parsed, so its SQL text is present. Remember it
+        // against a real cursor so later re-executes on that cursor can be
+        // attributed; a first parse before the server assigns a cursor
+        // arrives on cursor 0, which we log but cannot store for lookup.
+        if let Some(text) = call.sql {
+            if call.cursor_id != 0
+                && (self.cursors.len() < MAX_REMEMBERED_CURSORS
+                    || self.cursors.contains_key(&call.cursor_id))
+            {
+                self.cursors.insert(call.cursor_id, text.clone());
             }
+            Some(AuditRecord::Statement {
+                cursor_id: call.cursor_id,
+                sql: text,
+            })
+        } else {
             // A re-execute (func 4 / 78) omits the SQL text; recover it from the
             // cursor map when we saw the parse, otherwise emit `None`.
             //
             // Edge case: a re-execute on cursor 0 references no parsed statement
             // and no cursor we could ever have stored, so it is degenerate and
             // non-auditable — drop it rather than log an empty re-execute.
-            None => {
-                if call.cursor_id == 0 {
-                    return None;
-                }
-                Some(AuditRecord::ReExecute {
-                    cursor_id: call.cursor_id,
-                    sql: self.cursors.get(&call.cursor_id).cloned(),
-                })
+            if call.cursor_id == 0 {
+                return None;
             }
+            Some(AuditRecord::ReExecute {
+                cursor_id: call.cursor_id,
+                sql: self.cursors.get(&call.cursor_id).cloned(),
+            })
         }
     }
 }

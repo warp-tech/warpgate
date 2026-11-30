@@ -2,6 +2,7 @@ use sea_orm::entity::prelude::*;
 use sea_orm::sea_query::ForeignKeyAction;
 use serde::Serialize;
 use uuid::Uuid;
+use warpgate_common::UserId;
 
 /// A per-user Oracle 12c O5LOGON verifier (the `warpgate-oracle-tns::Verifier12c`
 /// material), stored hex-encoded. It is not the plaintext password, but it is
@@ -13,7 +14,7 @@ use uuid::Uuid;
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: Uuid,
-    pub user_id: Uuid,
+    pub user_id: UserId,
     /// `AUTH_VFR_DATA` salt (16 bytes, hex).
     pub vfr_data: String,
     /// `AUTH_PBKDF2_VGEN_COUNT` password-key iterations.

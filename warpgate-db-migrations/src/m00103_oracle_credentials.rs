@@ -47,7 +47,7 @@ pub struct Migration;
 
 impl MigrationName for Migration {
     fn name(&self) -> &str {
-        "m00096_oracle_credentials"
+        "m00103_oracle_credentials"
     }
 }
 

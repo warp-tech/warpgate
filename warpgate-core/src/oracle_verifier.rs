@@ -22,7 +22,7 @@
 
 use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set};
 use uuid::Uuid;
-use warpgate_common::{Secret, WarpgateError};
+use warpgate_common::{Secret, UserId, WarpgateError};
 use warpgate_db_entities::OracleCredential;
 use warpgate_oracle_tns::o5logon::Verifier12c;
 
@@ -40,7 +40,7 @@ const SDER_COUNT: u32 = 3;
 /// derive the verifier — never stored or logged.
 pub async fn sync_oracle_verifier_from_password<C: ConnectionTrait>(
     db: &C,
-    user_id: Uuid,
+    user_id: UserId,
     password: &Secret<String>,
     oracle_enabled: bool,
 ) -> Result<(), WarpgateError> {
@@ -66,9 +66,9 @@ pub async fn sync_oracle_verifier_from_password<C: ConnectionTrait>(
         id: Set(Uuid::new_v4()),
         user_id: Set(user_id),
         vfr_data: Set(hex::encode(verifier.vfr_data)),
-        vgen_count: Set(verifier.vgen_count as i32),
+        vgen_count: Set(verifier.vgen_count.cast_signed()),
         csk_salt: Set(hex::encode(verifier.csk_salt)),
-        sder_count: Set(verifier.sder_count as i32),
+        sder_count: Set(verifier.sder_count.cast_signed()),
         password_key: Set(hex::encode(verifier.password_key)),
     }
     .insert(db)
@@ -82,7 +82,7 @@ pub async fn sync_oracle_verifier_from_password<C: ConnectionTrait>(
 /// is deleted so the verifier never outlives the password it was derived from.
 pub async fn delete_oracle_verifier<C: ConnectionTrait>(
     db: &C,
-    user_id: Uuid,
+    user_id: UserId,
 ) -> Result<(), WarpgateError> {
     OracleCredential::Entity::delete_many()
         .filter(OracleCredential::Column::UserId.eq(user_id))

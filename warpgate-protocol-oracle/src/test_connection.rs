@@ -105,7 +105,7 @@ async fn run_test(options: &TargetOracleOptions, secrets: &dyn SecretResolver) -
     let (db_stream, db_accept) =
         connect_and_accept(&options.host, options.port, use_tls, verify, &client_hello)
             .await
-            .map_err(|e| map_connect_error(e, service_name, use_tls))?;
+            .map_err(|e| map_connect_error(&e, service_name, use_tls))?;
 
     // The client adopts the server's negotiated version from the ACCEPT; version
     // >= 315 switches DATA packets to the 4-byte (large-SDU) length form, which
@@ -228,9 +228,9 @@ fn decode_hex(s: &str) -> Result<Vec<u8>> {
 /// Turn a DB-leg connect failure into a message that points at the likely cause,
 /// distinguishing an unknown service name (TNS REFUSE / ORA-12514) from a plain
 /// TCP or TLS failure.
-fn map_connect_error(err: OracleError, service_name: &str, use_tls: bool) -> anyhow::Error {
+fn map_connect_error(err: &OracleError, service_name: &str, use_tls: bool) -> anyhow::Error {
     let detail = format!("{err:#}");
-    match &err {
+    match err {
         OracleError::Protocol(m) if m.contains("REFUSE") => anyhow!(
             "the Oracle listener refused the connection — the service name \"{service_name}\" is most likely unknown to it (ORA-12514)"
         ),
