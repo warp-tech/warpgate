@@ -8,7 +8,7 @@ run-release *ARGS='run':
 
 fmt:
     cargo fmt-toml
-    for p in {{ projects }}; do cargo +nightly fmt -p $p -v; done
+    for p in {{ projects }}; do cargo fmt -p $p -v; done
 
 fix *ARGS:
     for p in {{ projects }}; do cargo fix --all-features -p $p {{ ARGS }}; done
