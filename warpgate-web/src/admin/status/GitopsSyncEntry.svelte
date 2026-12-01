@@ -68,7 +68,10 @@
             <button
                 type="button"
                 class="ms-auto d-flex align-items-center gap-2 stats-badges"
-                onclick={e => {togglePlan(); e.preventDefault()}}
+                onclick={e => {
+                    togglePlan()
+                    e.preventDefault()
+                }}
             >
                 {#if item.stats}
                     {@const stats = item.stats}
