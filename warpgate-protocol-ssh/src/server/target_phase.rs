@@ -382,7 +382,7 @@ impl TargetPhase {
     }
 
     /// Number of port-forward opens held until [`Self::admit`]
-    pub fn parked_direct_opens(&self) -> usize {
+    pub const fn parked_direct_opens(&self) -> usize {
         match &self.0 {
             State::Selecting { parked, .. } => parked.direct_opens.len(),
             _ => 0,
