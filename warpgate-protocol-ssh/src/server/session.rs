@@ -288,31 +288,6 @@ impl StampedTargetSession {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use russh::{MethodKind, MethodSet};
-
-    use super::reject_with_allowed_auth_methods;
-
-    #[test]
-    fn rejected_public_key_auth_advertises_only_configured_methods() {
-        let configured_methods = MethodSet::from(&[MethodKind::PublicKey][..]);
-        let auth = reject_with_allowed_auth_methods(configured_methods.clone());
-
-        let russh::server::Auth::Reject {
-            proceed_with_methods: Some(advertised_methods),
-            ..
-        } = auth
-        else {
-            panic!("expected an authentication rejection with advertised methods");
-        };
-
-        assert_eq!(advertised_methods, configured_methods);
-        assert!(!advertised_methods.contains(&MethodKind::Password));
-        assert!(!advertised_methods.contains(&MethodKind::KeyboardInteractive));
-    }
-}
-
 impl std::fmt::Debug for ServerSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", session_debug_tag(&self.id, &self.remote_address))

@@ -327,7 +327,8 @@ class TestTicketRequests:
         echo_server_port,
         shared_wg: WarpgateProcess,
     ):
-        """Activating when the target has been deleted returns 410."""
+        """Activating after the target was deleted returns 404: the request
+        is cascade-deleted with the target."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
             user, target, role = self._setup_user_and_target(api, echo_server_port)
@@ -447,20 +448,43 @@ class TestTicketRequests:
 
     def test_admin_list_filter(
         self,
+        echo_server_port,
         shared_wg: WarpgateProcess,
     ):
-        """Admin can list and filter ticket requests by status."""
+        """Admin can filter ticket requests by status."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            # List all
-            all_requests = api.get_ticket_requests()
-            assert isinstance(all_requests, list)
+            user, target, role = self._setup_user_and_target(api, echo_server_port)
+            api.update_parameters(_default_params(
+                ticket_self_service_enabled=True,
+                ticket_auto_approve_existing_access=False,
+            ))
 
-            # Filter by status
-            pending = api.get_ticket_requests(status="Pending")
-            assert isinstance(pending, list)
-            for r in pending:
-                assert r.status == "Pending"
+        try:
+            session = self._login(url, user.username)
+
+            def create_request():
+                resp = session.post(
+                    f"{url}/@warpgate/api/ticket-requests",
+                    json={"target_name": target.name, "description": "filter test"},
+                )
+                assert resp.status_code == 201
+                return resp.json()["request"]["id"]
+
+            # A user can hold only one pending request per target, so the
+            # first one is approved before the second is created
+            approved_id = create_request()
+            with admin_client(url) as api:
+                api.approve_ticket_request(approved_id)
+            pending_id = create_request()
+
+            with admin_client(url) as api:
+                pending = api.get_ticket_requests(status=sdk.TicketRequestStatus.PENDING)
+            pending_ids = {r.id for r in pending}
+            assert pending_id in pending_ids
+            assert approved_id not in pending_ids
+        finally:
+            _disable_self_service(url)
 
     def test_revoke_self_service_ticket(
         self,

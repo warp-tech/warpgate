@@ -690,27 +690,14 @@ mod tests {
     }
 
     #[test]
-    fn test_calculate_block_duration_second_block() {
-        assert_eq!(
-            calculate_block_duration(2, &default_config()).as_secs(),
-            3600
-        );
-    }
-
-    #[test]
-    fn test_calculate_block_duration_third_block() {
-        assert_eq!(
-            calculate_block_duration(3, &default_config()).as_secs(),
-            7200
-        );
-    }
-
-    #[test]
-    fn test_calculate_block_duration_fifth_block() {
-        assert_eq!(
-            calculate_block_duration(5, &default_config()).as_secs(),
-            28800
-        );
+    fn test_calculate_block_duration_doubles_per_block() {
+        for (block_count, expected) in [(2, 3600), (3, 7200), (5, 28800)] {
+            assert_eq!(
+                calculate_block_duration(block_count, &default_config()).as_secs(),
+                expected,
+                "block_count {block_count}"
+            );
+        }
     }
 
     #[test]

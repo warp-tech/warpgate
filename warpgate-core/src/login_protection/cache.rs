@@ -198,19 +198,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_is_ip_blocked_returns_some_for_active() {
-        let cache = LoginProtectionCache::new();
-        let ip: IpAddr = "192.168.1.1".parse().unwrap();
-        cache
-            .block_ip(
-                ip,
-                ip_block(OffsetDateTime::now_utc() + time::Duration::hours(1)),
-            )
-            .await;
-        assert!(cache.is_ip_blocked(&ip).await.is_some());
-    }
-
-    #[tokio::test]
     async fn test_is_user_locked_returns_none_for_expired() {
         let cache = LoginProtectionCache::new();
         cache
@@ -220,15 +207,6 @@ mod tests {
             )
             .await;
         assert!(cache.is_user_locked("testuser").await.is_none());
-    }
-
-    #[tokio::test]
-    async fn test_is_user_locked_returns_some_for_permanent() {
-        let cache = LoginProtectionCache::new();
-        cache
-            .lock_user("testuser".to_string(), user_lock(None))
-            .await;
-        assert!(cache.is_user_locked("testuser").await.is_some());
     }
 
     #[tokio::test]

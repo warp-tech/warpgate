@@ -137,6 +137,7 @@ class Test:
                 "/bin/sh" {{ exit 0 }}
                 eof {{ exit 1 }}
             }}
+            exit 1
             """
         )
 
