@@ -14,14 +14,15 @@ use super::{AdminContext, guard_user_mutation};
 struct ExistingSsoCredential {
     id: Uuid,
     provider: Option<String>,
-    email: String,
+    email: Option<String>,
     subject: Option<String>,
 }
 
 #[derive(Object)]
 struct NewSsoCredential {
     provider: Option<String>,
-    email: String,
+    #[oai(validator(min_length = 1, max_length = 255))]
+    email: Option<String>,
     #[oai(validator(min_length = 1, max_length = 255))]
     subject: Option<String>,
 }
@@ -57,6 +58,8 @@ enum GetSsoCredentialsResponse {
 enum CreateSsoCredentialResponse {
     #[oai(status = 201)]
     Created(Json<ExistingSsoCredential>),
+    #[oai(status = 400)]
+    BadRequest(Json<String>),
     #[oai(status = 404)]
     NotFound,
     #[oai(status = 409)]
@@ -67,6 +70,8 @@ enum CreateSsoCredentialResponse {
 enum UpdateSsoCredentialResponse {
     #[oai(status = 200)]
     Updated(Json<ExistingSsoCredential>),
+    #[oai(status = 400)]
+    BadRequest(Json<String>),
     #[oai(status = 404)]
     NotFound,
     #[oai(status = 409)]
@@ -74,6 +79,7 @@ enum UpdateSsoCredentialResponse {
 }
 
 const SUBJECT_TAKEN: &str = "Another SSO credential has this subject at this provider";
+const NOTHING_TO_MATCH: &str = "An SSO credential needs an e-mail or a subject";
 
 pub struct ListApi;
 
@@ -116,6 +122,11 @@ impl ListApi {
         user_id: Path<UserId>,
     ) -> Result<CreateSsoCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
+        if body.email.is_none() && body.subject.is_none() {
+            return Ok(CreateSsoCredentialResponse::BadRequest(Json(
+                NOTHING_TO_MATCH.into(),
+            )));
+        }
 
         let db = &admin.services().db;
 
@@ -140,12 +151,11 @@ impl ListApi {
             return Ok(CreateSsoCredentialResponse::NotFound);
         };
 
-        let credential_name = body.email.clone();
         audit_credential(
             &admin,
             CredentialChange::Created,
             "sso",
-            Some(&credential_name),
+            Some(object.label()),
             &user,
         );
 
@@ -179,6 +189,11 @@ impl DetailApi {
         id: Path<Uuid>,
     ) -> Result<UpdateSsoCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
+        if body.email.is_none() && body.subject.is_none() {
+            return Ok(UpdateSsoCredentialResponse::BadRequest(Json(
+                NOTHING_TO_MATCH.into(),
+            )));
+        }
 
         let db = &admin.services().db;
 
@@ -215,7 +230,7 @@ impl DetailApi {
             &admin,
             CredentialChange::Updated,
             "sso",
-            Some(&model.email),
+            Some(model.label()),
             &user,
         );
 
@@ -250,7 +265,7 @@ impl DetailApi {
             return Ok(DeleteCredentialResponse::NotFound);
         };
 
-        let credential_name = role.email.clone();
+        let credential_name = role.label().to_owned();
 
         role.delete(db).await?;
 

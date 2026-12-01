@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.0-7-g6115ddc2b-modified"
+    "version": "v0.31.0-8-g9ff71f810-modified"
   },
   "servers": [
     {
@@ -2004,8 +2004,7 @@
         "type": "object",
         "title": "ExistingSsoCredential",
         "required": [
-          "id",
-          "email"
+          "id"
         ],
         "properties": {
           "id": {
@@ -2016,6 +2015,9 @@
             "type": "string"
           },
           "email": {
+            "type": "string"
+          },
+          "subject": {
             "type": "string"
           }
         }

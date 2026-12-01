@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use data_encoding::BASE64;
 use sea_orm::sea_query::{Expr, ExprTrait, Func, IntoIden, Query};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection,
     EntityTrait, ModelTrait, QueryFilter, QueryOrder, Set,
 };
 use time::OffsetDateTime;
@@ -322,24 +322,6 @@ impl DatabaseConfigProvider {
     }
 }
 
-/// The stored SSO credentials a verified login matches
-fn sso_credential_condition(provider: &str, identity: &SsoIdentity) -> Condition {
-    use entities::SsoCredential::Column;
-    match identity {
-        // A credential without a provider matches the e-mail at any provider
-        SsoIdentity::Email { email, .. } => Condition::all().add(Column::Email.eq(email)).add(
-            Condition::any()
-                .add(Column::Provider.eq(provider))
-                .add(Column::Provider.is_null()),
-        ),
-        // A `sub` is unique per issuer only, so a credential without a provider
-        // never matches
-        SsoIdentity::Subject { subject, .. } => Condition::all()
-            .add(Column::Subject.eq(subject))
-            .add(Column::Provider.eq(provider)),
-    }
-}
-
 /// Stores the `sub` of an e-mail-matched login, so the provider can switch to
 /// `match_by: subject` without entering every user's subject by hand
 async fn record_sso_subject(
@@ -598,7 +580,10 @@ impl ConfigProvider for DatabaseConfigProvider {
         };
 
         let cred = entities::SsoCredential::Entity::find()
-            .filter(sso_credential_condition(client_provider, identity))
+            .filter(entities::SsoCredential::Entity::matching(
+                client_provider,
+                identity,
+            ))
             .order_by_asc(entities::SsoCredential::Column::Id)
             .one(db)
             .await?;
@@ -623,8 +608,7 @@ impl ConfigProvider for DatabaseConfigProvider {
                 .maybe_autocreate_sso_user(
                     db,
                     UserSsoCredential {
-                        // Subject-mode IdPs may send no e-mail
-                        email: identity.email().unwrap_or_default().to_owned(),
+                        email: identity.email().map(str::to_owned),
                         provider: Some(client_provider.clone()),
                         subject: Some(identity.subject().to_owned()),
                     },
@@ -742,7 +726,10 @@ impl ConfigProvider for DatabaseConfigProvider {
                 identity,
             } => user_model
                 .find_related(entities::SsoCredential::Entity)
-                .filter(sso_credential_condition(client_provider, identity))
+                .filter(entities::SsoCredential::Entity::matching(
+                    client_provider,
+                    identity,
+                ))
                 .order_by_asc(entities::SsoCredential::Column::Id)
                 .one(db)
                 .await?
@@ -753,7 +740,7 @@ impl ConfigProvider for DatabaseConfigProvider {
                         // The stored row, so nothing the client supplied reaches
                         // the approval rows.
                         StoredCredentialFingerprint::of_stored_verifier(
-                            &c.as_fingerprintable_bytes(identity.match_by()),
+                            &c.as_fingerprintable_bytes(identity),
                         ),
                     )
                 }),
@@ -1466,7 +1453,7 @@ mod tests {
             id: Set(Uuid::new_v4()),
             user_id: Set(user.id),
             provider: Set(provider.map(str::to_owned)),
-            email: Set(email.to_owned()),
+            email: Set(Some(email.to_owned())),
             subject: Set(subject.map(str::to_owned)),
         }
         .insert(db)

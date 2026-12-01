@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-7-g6115ddc2b-modified"
+    "version": "v0.31.0-8-g9ff71f810-modified"
   },
   "servers": [
     {
@@ -3297,6 +3297,16 @@
               }
             }
           },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": ""
           },
@@ -3365,6 +3375,16 @@
               "application/json; charset=utf-8": {
                 "schema": {
                   "$ref": "#/components/schemas/ExistingSsoCredential"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -6376,8 +6396,7 @@
         "type": "object",
         "title": "ExistingSsoCredential",
         "required": [
-          "id",
-          "email"
+          "id"
         ],
         "properties": {
           "id": {
@@ -7120,15 +7139,14 @@
       "NewSsoCredential": {
         "type": "object",
         "title": "NewSsoCredential",
-        "required": [
-          "email"
-        ],
         "properties": {
           "provider": {
             "type": "string"
           },
           "email": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
           },
           "subject": {
             "type": "string",

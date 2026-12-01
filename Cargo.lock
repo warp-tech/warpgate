@@ -10829,7 +10829,6 @@ dependencies = [
  "warpgate-azure",
  "warpgate-common",
  "warpgate-ldap",
- "warpgate-sso",
  "warpgate-tls",
 ]
 

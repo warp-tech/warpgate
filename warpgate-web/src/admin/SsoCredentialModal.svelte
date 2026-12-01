@@ -18,7 +18,7 @@
         instance: ExistingSsoCredential | null
         save: (
             provider: string | null,
-            email: string,
+            email: string | null,
             subject: string | null,
         ) => void
     }
@@ -31,11 +31,8 @@
     let validated = $state(false)
 
     function _save() {
-        if (!email && !subject) {
-            return
-        }
         isOpen = false
-        save(provider, email, subject.trim() || null)
+        save(provider, email.trim() || null, subject.trim() || null)
     }
 
     function _cancel() {
@@ -49,7 +46,7 @@
     on:open={() => {
         if (instance) {
             provider = instance.provider ?? null
-            email = instance.email
+            email = instance.email ?? ''
             subject = instance.subject ?? ''
         }
     }}

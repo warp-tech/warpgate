@@ -528,15 +528,22 @@ class TestHTTPUserAuthOIDC:
             with pytest.raises(sdk.ApiException) as err:
                 api.create_sso_credential(
                     other.id,
-                    sdk.NewSsoCredential(email="", provider="test-oidc", subject="1"),
+                    sdk.NewSsoCredential(provider="test-oidc", subject="1"),
                 )
             assert err.value.status == 409, err.value.body
+
+            with pytest.raises(sdk.ApiException) as err:
+                api.create_sso_credential(
+                    other.id, sdk.NewSsoCredential(provider="test-oidc")
+                )
+            assert err.value.status == 400, err.value.body
 
     @pytest.mark.parametrize(
         "credential, accepted",
         [
             # The mock's User1 has sub "1"
             (dict(email="someone.else@example.com", subject="1"), True),
+            (dict(subject="1"), True),
             (dict(email="sam.tailor@gmail.com", subject="2"), False),
             (dict(email="sam.tailor@gmail.com"), False),
         ],

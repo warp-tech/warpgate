@@ -113,8 +113,6 @@ impl SsoIdentity {
         match_by: SsoMatchBy,
         response: &SsoLoginResponse,
     ) -> Result<Self, SsoIdentityError> {
-        // Credentials without an e-mail store an empty string. An empty `email`
-        // claim must not match them
         let email = response.email.clone().filter(|e| !e.is_empty());
         let subject = response.subject.clone();
         match match_by {
