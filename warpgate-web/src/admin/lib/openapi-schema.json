@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-beta.3-5-gda7a82eaf-modified"
+    "version": "v0.31.0-17-g53eee3dac-modified"
   },
   "servers": [
     {
@@ -5430,6 +5430,51 @@
         "operationId": "get_gitops_history"
       }
     },
+    "/gitops/history/{id}/plan": {
+      "get": {
+        "summary": "What a recorded sync changed or was refused, without the unchanged\nresources",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlannedChange"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_gitops_sync_plan"
+      }
+    },
     "/gitops/history/latest": {
       "get": {
         "responses": {
@@ -7729,6 +7774,11 @@
           },
           "name": {
             "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The resource's row, when it had one at planning time"
           },
           "action": {
             "$ref": "#/components/schemas/PlanAction"

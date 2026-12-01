@@ -867,6 +867,12 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="get_gitops_sync_plan",
+        permission="config_edit",
+        call=lambda api, r: api.get_gitops_sync_plan_with_http_info(str(uuid4())),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
         id="update_parameters",
         permission="config_edit",
         call=lambda api, r: api.update_parameters_with_http_info(
@@ -1513,6 +1519,13 @@ spec:
     recorded = admin_client.get_gitops_history().items[0]
     assert (recorded.triggered_by, recorded.status) == ("Cli", "Applied")
     assert recorded.stats.create == 4
+    plan = admin_client.get_gitops_sync_plan(recorded.id)
+    assert sorted((c.kind, c.action) for c in plan) == [
+        ("Role", "create"),
+        ("SshClientKey", "create"),
+        ("Target", "create"),
+        ("TargetGroup", "create"),
+    ]
     audited = _audited(admin_client, 6, sync_id=str(recorded.id))
     assert sorted((e["_type"], e.get("kind", "")) for e in audited) == [
         ("ProviderSynced1", ""),
@@ -1559,6 +1572,10 @@ spec:
     applied = _config(pg_wg, "apply", "--yes", str(files))
     assert applied.returncode == 0, applied.stdout + applied.stderr
     assert admin_client.get_target(target.id).options.actual_instance.port == 2222
+    update = admin_client.get_gitops_history().items[0]
+    assert [(c.kind, c.id) for c in admin_client.get_gitops_sync_plan(update.id)] == [
+        ("Target", target.id)
+    ]
 
     # Released rows are the admin's again, and the files now collide with them
     released = [

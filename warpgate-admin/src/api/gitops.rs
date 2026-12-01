@@ -1,7 +1,7 @@
-use poem_openapi::param::Query;
+use poem_openapi::param::{Path, Query};
 use poem_openapi::payload::{Json, PlainText};
 use poem_openapi::{ApiResponse, Object, OpenApi};
-use sea_orm::{PaginatorTrait, QuerySelect};
+use sea_orm::{EntityTrait, PaginatorTrait, QuerySelect};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use warpgate_common::{AdminPermission, ProviderId, RowId, WarpgateError};
@@ -11,7 +11,7 @@ use warpgate_core::resources::sync::{
     DryRun, SyncError, SyncRequest, dry_run, latest, newest_first,
 };
 use warpgate_core::resources::{OwnedEntity, export, release};
-use warpgate_db_entities::ProviderSync::{self, PlanStats, SyncStatus, SyncTrigger};
+use warpgate_db_entities::ProviderSync::{self, PlanStats, PlannedChange, SyncStatus, SyncTrigger};
 
 use super::AdminContext;
 use super::limited_json::LimitedJson;
@@ -120,6 +120,14 @@ enum ExportGitopsResponse {
 enum GetGitopsHistoryResponse {
     #[oai(status = 200)]
     Ok(Json<PaginatedResponse<SyncSummary>>),
+}
+
+#[derive(ApiResponse)]
+enum GetGitopsSyncPlanResponse {
+    #[oai(status = 200)]
+    Ok(Json<Vec<PlannedChange>>),
+    #[oai(status = 404)]
+    NotFound,
 }
 
 #[derive(Object)]
@@ -231,6 +239,31 @@ impl Api {
                 offset,
                 total,
             ),
+        )))
+    }
+
+    /// What a recorded sync changed or was refused, without the unchanged
+    /// resources
+    #[oai(
+        path = "/gitops/history/:id/plan",
+        method = "get",
+        operation_id = "get_gitops_sync_plan"
+    )]
+    async fn api_get_sync_plan(
+        &self,
+        admin: AdminContext,
+        id: Path<Uuid>,
+    ) -> Result<GetGitopsSyncPlanResponse, WarpgateError> {
+        // The field values in a plan span every managed resource
+        admin.require(AdminPermission::ConfigEdit)?;
+        let Some(row) = ProviderSync::Entity::find_by_id(id.0)
+            .one(&admin.services().db)
+            .await?
+        else {
+            return Ok(GetGitopsSyncPlanResponse::NotFound);
+        };
+        Ok(GetGitopsSyncPlanResponse::Ok(Json(
+            row.plan.map(|plan| plan.0).unwrap_or_default(),
         )))
     }
 
