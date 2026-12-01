@@ -1,9 +1,11 @@
 """Kubernetes tickets route without a target selector or additional credentials."""
 
 import asyncio
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
+import os
 import subprocess
 import time
 from urllib.parse import urlparse
@@ -395,24 +397,8 @@ def test_ticket_session_lifetime_is_enforced(processes, echo_server_port):
 @pytest.mark.asyncio
 async def test_ticket_websocket_uses_same_session(shared_wg, ticket_setup):
     import aiohttp
-    from aiohttp import web
 
-    async def upstream(req):
-        assert req.headers["Authorization"] == "Bearer upstream-token"
-        if req.path == "/api":
-            return web.json_response({})
-        ws = web.WebSocketResponse(protocols=["v4.channel.k8s.io"])
-        await ws.prepare(req)
-        async for message in ws:
-            await ws.send_str(message.data)
-        return ws
-
-    app = web.Application()
-    app.router.add_get("/{path:.*}", upstream)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    port = alloc_port()
-    await web.TCPSite(runner, "127.0.0.1", port).start()
+    runner, port = await _run_echo_and_watch_upstream()
     try:
         api, user, _ = ticket_setup
         setup = api, user, create_target(api, port)
@@ -464,6 +450,16 @@ async def _run_echo_and_watch_upstream():
     port = alloc_port()
     await web.TCPSite(runner, "127.0.0.1", port).start()
     return runner, port
+
+
+async def _read_to_end(response):
+    """Reads a response body until EOF; a truncated body counts as ended."""
+    import aiohttp
+
+    try:
+        await response.content.read()
+    except aiohttp.ClientPayloadError:
+        pass
 
 
 @pytest.mark.asyncio
@@ -538,19 +534,21 @@ async def test_admin_close_session_ends_websocket_stalled_on_upstream_rejection(
             "Authorization": f"Bearer ticket-{ticket.secret}",
         }) as session:
             url = f"https://localhost:{shared_wg.kubernetes_port}"
-            upgrade = asyncio.ensure_future(session.ws_connect(
-                f"{url}/socket", ssl=False, protocols=["v4.channel.k8s.io"],
-            ))
-            try:
-                # Wait until the upstream request stalls before closing.
+            # The upgrade request ws_connect sends; ws_connect itself raises on
+            # the non-101 status line and never reads the forwarded body.
+            async with session.get(f"{url}/socket", ssl=False, headers={
+                "Connection": "Upgrade",
+                "Upgrade": "websocket",
+                "Sec-WebSocket-Version": "13",
+                "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode(),
+                "Sec-WebSocket-Protocol": "v4.channel.k8s.io",
+            }) as response:
+                assert response.status == 403
                 await asyncio.wait_for(received.wait(), timeout=10)
 
                 api.close_session(open_kubernetes_session_id(api, user.username))
 
-                with pytest.raises(aiohttp.ClientError):
-                    await asyncio.wait_for(upgrade, timeout=15)
-            finally:
-                upgrade.cancel()
+                await asyncio.wait_for(_read_to_end(response), timeout=15)
     finally:
         release.set()
         await runner.cleanup()
@@ -583,17 +581,7 @@ async def test_admin_close_session_ends_watch_stream(shared_wg, ticket_setup):
 
                 api.close_session(open_kubernetes_session_id(api, user.username))
 
-                async def drain():
-                    # Accept EOF or a truncated-body error; either must arrive promptly.
-                    try:
-                        while True:
-                            data = await response.content.readline()
-                            if not data:
-                                return
-                    except aiohttp.ClientPayloadError:
-                        return
-
-                await asyncio.wait_for(drain(), timeout=15)
+                await asyncio.wait_for(_read_to_end(response), timeout=15)
     finally:
         await runner.cleanup()
 

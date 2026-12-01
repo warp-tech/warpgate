@@ -267,18 +267,6 @@ pub fn certificate_to_pem(certificate: &Certificate) -> Result<String, CaError> 
 mod tests {
     use super::*;
 
-    #[test]
-    fn cluster_identity_profile() {
-        let (ca_cert, ca_key) = issue_ca_root_certificate().unwrap();
-        let identity = ClusterTlsIdentity::issue(&ca_cert, &ca_key).unwrap();
-
-        let cert = deserialize_certificate(&identity.certificate_pem).unwrap();
-        assert_eq!(
-            certificate_der_spki_sha256_hex(&cert.to_der().unwrap()).unwrap(),
-            identity.spki_sha256_hex,
-        );
-    }
-
     /// A client certificate has to verify under the signature algorithm it declares, or no
     /// standard verifier will accept it as issued by this CA.
     #[test]

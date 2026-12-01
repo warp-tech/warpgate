@@ -978,31 +978,32 @@ mod tests {
         }
     }
 
-    fn parse_rate_limit(value: serde_json::Value) -> Option<Option<u32>> {
+    fn parse(value: serde_json::Value) -> ParameterUpdate {
         match ParameterUpdate::parse_from_json(Some(value)) {
-            Ok(v) => v.rate_limit_bytes_per_second,
+            Ok(v) => v,
             Err(e) => panic!("{}", e.into_message()),
         }
     }
 
     #[test]
-    fn omitted_rate_limit_is_not_cleared() {
-        assert_eq!(parse_rate_limit(json!({})), None);
-        assert_eq!(
-            parse_rate_limit(json!({ "rate_limit_bytes_per_second": null })),
-            Some(None)
-        );
-        assert_eq!(
-            parse_rate_limit(json!({ "rate_limit_bytes_per_second": 1024 })),
-            Some(Some(1024))
-        );
-    }
+    fn nullable_fields_distinguish_absent_from_null() {
+        let absent = parse(json!({}));
+        assert_eq!(absent.rate_limit_bytes_per_second, None);
+        assert_eq!(absent.web_approval_grace_period_seconds, None);
 
-    fn parse(value: serde_json::Value) -> Option<Option<i64>> {
-        match ParameterUpdate::parse_from_json(Some(value)) {
-            Ok(v) => v.web_approval_grace_period_seconds,
-            Err(e) => panic!("{}", e.into_message()),
-        }
+        let null = parse(json!({
+            "rate_limit_bytes_per_second": null,
+            "web_approval_grace_period_seconds": null,
+        }));
+        assert_eq!(null.rate_limit_bytes_per_second, Some(None));
+        assert_eq!(null.web_approval_grace_period_seconds, Some(None));
+
+        let set = parse(json!({
+            "rate_limit_bytes_per_second": 1024,
+            "web_approval_grace_period_seconds": 3600,
+        }));
+        assert_eq!(set.rate_limit_bytes_per_second, Some(Some(1024)));
+        assert_eq!(set.web_approval_grace_period_seconds, Some(Some(3600)));
     }
 
     #[test]
@@ -1043,18 +1044,5 @@ mod tests {
                 "{body} was accepted"
             );
         }
-    }
-
-    #[test]
-    fn nullable_field_distinguishes_absent_from_null() {
-        assert_eq!(parse(json!({})), None);
-        assert_eq!(
-            parse(json!({ "web_approval_grace_period_seconds": null })),
-            Some(None)
-        );
-        assert_eq!(
-            parse(json!({ "web_approval_grace_period_seconds": 3600 })),
-            Some(Some(3600))
-        );
     }
 }

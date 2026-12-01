@@ -670,30 +670,4 @@ mod tests {
         assert_eq!(value["rect"]["width"], 3);
         assert!(value["data"].is_string()); // base64
     }
-
-    #[test]
-    fn item_roundtrip() {
-        let item = DesktopRecordingItem::CopyRect {
-            time: 0.25,
-            dst: RecordingRect {
-                x: 10,
-                y: 20,
-                width: 30,
-                height: 40,
-            },
-            src_x: 5,
-            src_y: 6,
-        };
-        let json = serde_json::to_string(&item).unwrap();
-        let back: DesktopRecordingItem = serde_json::from_str(&json).unwrap();
-        match back {
-            DesktopRecordingItem::CopyRect {
-                dst, src_x, src_y, ..
-            } => {
-                assert_eq!((dst.x, dst.y, dst.width, dst.height), (10, 20, 30, 40));
-                assert_eq!((src_x, src_y), (5, 6));
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
 }

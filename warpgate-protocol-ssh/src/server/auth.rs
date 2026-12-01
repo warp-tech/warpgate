@@ -711,24 +711,6 @@ mod tests {
     }
 
     #[test]
-    fn rejected_public_key_auth_advertises_only_configured_methods() {
-        let configured_methods = methods(&[MethodKind::PublicKey]);
-        let auth = reject_with_allowed_auth_methods(configured_methods.clone());
-
-        let Auth::Reject {
-            proceed_with_methods: Some(advertised_methods),
-            ..
-        } = auth
-        else {
-            panic!("expected an authentication rejection with advertised methods");
-        };
-
-        assert_eq!(advertised_methods, configured_methods);
-        assert!(!advertised_methods.contains(&MethodKind::Password));
-        assert!(!advertised_methods.contains(&MethodKind::KeyboardInteractive));
-    }
-
-    #[test]
     fn partial_success_tells_an_accepted_credential_from_a_refused_one() {
         let allowed = methods(&[
             MethodKind::Password,

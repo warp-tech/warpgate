@@ -381,6 +381,14 @@ impl TargetPhase {
         }
     }
 
+    /// Number of port-forward opens held until [`Self::admit`]
+    pub fn parked_direct_opens(&self) -> usize {
+        match &self.0 {
+            State::Selecting { parked, .. } => parked.direct_opens.len(),
+            _ => 0,
+        }
+    }
+
     /// `None` when recording is disabled. On an error the connection must
     /// not be forwarded
     pub async fn record_connection(

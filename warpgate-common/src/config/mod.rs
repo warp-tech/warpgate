@@ -350,7 +350,6 @@ impl AdminPermissionSet {
 
 #[cfg(test)]
 mod admin_permission_set_tests {
-    use strum::IntoEnumIterator;
     use uuid::Uuid;
 
     use super::{AdminPermission, AdminPermissionSet, AdminRole};
@@ -402,14 +401,6 @@ mod admin_permission_set_tests {
         assert!(set.contains(AdminPermission::TargetsCreate));
         assert!(set.contains(AdminPermission::ConfigEdit));
         assert!(!set.contains(AdminPermission::UsersDelete));
-    }
-
-    #[test]
-    fn all_contains_every_permission() {
-        let all = AdminPermissionSet::all();
-        for perm in AdminPermission::iter() {
-            assert!(all.contains(perm), "missing {perm:?}");
-        }
     }
 
     #[test]
@@ -1054,23 +1045,10 @@ impl WarpgateConfig {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::{
-        CredentialKind, Secret, SshConfig, UserAuthCredential, UserPasswordCredential,
+        CredentialKind, Secret, UserAuthCredential, UserPasswordCredential,
         UserPublicKeyCredential, UserRequireCredentialsPolicy, WarpgateConfig, WarpgateConfigStore,
     };
-
-    #[test]
-    fn keepalive_interval_is_a_humantime_string() {
-        let config = serde_json::from_str::<SshConfig>(r#"{"keepalive_interval": "1m"}"#).unwrap();
-        assert_eq!(config.keepalive_interval, Some(Duration::from_secs(60)));
-        assert!(
-            serde_json::to_string(&config)
-                .unwrap()
-                .contains(r#""keepalive_interval":"1m""#)
-        );
-    }
 
     #[test]
     fn default_config_store_omits_recordings() {

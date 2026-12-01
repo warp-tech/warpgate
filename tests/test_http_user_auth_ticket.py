@@ -8,7 +8,7 @@ from .test_http_common import *  # noqa
 
 
 class TestHTTPUserAuthTicket:
-    def test_auth_password_success(
+    def test_ticket_auth(
         self,
         echo_server_port,
         shared_wg: WarpgateProcess,
@@ -124,7 +124,7 @@ class TestHTTPUserAuthTicket:
         assert response.status_code // 100 == 2
         assert response.json()["path"] == "/some/path"
 
-        # Ensure no access to other targets
+        # The ticket pins the session to its target, so warpgate-target is ignored
         session = requests.Session()
         session.verify = False
         response = session.get(

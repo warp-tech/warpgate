@@ -676,6 +676,7 @@ mod tests {
         assert!(outcome.is_valid());
         assert!(matches!(outcome.result(), AuthResult::Accepted { .. }));
         assert!(matches!(state.verify(), AuthResult::Accepted { .. }));
+        assert!(outcome.into_accepted().is_ok());
     }
 
     #[tokio::test]
@@ -715,16 +716,6 @@ mod tests {
         let rejection = outcome.into_accepted().unwrap_err();
         assert!(rejection.credential_rejected);
         assert!(matches!(rejection.state, AuthResult::Accepted { .. }));
-    }
-
-    #[tokio::test]
-    async fn into_accepted_yields_user_only_on_valid_success() {
-        let mut state = make_state(&[CredentialKind::Password]);
-        let outcome = state
-            .submit_credential(password(), |_, _| async { Ok(Some(stored_credential(1))) })
-            .await
-            .unwrap();
-        assert!(outcome.into_accepted().is_ok());
     }
 
     #[tokio::test]

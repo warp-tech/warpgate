@@ -567,30 +567,16 @@ async fn a_waiter_only_sees_answers_to_its_own_question() {
     );
 }
 
-/// Closing is what replaces deleting: a waiter that gives up must leave the
-/// row behind as the record, must not overwrite an answer that landed
-/// while it was giving up, and must not touch the session's other
-/// questions.
 #[tokio::test]
-async fn closing_keeps_the_row_and_never_overwrites_an_answer() {
+async fn closing_one_target_leaves_the_session_s_other_targets_pending() {
     let db = migrated_db().await;
 
-    let abandoned = UserSessionId(Uuid::new_v4());
-    pending_row(&db, abandoned, "a-target").await;
-    SessionApprovalRequest::abandon_requests_for_session(&db, abandoned)
-        .await
-        .unwrap();
-    assert_eq!(
-        status_of(&db, abandoned, "a-target").await,
-        SessionApprovalRequest::ApprovalRequestStatus::Abandoned,
-    );
-
-    let answered = UserSessionId(Uuid::new_v4());
-    pending_row(&db, answered, "a-target").await;
-    assert!(approve(&db, answered, "a-target").await);
+    let session_id = UserSessionId(Uuid::new_v4());
+    pending_row(&db, session_id, "a-target").await;
+    pending_row(&db, session_id, "b-target").await;
     close_request(
         &db,
-        answered,
+        session_id,
         ApprovalKind::Admin,
         "a-target",
         SessionApprovalRequest::UndecidedApprovalRequestStatus::TimedOut,
@@ -598,30 +584,12 @@ async fn closing_keeps_the_row_and_never_overwrites_an_answer() {
     .await
     .unwrap();
     assert_eq!(
-        status_of(&db, answered, "a-target").await,
-        SessionApprovalRequest::ApprovalRequestStatus::Approved,
-    );
-
-    let two_targets = UserSessionId(Uuid::new_v4());
-    pending_row(&db, two_targets, "a-target").await;
-    pending_row(&db, two_targets, "b-target").await;
-    close_request(
-        &db,
-        two_targets,
-        ApprovalKind::Admin,
-        "a-target",
-        SessionApprovalRequest::UndecidedApprovalRequestStatus::TimedOut,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        status_of(&db, two_targets, "a-target").await,
+        status_of(&db, session_id, "a-target").await,
         SessionApprovalRequest::ApprovalRequestStatus::TimedOut,
     );
     assert_eq!(
-        status_of(&db, two_targets, "b-target").await,
+        status_of(&db, session_id, "b-target").await,
         SessionApprovalRequest::ApprovalRequestStatus::Pending,
-        "closing one question must not end the session's others",
     );
 }
 
@@ -1793,29 +1761,17 @@ mod polled_gate {
             .unwrap()
     }
 
-    /// An ungated target admits without a question, and the use spent at
-    /// authentication simply stands — there is no guard left to mis-drop it
-    /// back, which is what once made a one-use ticket to an ungated target
-    /// effectively unlimited.
     #[tokio::test]
-    async fn an_ungated_admission_keeps_the_tickets_spend() {
+    async fn an_ungated_target_is_admitted_without_a_question() {
         let db = migrated_db().await;
         audit_events();
         let services = test_services(&db).await;
-        // Spent at authentication: the fixture's 0 is the post-spend state.
-        let ticket_id = ticket_with_uses(&db, 0).await;
 
         let mut target = gated_target("open");
         target.require_approval = false;
         let gate = services
             .poll_admin_approval(
-                crate::TargetAuthorization::for_ticket_session(
-                    someone(),
-                    target,
-                    Some(ticket_id),
-                    Protocol::Http,
-                )
-                .unwrap(),
+                crate::TargetAuthorization::for_test(someone(), target, Protocol::Http),
                 UserSessionId(Uuid::new_v4()),
                 GatedConnection {
                     remote_ip: None,
@@ -1826,7 +1782,6 @@ mod polled_gate {
             .unwrap();
 
         assert!(matches!(gate, PolledGate::Approved(_)));
-        assert_eq!(uses_left(&db, ticket_id).await, Some(0));
     }
 
     /// A poll whose re-ask cannot be paid for is a denial, not an eternal

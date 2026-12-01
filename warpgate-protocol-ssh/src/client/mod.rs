@@ -1545,6 +1545,7 @@ mod tests {
         type Error = russh::Error;
     }
 
+    /// Guards russh upgrades against the issue #989 regression; runs no Warpgate code.
     #[tokio::test]
     async fn legacy_ssh_1_99_banner_with_bare_lf_is_accepted() {
         use std::sync::Arc;
@@ -1552,7 +1553,7 @@ mod tests {
 
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        // Regression for https://github.com/warp-tech/warpgate/issues/989.
+        // https://github.com/warp-tech/warpgate/issues/989
         let (client_io, mut server_io) = tokio::io::duplex(65536);
         let task = tokio::spawn(russh::client::connect_stream(
             Arc::new(russh::client::Config::default()),

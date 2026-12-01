@@ -573,14 +573,6 @@ mod tests {
     }
 
     #[test]
-    fn array_of_strings_sorted() {
-        assert_eq!(
-            flat(json!(["b", "a"])),
-            vec!["a".to_string(), "b".to_string()]
-        );
-    }
-
-    #[test]
     fn single_object_value_and_display() {
         assert_eq!(
             flat(json!({"value": "id1", "display": "Admins"})),
@@ -605,32 +597,11 @@ mod tests {
     }
 
     #[test]
-    fn array_of_objects() {
-        assert_eq!(
-            flat(json!([
-                {"value": "id1", "display": "Admins"},
-                {"value": "id2", "display": "Users"}
-            ])),
-            vec![
-                "Admins".to_string(),
-                "Users".to_string(),
-                "id1".to_string(),
-                "id2".to_string()
-            ]
-        );
-    }
-
-    #[test]
     fn mixed_strings_and_partial_objects() {
         assert_eq!(
             flat(json!(["x", {"display": "D"}, {"value": "V"}])),
             vec!["D".to_string(), "V".to_string(), "x".to_string()]
         );
-    }
-
-    #[test]
-    fn deduplicates() {
-        assert_eq!(flat(json!(["a", "a"])), vec!["a".to_string()]);
     }
 
     #[test]

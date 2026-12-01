@@ -12,9 +12,10 @@ from uuid import uuid4
 
 import aiohttp
 import pytest
+import requests
 
 from .api_client import admin_client, sdk
-from .conftest import VNC_BACKEND_SIZE, ProcessManager, VaultInstance, WarpgateProcess
+from .conftest import VNC_BACKEND_SIZE, ProcessManager, VaultInstance
 from .util import (
     _wait_timeout,
     alloc_port,
@@ -84,36 +85,6 @@ def _resolve_status(api, reference: str) -> int:
         return e.status
 
 
-# `processes` (and the Docker containers / Warpgate binaries it spawns) is session-scoped, so
-# nothing about it stops a wg/vault instance once a test is done with it -- left alone, this
-# file's ~13 tests x 2 backend engines pile up ~20 concurrently-running dev-mode Vault/OpenBao
-# containers plus a dozen RUST_LOG=debug Warpgate processes by its second half, which reliably
-# kills later Warpgate processes outright (observed: they exit with no error output at all,
-# consistent with the OS stepping in under the accumulated memory/thread pressure) well before
-# the session-end teardown ever gets a chance to run. Tests register their wg/vault instances
-# here so each is torn down as soon as the test that owns it finishes, keeping the concurrent
-# footprint flat instead of monotonically growing across the file.
-@pytest.fixture
-def stop_at_end():
-    stoppers = []
-    yield stoppers.append
-    for stop in reversed(stoppers):
-        stop()
-
-
-def _stop_wg(wg: WarpgateProcess):
-    wg.process.terminate()
-    wg.process.wait()
-
-
-def _stop_vault(vault: VaultInstance):
-    subprocess.run(
-        ["docker", "stop", vault.container_name],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-
 # Every test that talks to a live backend server is parametrized over this fixture so the whole
 # suite runs unmodified against both supported implementations -- Vault and its OpenBao fork.
 @pytest.fixture(params=["vault", "openbao"])
@@ -123,16 +94,14 @@ def backend_engine(request):
 
 class TestSecretBackendVault:
 
-    def test_resolve_via_admin_api(self, processes: ProcessManager, backend_engine, timeout, stop_at_end):
+    def test_resolve_via_admin_api(self, processes: ProcessManager, backend_engine, timeout):
         vault: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault))
         vault.kv_put("secret", "myapp", password="hunter2")
 
         wg = _start_wg_with_backends(
             processes,
             [_vault_backend("vault-test", vault.addr, token=vault.root_token, backend_type=vault.backend_type)],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         url = f"https://localhost:{wg.http_port}"
 
         with admin_client(url) as api:
@@ -152,14 +121,12 @@ class TestSecretBackendVault:
                 api.test_secret_resolve(sdk.TestResolveRequest(reference="not-a-valid-uri"))
             assert exc.value.status == 400
 
-    def test_backend_health_and_listing(self, processes: ProcessManager, backend_engine, timeout, stop_at_end):
+    def test_backend_health_and_listing(self, processes: ProcessManager, backend_engine, timeout):
         vault: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault))
         wg = _start_wg_with_backends(
             processes,
             [_vault_backend("vault-test", vault.addr, token=vault.root_token, backend_type=vault.backend_type)],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         url = f"https://localhost:{wg.http_port}"
 
         with admin_client(url) as api:
@@ -176,11 +143,9 @@ class TestSecretBackendVault:
                 api.check_secret_backend_health(str(uuid4()))
             assert exc.value.status == 404
 
-    def test_multiple_backends_resolve_independently(self, processes: ProcessManager, backend_engine, timeout, stop_at_end):
+    def test_multiple_backends_resolve_independently(self, processes: ProcessManager, backend_engine, timeout):
         vault_a: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault_a))
         vault_b: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault_b))
         vault_a.kv_put("secret", "myapp", password="from-a")
         vault_b.kv_put("secret", "myapp", password="from-b")
 
@@ -191,7 +156,6 @@ class TestSecretBackendVault:
                 _vault_backend("vault-b", vault_b.addr, token=vault_b.root_token, backend_type=vault_b.backend_type),
             ],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         url = f"https://localhost:{wg.http_port}"
 
         with admin_client(url) as api:
@@ -209,9 +173,8 @@ class TestSecretBackendVault:
             vault_a.kv_put("secret", "only-in-a", password="secret")
             assert _resolve_status(api, f"secret://vault-b/secret/only-in-a#password") == 404
 
-    def test_multiple_backends_independent_health(self, processes: ProcessManager, backend_engine, timeout, stop_at_end):
+    def test_multiple_backends_independent_health(self, processes: ProcessManager, backend_engine, timeout):
         vault: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault))
         bogus_port = alloc_port()  # nothing is listening here
 
         wg = _start_wg_with_backends(
@@ -226,7 +189,6 @@ class TestSecretBackendVault:
                 ),
             ],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         url = f"https://localhost:{wg.http_port}"
 
         with admin_client(url) as api:
@@ -258,15 +220,24 @@ class TestSecretBackendVault:
             api.delete_secret_backend(created.id)
             assert name not in _backend_ids(api)
 
-    def test_update_keeps_secret_when_omitted(self, processes: ProcessManager, backend_engine, timeout, stop_at_end):
+        # Raw request: the SDK enforces the name pattern client-side
+        body = _vault_backend("placeholder", "https://vault.invalid:8200", token="x").to_dict()
+        body["name"] = "bad/name"
+        resp = requests.post(
+            f"{url}/@warpgate/admin/api/secret-backends",
+            json=body,
+            headers={"X-Warpgate-Token": "token-value"},
+            verify=False,
+        )
+        assert resp.status_code == 400
+
+    def test_update_keeps_secret_when_omitted(self, processes: ProcessManager, backend_engine, timeout):
         vault: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault))
         vault.kv_put("secret", "myapp", password="hunter2")
         wg = _start_wg_with_backends(
             processes,
             [_vault_backend("vault-test", vault.addr, token=vault.root_token, backend_type=vault.backend_type)],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         reference = f"secret://vault-test/secret/myapp#password"
 
         with admin_client(f"https://localhost:{wg.http_port}") as api:
@@ -368,13 +339,12 @@ class TestSecretBackendVault:
             api.delete_secret_backend(backend.id)
 
     def test_secret_reference_usage_multiple_targets_share_secret(
-        self, processes: ProcessManager, backend_engine, timeout, stop_at_end
+        self, processes: ProcessManager, backend_engine, timeout
     ):
         # two targets of different kinds pointing at the exact same secret:// reference must both
         # show up under a single usage entry, and deleting one must leave the other -- and the
         # underlying secret -- untouched.
         vault: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault))
         vault.kv_put("secret", "shared", password="hunter2")
         reference = f"secret://vault-test/secret/shared#password"
 
@@ -382,7 +352,6 @@ class TestSecretBackendVault:
             processes,
             [_vault_backend("vault-test", vault.addr, token=vault.root_token, backend_type=vault.backend_type)],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         url = f"https://localhost:{wg.http_port}"
 
         with admin_client(url) as api:
@@ -449,17 +418,15 @@ class TestSecretBackendVault:
 
             assert _resolve_status(api, reference) == 204
 
-    def test_postgres_target_password_from_vault(self, processes: ProcessManager, backend_engine, timeout, stop_at_end):
+    def test_postgres_target_password_from_vault(self, processes: ProcessManager, backend_engine, timeout):
         db_port = processes.start_postgres_server()
         vault: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault))
         vault.kv_put("secret", "db", password="123")
 
         wg = _start_wg_with_backends(
             processes,
             [_vault_backend("vault-test", vault.addr, token=vault.root_token, backend_type=vault.backend_type)],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         url = f"https://localhost:{wg.http_port}"
 
         with admin_client(url) as api:
@@ -525,79 +492,92 @@ class TestSecretBackendVault:
         client.communicate(b"\\dt\n", timeout=timeout)
         assert client.returncode != 0
 
-    # def test_mysql_target_password_from_vault(self, processes: ProcessManager, timeout):
-    #     db_port = processes.start_mysql_server()
-    #     wait_mysql_port(db_port)
+    def test_mysql_target_password_from_vault(self, processes: ProcessManager, backend_engine, timeout):
+        db_port = processes.start_mysql_server()
+        vault: VaultInstance = processes.start_vault(engine=backend_engine)
+        vault.kv_put("secret", "db", password="123")
 
-    #     vault: VaultInstance = processes.start_vault()
-    #     vault.kv_put("secret", "db", password="123")
+        wg = _start_wg_with_backends(
+            processes,
+            [_vault_backend("vault-test", vault.addr, token=vault.root_token, backend_type=vault.backend_type)],
+        )
+        url = f"https://localhost:{wg.http_port}"
 
-    #     wg = _start_wg_with_backends(processes, [_vault_backend("vault-test", vault.addr, token=vault.root_token)])
-    #     url = f"https://localhost:{wg.http_port}"
+        with admin_client(url) as api:
+            role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
+            user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
+            api.create_password_credential(user.id, sdk.NewPasswordCredential(password="123"))
+            api.add_user_role(user.id, role.id)
+            target = api.create_target(
+                sdk.TargetDataRequest(
+                    name=f"mysql-{uuid4()}",
+                    require_approval=False,
+                    ticket_requests_disabled=False,
+                    ticket_require_approval=False,
+                    options=sdk.TargetOptions(
+                        sdk.TargetOptionsTargetMySqlOptions(
+                            kind="MySql",
+                            host="localhost",
+                            port=db_port,
+                            username="root",
+                            auth=sdk.DatabaseTargetAuth(
+                                sdk.DatabaseTargetAuthDatabaseTargetPasswordAuth(
+                                    kind="Password",
+                                    password="secret://vault-test/secret/db#password",
+                                )
+                            ),
+                            tls=sdk.Tls(mode=sdk.TlsMode.PREFERRED, verify=False),
+                        )
+                    ),
+                )
+            )
+            api.add_target_role(target.id, role.id)
 
-    #     with admin_client(url) as api:
-    #         role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
-    #         user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
-    #         api.create_password_credential(user.id, sdk.NewPasswordCredential(password="123"))
-    #         api.add_user_role(user.id, role.id)
-    #         target = api.create_target(
-    #             sdk.TargetDataRequest(
-    #                 name=f"mysql-{uuid4()}",
-    #                 options=sdk.TargetOptions(
-    #                     sdk.TargetOptionsTargetMySqlOptions(
-    #                         kind="MySql",
-    #                         host="localhost",
-    #                         port=db_port,
-    #                         username="root",
-    #                         auth=sdk.DatabaseTargetAuth(
-    #                             sdk.DatabaseTargetAuthDatabaseTargetPasswordAuth(
-    #                                 kind="Password",
-    #                                 password="secret://vault-test/secret/db#password",
-    #                             )
-    #                         ),
-    #                         tls=sdk.Tls(mode=sdk.TlsMode.PREFERRED, verify=False),
-    #                     )
-    #                 ),
-    #             )
-    #         )
-    #         api.add_target_role(target.id, role.id)
+        wait_mysql_port(db_port)
+        wait_port(wg.mysql_port, recv=False)
 
-    #     wait_port(wg.mysql_port, recv=False)
+        def mysql():
+            return processes.start(
+                [
+                    "mysql",
+                    "--user",
+                    f"{user.username}#{target.name}",
+                    "-p123",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(wg.mysql_port),
+                    *mysql_client_opts,
+                    mysql_client_ssl_opt,
+                    "db",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+            )
 
-    #     client = processes.start(
-    #         [
-    #             "mysql",
-    #             "--user",
-    #             f"{user.username}#{target.name}",
-    #             "-p123",
-    #             "--host",
-    #             "127.0.0.1",
-    #             "--port",
-    #             str(wg.mysql_port),
-    #             *mysql_client_opts,
-    #             mysql_client_ssl_opt,
-    #             "db",
-    #         ],
-    #         stdin=subprocess.PIPE,
-    #         stdout=subprocess.PIPE,
-    #     )
-    #     out = client.communicate(b"show tables;", timeout=timeout)[0]
-    #     assert b"table" in out
-    #     assert client.returncode == 0
+        client = mysql()
+        out = client.communicate(b"show schemas;", timeout=timeout)[0]
+        assert b"\ndb\n" in out
+        assert client.returncode == 0
 
-    def test_ssh_target_password_from_vault(self, processes: ProcessManager, backend_engine, timeout, stop_at_end):
+        # flip the Vault-stored value; the same target must now fail, proving the password
+        # is re-resolved from Vault on every connect rather than cached/inlined at creation time
+        vault.kv_put("secret", "db", password="wrong")
+        client = mysql()
+        client.communicate(b"show schemas;", timeout=timeout)
+        assert client.returncode != 0
+
+    def test_ssh_target_password_from_vault(self, processes: ProcessManager, backend_engine, timeout):
         ssh_port = processes.start_ssh_server(root_password="hunter2")
         wait_port(ssh_port)
 
         vault: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault))
         vault.kv_put("secret", "sshtarget", password="hunter2")
 
         wg = _start_wg_with_backends(
             processes,
             [_vault_backend("vault-test", vault.addr, token=vault.root_token, backend_type=vault.backend_type)],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         wait_port(wg.ssh_port, for_process=wg.process)
         url = f"https://localhost:{wg.http_port}"
 
@@ -647,19 +627,17 @@ class TestSecretBackendVault:
         assert b"hello" in output
         assert ssh_client.returncode == 0
 
-    def test_vnc_target_password_from_vault(self, processes: ProcessManager, backend_engine, timeout, stop_at_end):
+    def test_vnc_target_password_from_vault(self, processes: ProcessManager, backend_engine, timeout):
         vnc_port = processes.start_vnc_server(require_password=True)
         wait_port(vnc_port)
 
         vault: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault))
         vault.kv_put("secret", "vnctarget", password="123")
 
         wg = _start_wg_with_backends(
             processes,
             [_vault_backend("vault-test", vault.addr, token=vault.root_token, backend_type=vault.backend_type)],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         wait_port(wg.vnc_port)
         url = f"https://localhost:{wg.http_port}"
 
@@ -716,7 +694,7 @@ class TestSecretBackendVault:
         finally:
             client.close()
 
-    def test_rdp_target_password_from_vault(self, processes: ProcessManager, backend_engine, timeout, stop_at_end):
+    def test_rdp_target_password_from_vault(self, processes: ProcessManager, backend_engine, timeout):
         # RDP's native listener can't observe a post-handshake backend-auth rejection (see
         # rdp_client.py), so unlike the other protocols this drives a real backend connection
         # via the web-desktop relay and looks for a relayed framebuffer, the same bar
@@ -736,14 +714,12 @@ class TestSecretBackendVault:
         time.sleep(3)
 
         vault: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault))
         vault.kv_put("secret", "rdptarget", password="123")
 
         wg = _start_wg_with_backends(
             processes,
             [_vault_backend("vault-test", vault.addr, token=vault.root_token, backend_type=vault.backend_type)],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         url = f"https://localhost:{wg.http_port}"
 
         with admin_client(url) as api:
@@ -850,7 +826,7 @@ class TestSecretBackendVault:
         )
         assert not got_error, f"unexpected error resolving the vault password: {messages}"
 
-    def test_unreachable_backend_is_isolated(self, processes: ProcessManager, timeout, stop_at_end):
+    def test_unreachable_backend_is_isolated(self, processes: ProcessManager, timeout):
         bogus_port = alloc_port()  # nothing is listening here
 
         # AppRole so building the client actually logs in over the network and fails; the
@@ -865,7 +841,6 @@ class TestSecretBackendVault:
                 )
             ],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         wait_port(wg.ssh_port, for_process=wg.process)
 
         url = f"https://localhost:{wg.http_port}"
@@ -927,9 +902,8 @@ class TestSecretBackendVault:
         assert b"tbl" in out
         assert client.returncode == 0
 
-    def test_ssh_client_key_from_vault(self, processes: ProcessManager, backend_engine, timeout, stop_at_end):
+    def test_ssh_client_key_from_vault(self, processes: ProcessManager, backend_engine, timeout):
         vault: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault))
 
         key_path = processes.ctx.tmpdir / f"client-key-{uuid4()}"
         subprocess.check_call(
@@ -946,7 +920,6 @@ class TestSecretBackendVault:
             processes,
             [_vault_backend("vault-test", vault.addr, token=vault.root_token, backend_type=vault.backend_type)],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         wait_port(wg.ssh_port, for_process=wg.process)
 
         with admin_client(f"https://localhost:{wg.http_port}") as api:
@@ -1004,9 +977,8 @@ class TestSecretBackendVault:
 
     # ── AppRole auth method (not just static Token) ──────────────────────────
 
-    def test_approle_auth_method(self, processes: ProcessManager, backend_engine, timeout, stop_at_end):
+    def test_approle_auth_method(self, processes: ProcessManager, backend_engine, timeout):
         vault: VaultInstance = processes.start_vault(engine=backend_engine)
-        stop_at_end(lambda: _stop_vault(vault))
         vault.kv_put("secret", "myapp", password="hunter2")
         vault.enable_approle()
         role_id, secret_id = vault.create_approle_role(
@@ -1028,7 +1000,6 @@ class TestSecretBackendVault:
                 )
             ],
         )
-        stop_at_end(lambda: _stop_wg(wg))
         url = f"https://localhost:{wg.http_port}"
 
         with admin_client(url) as api:
