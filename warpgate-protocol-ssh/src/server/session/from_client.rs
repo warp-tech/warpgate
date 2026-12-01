@@ -116,6 +116,22 @@ impl ServerSession {
         &mut self,
         event: ServerHandlerEvent,
     ) -> Result<()> {
+        // The client is being disconnected and the target client was told to
+        // stop. Dropping an event drops its reply, which refuses the request.
+        // Authentication is answered: russh fails the connection on a dropped
+        // keyboard-interactive reply
+        if self.target.is_closed() {
+            debug!(?event, "Refusing a client event after the session closed");
+            if let ServerHandlerEvent::AuthPublicKey(_, _, reply)
+            | ServerHandlerEvent::AuthPublicKeyOffer(_, _, reply)
+            | ServerHandlerEvent::AuthPassword(_, _, reply)
+            | ServerHandlerEvent::AuthKeyboardInteractive(_, _, reply) = event
+            {
+                let _ = reply.send(russh::server::Auth::reject());
+            }
+            return Ok(());
+        }
+
         match event {
             ServerHandlerEvent::Authenticated(handle) => {
                 self.client.authenticated(handle.0);
@@ -441,10 +457,6 @@ impl ServerSession {
         // after the shell request (#2777). The same applies while the target
         // selection menu or an approval gate holds the session: the size the
         // client has by then is the one the target must get.
-        if self.target.is_closed() {
-            return Ok(());
-        }
-
         self.send_command(RCCommand::Channel(
             channel_id,
             ChannelOperation::ResizePty(request),
@@ -502,9 +514,10 @@ impl ServerSession {
         // session — the request is parked and replayed on stamp, so a command
         // run through an approved gate is recorded like any other.
         let Some(target_session_id) = self.target.session_id() else {
-            if self.target.park_recording(channel_id, metadata)
-                && let Some(channel_state) = self.channels.get_mut(&channel_id)
-            {
+            if !self.target.park_recording(channel_id, metadata) {
+                anyhow::bail!("The session is closed, nothing can be recorded");
+            }
+            if let Some(channel_state) = self.channels.get_mut(&channel_id) {
                 channel_state.audit.await_recorder();
             }
             return Ok(());
@@ -758,11 +771,6 @@ impl ServerSession {
     }
 
     fn _channel_close(&mut self, server_channel_id: ServerChannelId) -> Result<()> {
-        if self.target.is_closed() {
-            debug!(channel=%server_channel_id.0, "Ignoring close after backend shutdown");
-            return Ok(());
-        }
-
         let Ok(channel_id) = self.map_channel(server_channel_id) else {
             debug!(channel=%server_channel_id.0, "Channel already closed");
             return Ok(());
@@ -774,11 +782,6 @@ impl ServerSession {
     }
 
     fn _channel_eof(&self, server_channel_id: ServerChannelId) -> Result<()> {
-        if self.target.is_closed() {
-            debug!(channel=%server_channel_id.0, "Ignoring eof after backend shutdown");
-            return Ok(());
-        }
-
         let channel_id = self.map_channel(server_channel_id)?;
         debug!(channel=%channel_id, "EOF");
         let _ = self.send_command(RCCommand::Channel(channel_id, ChannelOperation::Eof));
@@ -786,11 +789,6 @@ impl ServerSession {
     }
 
     pub fn _channel_signal(&self, server_channel_id: ServerChannelId, signal: Sig) -> Result<()> {
-        if self.target.is_closed() {
-            debug!(channel=%server_channel_id.0, ?signal, "Ignoring signal after backend shutdown");
-            return Ok(());
-        }
-
         let channel_id = self.map_channel(server_channel_id)?;
         debug!(channel=%channel_id, ?signal, "Signal");
         self.send_command(RCCommand::Channel(

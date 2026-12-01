@@ -342,7 +342,7 @@ impl ServerSession {
     }
 
     async fn handle_unknown_host_key(
-        &mut self,
+        &self,
         key: PublicKey,
         reply: oneshot::Sender<bool>,
     ) -> Result<()> {
@@ -372,7 +372,9 @@ impl ServerSession {
             warn!(
                 "Connect to this target with an interactive session once to accept the host key."
             );
-            self.close(CloseReason::Ended).await;
+            // The target client reports the aborted attempt, and its
+            // `Disconnected` state closes the session
+            self.stop_target();
             anyhow::bail!("No PTY channel to show an interactive prompt on")
         }
 
@@ -424,6 +426,14 @@ impl ServerSession {
         id: Uuid,
         result: Result<(), SshClientError>,
     ) -> Result<(), WarpgateError> {
+        // The client is being disconnected, and dropping the entry refuses
+        // its open
+        if self.target.is_closed() {
+            debug!(channel=%id, "Channel open resolved after the session closed");
+            self.channels.close(id);
+            return Ok(());
+        }
+
         match result {
             Ok(()) => {
                 // The recorder is attached before the deferred output is
