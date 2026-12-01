@@ -26,6 +26,11 @@ pub struct UserLockInfo {
     pub reason: String,
 }
 
+/// Whether a user lockout with this `expires_at` is still in force at `now`.
+pub fn lockout_active(expires_at: Option<OffsetDateTime>, now: OffsetDateTime) -> bool {
+    expires_at.is_none_or(|e| e > now)
+}
+
 /// In-memory cache of active blocks and lockouts for fast read-path checks.
 ///
 /// The cache only mirrors the *currently active* blocks/lockouts so that the
@@ -83,7 +88,7 @@ impl LoginProtectionCache {
         let mut locked_users = self.locked_users.write().await;
         locked_users.clear();
         for lockout in lockouts {
-            if lockout.expires_at.is_none_or(|e| e > now) {
+            if lockout_active(lockout.expires_at, now) {
                 locked_users.insert(
                     lockout.username.to_lowercase(),
                     UserLockInfo {
@@ -117,7 +122,7 @@ impl LoginProtectionCache {
             .read()
             .await
             .get(&username.to_lowercase())
-            .filter(|info| info.expires_at.is_none_or(|e| e > now))
+            .filter(|info| lockout_active(info.expires_at, now))
             .cloned()
     }
 
@@ -157,7 +162,7 @@ impl LoginProtectionCache {
         self.locked_users
             .write()
             .await
-            .retain(|_, info| info.expires_at.is_none_or(|e| e > now));
+            .retain(|_, info| lockout_active(info.expires_at, now));
     }
 }
 
