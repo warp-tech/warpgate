@@ -4,7 +4,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bytes::Bytes;
 use futures::{Future, FutureExt};
 use russh::keys::{PublicKey, PublicKeyBase64};
@@ -34,8 +34,8 @@ use warpgate_db_entities::Parameters::SshHostKeyVerificationMode;
 
 use super::auth::{AuthAttempt, AuthVerdict, Authenticator, Login, LoginDestination};
 use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
-use super::channel_writer::ChannelWriter;
 use super::client_closer::ClientCloser;
+use super::client_link::ClientLink;
 use super::event_intake::EventIntake;
 use super::exec_recording::is_scp_transfer;
 use super::russh_handler::ServerHandlerEvent;
@@ -52,14 +52,6 @@ use crate::{
 
 const EVENT_QUEUE_CAPACITY: usize = 128;
 
-/// How long a teardown waits for the channel writer's own queue to drain —
-/// i.e. for `Handle::close` to have been *sent* — before giving up on it, and
-/// how long a reading client then gets to receive what was sent.
-const DISCONNECT_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the session's last message gets ahead of the connection-level
-/// disconnect. A client that reads both in one batch acts on the disconnect
-/// and exits without printing the message.
-const DISCONNECT_NOTICE_GAP: Duration = Duration::from_secs(1);
 /// How long the client has to answer a channel open requested by the target.
 /// Output deferred on an unanswered open keeps outbound slots from the other
 /// channels
@@ -69,6 +61,14 @@ const SERVER_CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// does not exist count as pending: nothing else bounds them, since the menu
 /// and the approval wait can last as long as the client keeps them busy
 const MAX_PENDING_CHANNEL_OPENS: usize = 64;
+
+/// What the client is told when the session closes
+enum CloseReason<'a> {
+    /// Nothing: the client or the target ended the session
+    Ended,
+    Notice(&'a str),
+    Error(&'a str),
+}
 
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
@@ -99,7 +99,6 @@ pub enum TrafficRecorderKey {
 pub struct ServerSession {
     pub id: UserSessionId,
     user_info: Option<AuthStateUserInfo>,
-    session_handle: Option<russh::server::Handle>,
     channels: ChannelRegistry,
     /// Client-side events for channel ids no registered channel carries yet.
     /// They can only refer to a server-initiated open whose
@@ -117,14 +116,11 @@ pub struct ServerSession {
     event_sender: EventSender<Event>,
     intake: EventIntake<Event>,
     service_output: ServiceOutput,
-    channel_writer: ChannelWriter,
+    client: ClientLink,
     auth: Authenticator,
     remember_approval_by: RememberApprovalBy,
     /// A disconnect event used for the approval waiter
     disconnect_token: CancellationToken,
-    /// Closes the client connection at teardown. Without it the connection
-    /// would last until russh's inactivity timer. `None` once used
-    client_closer: Option<ClientCloser>,
 }
 
 fn session_debug_tag(id: &UserSessionId, remote_address: &SocketAddr) -> String {
@@ -171,13 +167,12 @@ impl ServerSession {
             .subscribe(|e| !matches!(e, Event::ConsoleInput(_) | Event::Client(_)))
             .await;
         let target_events = hub.subscribe(|e| matches!(e, Event::Client(_))).await;
-        let channel_writer = ChannelWriter::new();
-        let intake = EventIntake::new(control_events, target_events, channel_writer.data_slots());
+        let client = ClientLink::new(client_closer);
+        let intake = EventIntake::new(control_events, target_events, client.data_slots());
 
         let mut this = Self {
             id,
             user_info: None,
-            session_handle: None,
             channels: ChannelRegistry::new(),
             deferred_server_events: vec![],
             rc_tx: rc_handles.command_tx.clone(),
@@ -190,11 +185,10 @@ impl ServerSession {
             event_sender: event_sender.clone(),
             intake,
             service_output: ServiceOutput::new(),
-            channel_writer,
+            client,
             auth: Authenticator::new(id, remote_address.ip(), services).await?,
             remember_approval_by: RememberApprovalBy::Nothing,
             disconnect_token: CancellationToken::new(),
-            client_closer: Some(client_closer),
         };
 
         let mut so_rx = this.service_output.subscribe();
@@ -288,14 +282,14 @@ impl ServerSession {
                     Ok(None) => break Ok(()),
                     Err(_) => {
                         info!("Closing the session due to inactivity");
-                        let _ = this.emit_service_message("Closing the session due to inactivity");
-                        this.request_disconnect();
-                        this.disconnect_server().await;
+                        this.close(CloseReason::Notice("Closing the session due to inactivity"))
+                            .await;
                         break Ok(());
                     }
                 }
             };
             debug!("No more events");
+            this.close(CloseReason::Ended).await;
             this.auth.settle_failed_probe().await;
             result?;
             Ok::<_, anyhow::Error>(())
@@ -319,36 +313,22 @@ impl ServerSession {
             ))
     }
 
-    fn map_channel_reverse(&self, ch: &Uuid) -> Result<ServerChannelId> {
+    /// The client's id for a target-side channel
+    fn client_channel(&self, channel: &Uuid) -> Result<ChannelId> {
         self.channels
-            .get(ch)
+            .get(channel)
             .and_then(Channel::server_id)
+            .map(|id| id.0)
             .ok_or_else(|| anyhow::anyhow!("Channel not known"))
     }
 
-    /// The client-facing handle and channel id a target-side channel writes
-    /// to. `None` once the client session is gone — everything queued for it
-    /// is dropped, so callers just skip the write.
-    fn client_channel(&self, channel: &Uuid) -> Result<Option<(russh::server::Handle, ChannelId)>> {
-        let server_channel_id = self.map_channel_reverse(channel)?;
-        Ok(self
-            .session_handle
-            .clone()
-            .map(|handle| (handle, server_channel_id.0)))
-    }
-
-    fn release_held_eof(
-        &mut self,
-        channel: &Uuid,
-        handle: &russh::server::Handle,
-        id: ChannelId,
-    ) -> Result<()> {
+    fn release_held_eof(&mut self, channel: &Uuid, id: ChannelId) -> Result<()> {
         if self
             .channels
             .get_mut(channel)
             .is_some_and(Channel::release_eof)
         {
-            self.channel_writer.eof(handle.clone(), id)?;
+            self.client.eof(id)?;
         }
         Ok(())
     }
@@ -427,9 +407,7 @@ impl ServerSession {
             .filter_map(Channel::server_id)
             .collect::<Vec<_>>();
         for channel in channels {
-            if let Some(session) = self.session_handle.clone() {
-                self.channel_writer.write(session, channel.0, data, None)?;
-            }
+            self.client.write(channel.0, data, None)?;
         }
         Ok(())
     }
@@ -457,17 +435,15 @@ impl ServerSession {
 
     async fn fail_on_channel_writer_error(&mut self, error: anyhow::Error) -> Result<()> {
         warn!(?error, "Failed to send SSH channel data");
-        self.request_disconnect();
-        self.disconnect_server().await;
+        self.close(CloseReason::Ended).await;
         Err(error)
     }
 
     /// A recorded session must not continue unrecorded
     async fn fail_on_recording_error(&mut self, error: anyhow::Error) -> Result<()> {
         error!(?error, "Session recording failed, closing the session");
-        let _ = self.emit_pty_error("Session recording failed");
-        self.request_disconnect();
-        self.disconnect_server().await;
+        self.close(CloseReason::Error("Session recording failed"))
+            .await;
         Err(error)
     }
 
@@ -485,8 +461,10 @@ impl ServerSession {
         match self.target.next_step()? {
             NextStep::Wait => Ok(()),
             NextStep::ReportNotFound(name) => {
-                self.abandon_target(&format!("Selected target not found: {name}"))
-                    .await;
+                self.close(CloseReason::Notice(&format!(
+                    "Selected target not found: {name}"
+                )))
+                .await;
                 anyhow::bail!("Target not found: {name}");
             }
             // Resumes in the `Event::AdminApprovalResolved` handler
@@ -498,22 +476,12 @@ impl ServerSession {
                 let dialed = self.connect_remote(admitted).await;
                 if let Err(error) = &dialed {
                     error!(?error, "Failed to connect to the target");
-                    self.abandon_target("Target connection failed").await;
+                    self.close(CloseReason::Notice("Target connection failed"))
+                        .await;
                 }
                 dialed
             }
         }
-    }
-
-    /// End a session that will not get a target. The callers' errors are
-    /// only logged or discarded, so nothing else would disconnect the client
-    async fn abandon_target(&mut self, message: &str) {
-        let _ = self.emit_service_message(message);
-        // Must run before `close`: the target client is only told to
-        // disconnect while the phase has a connection
-        self.request_disconnect();
-        self.target.close();
-        self.disconnect_server().await;
     }
 
     /// Wait for approval in a background task, report back via Event::AdminApprovalResolved
@@ -604,10 +572,10 @@ impl ServerSession {
                 self.emit_pty_output(&data)?;
             }
             MenuEvent::Abort => {
-                self.abandon_target("Session closed").await;
+                self.close(CloseReason::Notice("Session closed")).await;
             }
             MenuEvent::Selected(target_id) => match self.enter_selected_target(target_id).await {
-                Ok(false) => self.abandon_target("Access denied").await,
+                Ok(false) => self.close(CloseReason::Notice("Access denied")).await,
                 entered => self.connect_entered(entered.map(|_| ())).await,
             },
         }
@@ -658,7 +626,8 @@ impl ServerSession {
             }
             Err(error) => {
                 error!(?error, "Failed to start the target session");
-                self.abandon_target("Target connection failed").await;
+                self.close(CloseReason::Notice("Target connection failed"))
+                    .await;
             }
         }
     }
@@ -742,7 +711,7 @@ impl ServerSession {
                         return Ok(());
                     }
                     let Some(approved) = approved else {
-                        self.abandon_target("Session was not approved by an administrator")
+                        self.close(CloseReason::Notice("Session was not approved by an administrator"))
                             .await;
                         return Ok(());
                     };
@@ -919,7 +888,7 @@ impl ServerSession {
     async fn handle_server_handler_event(&mut self, event: ServerHandlerEvent) -> Result<()> {
         match event {
             ServerHandlerEvent::Authenticated(handle) => {
-                self.session_handle = Some(handle.0);
+                self.client.authenticated(handle.0);
             }
 
             ServerHandlerEvent::ChannelOpenSession(server_channel_id, reply) => {
@@ -958,13 +927,7 @@ impl ServerSession {
                     channel_id,
                     ChannelOperation::RequestPty(request),
                 ))?;
-                let handle = self
-                    .session_handle
-                    .clone()
-                    .context("Invalid session state")?;
-                let _ = self
-                    .channel_writer
-                    .channel_success(handle, server_channel_id.0);
+                let _ = self.client.channel_success(server_channel_id.0);
                 if let Some(channel_state) = self.channels.get_mut(&channel_id) {
                     channel_state.mark_pty();
                 }
@@ -989,13 +952,7 @@ impl ServerSession {
 
                 info!(%channel_id, "Opening shell");
 
-                let handle = self
-                    .session_handle
-                    .clone()
-                    .context("Invalid session state")?;
-                let _ = self
-                    .channel_writer
-                    .channel_success(handle, server_channel_id.0);
+                let _ = self.client.channel_success(server_channel_id.0);
 
                 let _ = reply.send(true);
             }
@@ -1104,10 +1061,9 @@ impl ServerSession {
     pub async fn handle_session_control(&mut self, command: SessionHandleCommand) -> Result<()> {
         match command {
             SessionHandleCommand::Close => {
-                let _ = self.emit_service_message("Session closed by admin");
                 info!("Session closed by admin");
-                self.request_disconnect();
-                self.disconnect_server().await;
+                self.close(CloseReason::Notice("Session closed by admin"))
+                    .await;
             }
         }
         Ok(())
@@ -1128,9 +1084,8 @@ impl ServerSession {
                     let _ = self.emit_pty_output(msg.as_bytes());
                 }
                 RCState::Disconnected => {
-                    self.target.close();
                     self.service_output.stop_progress();
-                    self.disconnect_server().await;
+                    self.close(CloseReason::Ended).await;
                 }
                 _ => {}
             },
@@ -1175,8 +1130,11 @@ impl ServerSession {
             }
             RCEvent::Error(e) => {
                 self.service_output.stop_progress();
-                let _ = self.emit_pty_error(&format!("Error: {}", e.user_facing_reason()));
-                self.disconnect_server().await;
+                self.close(CloseReason::Error(&format!(
+                    "Error: {}",
+                    e.user_facing_reason()
+                )))
+                .await;
             }
             RCEvent::Output(channel, data) => {
                 if let Some(channel_state) = self.channels.get_mut(&channel)
@@ -1186,29 +1144,25 @@ impl ServerSession {
                 }
 
                 let slot = self.intake.take_slot();
-                if let Some((handle, id)) = self.client_channel(&channel)?
-                    && let Err(error) = self.channel_writer.write(handle, id, data, slot)
-                {
+                let id = self.client_channel(&channel)?;
+                if let Err(error) = self.client.write(id, data, slot) {
                     return self.fail_on_channel_writer_error(error).await;
                 }
             }
             RCEvent::Success(channel) => {
-                if let Some((handle, id)) = self.client_channel(&channel)? {
-                    self.channel_writer.channel_success(handle, id)?;
-                }
+                let id = self.client_channel(&channel)?;
+                self.client.channel_success(id)?;
             }
             RCEvent::ChannelFailure(channel) => {
-                if let Some((handle, id)) = self.client_channel(&channel)? {
-                    self.channel_writer.channel_failure(handle, id)?;
-                }
+                let id = self.client_channel(&channel)?;
+                self.client.channel_failure(id)?;
             }
             RCEvent::Close(channel) => {
                 match self.client_channel(&channel) {
-                    Ok(Some((handle, id))) => {
-                        self.release_held_eof(&channel, &handle, id)?;
-                        self.channel_writer.close(handle, id)?;
+                    Ok(id) => {
+                        self.release_held_eof(&channel, id)?;
+                        self.client.close_channel(id)?;
                     }
-                    Ok(None) => {}
                     Err(error) => {
                         // Not necessarily a bug: this is reached from both
                         // sides, so the client half may have closed first.
@@ -1222,15 +1176,15 @@ impl ServerSession {
                     .channels
                     .get_mut(&channel)
                     .is_some_and(Channel::hold_eof);
-                if !held && let Some((handle, id)) = self.client_channel(&channel)? {
-                    self.channel_writer.eof(handle, id)?;
+                if !held {
+                    let id = self.client_channel(&channel)?;
+                    self.client.eof(id)?;
                 }
             }
             RCEvent::ExitStatus(channel, code) => {
-                if let Some((handle, id)) = self.client_channel(&channel)? {
-                    self.channel_writer.exit_status(handle.clone(), id, code)?;
-                    self.release_held_eof(&channel, &handle, id)?;
-                }
+                let id = self.client_channel(&channel)?;
+                self.client.exit_status(id, code)?;
+                self.release_held_eof(&channel, id)?;
             }
             RCEvent::ExitSignal {
                 channel,
@@ -1239,17 +1193,10 @@ impl ServerSession {
                 error_message,
                 lang_tag,
             } => {
-                if let Some((handle, id)) = self.client_channel(&channel)? {
-                    self.channel_writer.exit_signal(
-                        handle.clone(),
-                        id,
-                        signal_name,
-                        core_dumped,
-                        error_message,
-                        lang_tag,
-                    )?;
-                    self.release_held_eof(&channel, &handle, id)?;
-                }
+                let id = self.client_channel(&channel)?;
+                self.client
+                    .exit_signal(id, signal_name, core_dumped, error_message, lang_tag)?;
+                self.release_held_eof(&channel, id)?;
             }
             RCEvent::ExtendedData { channel, data, ext } => {
                 if let Some(channel_state) = self.channels.get_mut(&channel)
@@ -1258,11 +1205,8 @@ impl ServerSession {
                     return self.fail_on_recording_error(error.into()).await;
                 }
                 let slot = self.intake.take_slot();
-                if let Some((handle, id)) = self.client_channel(&channel)?
-                    && let Err(error) = self
-                        .channel_writer
-                        .write_extended(handle, id, ext, data, slot)
-                {
+                let id = self.client_channel(&channel)?;
+                if let Err(error) = self.client.write_extended(id, ext, data, slot) {
                     return self.fail_on_channel_writer_error(error).await;
                 }
             }
@@ -1271,7 +1215,7 @@ impl ServerSession {
                 self.handle_unknown_host_key(key, reply).await?;
             }
             RCEvent::ForwardedTcpIp(id, params) => {
-                if let Some(session) = self.session_handle.clone() {
+                if let Some(session) = self.client.handle() {
                     #[allow(clippy::unwrap_used)]
                     let recording = (
                         TrafficRecorderKey::Tcp(
@@ -1303,7 +1247,7 @@ impl ServerSession {
                 }
             }
             RCEvent::ForwardedStreamlocal(id, params) => {
-                if let Some(session) = self.session_handle.clone() {
+                if let Some(session) = self.client.handle() {
                     let recording = (
                         TrafficRecorderKey::Socket(params.socket_path.clone()),
                         SshRecordingMetadata::ForwardedSocket {
@@ -1322,14 +1266,14 @@ impl ServerSession {
                 }
             }
             RCEvent::ForwardedAgent(id) => {
-                if let Some(session) = self.session_handle.clone() {
+                if let Some(session) = self.client.handle() {
                     self.open_server_channel_in_background(id, async move {
                         session.channel_open_agent().await
                     });
                 }
             }
             RCEvent::X11(id, originator_address, originator_port) => {
-                if let Some(session) = self.session_handle.clone() {
+                if let Some(session) = self.client.handle() {
                     self.open_server_channel_in_background(id, async move {
                         session
                             .channel_open_x11(originator_address, originator_port)
@@ -1342,7 +1286,7 @@ impl ServerSession {
     }
 
     async fn handle_unknown_host_key(
-        &self,
+        &mut self,
         key: PublicKey,
         reply: oneshot::Sender<bool>,
     ) -> Result<()> {
@@ -1372,7 +1316,7 @@ impl ServerSession {
             warn!(
                 "Connect to this target with an interactive session once to accept the host key."
             );
-            self.request_disconnect();
+            self.close(CloseReason::Ended).await;
             anyhow::bail!("No PTY channel to show an interactive prompt on")
         }
 
@@ -1790,9 +1734,11 @@ impl ServerSession {
             info!(channel=%channel_id, "User requested connection abort (Ctrl-C)");
             self.disconnect_token.cancel();
             if self.target.is_awaiting_approval() {
-                self.abandon_target("Session closed").await;
+                self.close(CloseReason::Notice("Session closed")).await;
             } else {
-                self.request_disconnect();
+                // The target client reports the aborted attempt, and its
+                // `Disconnected` state closes the session
+                self.stop_target();
             }
             return Ok(());
         }
@@ -1934,7 +1880,7 @@ impl ServerSession {
     }
 
     fn _channel_close(&mut self, server_channel_id: ServerChannelId) -> Result<()> {
-        if self.target.is_closed() || self.session_handle.is_none() {
+        if self.target.is_closed() {
             debug!(channel=%server_channel_id.0, "Ignoring close after backend shutdown");
             return Ok(());
         }
@@ -1950,7 +1896,7 @@ impl ServerSession {
     }
 
     fn _channel_eof(&self, server_channel_id: ServerChannelId) -> Result<()> {
-        if self.target.is_closed() || self.session_handle.is_none() {
+        if self.target.is_closed() {
             debug!(channel=%server_channel_id.0, "Ignoring eof after backend shutdown");
             return Ok(());
         }
@@ -1962,7 +1908,7 @@ impl ServerSession {
     }
 
     pub fn _channel_signal(&self, server_channel_id: ServerChannelId, signal: Sig) -> Result<()> {
-        if self.target.is_closed() || self.session_handle.is_none() {
+        if self.target.is_closed() {
             debug!(channel=%server_channel_id.0, ?signal, "Ignoring signal after backend shutdown");
             return Ok(());
         }
@@ -2004,12 +1950,7 @@ impl ServerSession {
         );
     }
 
-    pub fn _disconnect(&self) {
-        debug!("Client disconnect requested");
-        self.request_disconnect();
-    }
-
-    fn request_disconnect(&self) {
+    fn stop_target(&self) {
         debug!("Disconnecting");
         let _ = self.rc_abort_tx.send(());
         if self.target.has_connection() {
@@ -2017,66 +1958,33 @@ impl ServerSession {
         }
     }
 
-    async fn disconnect_server(&mut self) {
+    /// End the session. Every exit calls this, and the client connection is
+    /// closed by the first call only
+    async fn close(&mut self, reason: CloseReason<'_>) {
+        match reason {
+            CloseReason::Ended => {}
+            CloseReason::Notice(message) => {
+                let _ = self.emit_service_message(message);
+            }
+            CloseReason::Error(message) => {
+                let _ = self.emit_pty_error(message);
+            }
+        }
+        // Must run before the phase closes: the target client is only told
+        // to disconnect while the phase has a connection
+        self.stop_target();
+        self.target.close();
         // Entries stay in place: several callers return into the running event
         // loop, which still needs the channels to record trailing output and to
-        // map target events back to the client. Closing twice is harmless —
-        // `session_handle` is cleared below, so the second pass sends nothing.
-        let channels = self
+        // map target events back to the client.
+        let open_channels = self
             .channels
             .values()
             .filter(|channel| channel.is_open())
             .filter_map(Channel::server_id)
+            .map(|id| id.0)
             .collect::<Vec<_>>();
-
-        if let Some(handle) = self.session_handle.clone() {
-            for ch in channels {
-                let _ = self.channel_writer.close(handle.clone(), ch.0);
-            }
-        }
-
-        // Bounded: a client whose window is full never lets the queue
-        // drain, and this runs on the event loop.
-        let flushed = tokio::time::timeout(DISCONNECT_FLUSH_TIMEOUT, self.channel_writer.flush())
-            .await
-            .is_ok();
-
-        if let Some(closer) = self.client_closer.take() {
-            // A flush only proves the messages reached russh's queue, so a
-            // client that is reading gets a moment to receive them; one that
-            // is not gets nothing more and is cut immediately. Spawned rather
-            // than awaited: this can run inside a russh callback, and russh
-            // cannot write anything until that callback returns.
-            let delay = if flushed {
-                DISCONNECT_FLUSH_TIMEOUT
-            } else {
-                warn!("Client is not reading; closing its connection");
-                Duration::ZERO
-            };
-            // A channel close says nothing about the connection, so a dead
-            // target never gives the client a reason to let go of the socket
-            // (#2520). It goes only to a client that is still reading, and
-            // only after `DISCONNECT_NOTICE_GAP`.
-            let handle = flushed.then(|| self.session_handle.clone()).flatten();
-            tokio::spawn(async move {
-                if let Some(handle) = handle {
-                    tokio::time::sleep(DISCONNECT_NOTICE_GAP).await;
-                    let _ = tokio::time::timeout(
-                        DISCONNECT_FLUSH_TIMEOUT,
-                        handle.disconnect(
-                            russh::Disconnect::ByApplication,
-                            String::new(),
-                            String::new(),
-                        ),
-                    )
-                    .await;
-                }
-                tokio::time::sleep(delay.saturating_sub(DISCONNECT_NOTICE_GAP)).await;
-                closer.close();
-            });
-        }
-
-        self.session_handle = None;
+        self.client.close(open_channels).await;
     }
 }
 
