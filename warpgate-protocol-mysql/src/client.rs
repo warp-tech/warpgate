@@ -25,8 +25,7 @@ use crate::stream::MySqlStream;
 pub struct MySqlClient {
     pub stream: MySqlStream<TcpStream, ClientTlsStream<TcpStream>>,
     /// Negotiated with the target. A subset of what the client negotiated with
-    /// us, except for `SSL`, which is settled per target connection and says
-    /// nothing about the client's.
+    /// us, except for `MYSQL` and `SSL`, which are settled per target connection.
     pub capabilities: Capabilities,
 }
 
@@ -49,17 +48,16 @@ impl MySqlClient {
 
         let mut stream = MySqlStream::new(stream);
 
-        options.capabilities.remove(Capabilities::SSL);
-        if target.tls.mode != TlsMode::Disabled {
-            options.capabilities |= Capabilities::SSL;
-        }
-
         let Some(payload) = stream.recv().await? else {
             return Err(MySqlError::Eof);
         };
         let handshake = Handshake::decode(payload)?;
 
-        options.capabilities &= handshake.server_capabilities;
+        options.capabilities = negotiate_target_capabilities(
+            options.capabilities,
+            handshake.server_capabilities,
+            target.tls.mode,
+        );
         if target.tls.mode == TlsMode::Required && !options.capabilities.contains(Capabilities::SSL)
         {
             return Err(MySqlError::TlsNotSupported);
@@ -226,6 +224,19 @@ impl MySqlClient {
     }
 }
 
+fn negotiate_target_capabilities(
+    mut requested: Capabilities,
+    server: Capabilities,
+    tls_mode: TlsMode,
+) -> Capabilities {
+    requested.set(Capabilities::SSL, tls_mode != TlsMode::Disabled);
+    // Bit 0 is CLIENT_LONG_PASSWORD, which MySQL clients always send and MySQL 8
+    // requires to avoid error 1251. MariaDB clears it in its server capabilities,
+    // so the intersection drops it again there.
+    requested.insert(Capabilities::MYSQL);
+    requested & server
+}
+
 fn password_nul(password: &str) -> Vec<u8> {
     let mut bytes = password.as_bytes().to_vec();
     bytes.push(0);
@@ -301,4 +312,66 @@ async fn caching_sha2_full_auth(
         .for_each(|(byte, nonce_byte)| *byte ^= *nonce_byte);
 
     Ok(key.encrypt(&mut get_crypto_rng(), Oaep::<Sha1>::new(), &masked_password)?)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use warpgate_database_protocols::io::Encode;
+
+    use super::*;
+
+    const HANDSHAKE_MYSQL_8_0_18: &[u8] = b"\n8.0.18\x00\x19\x00\x00\x00\x114aB0c\x06g\x00\xff\xff\xff\x02\x00\xff\xc7\x15\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00tL\x03s\x0f[4\rl4. \x00caching_sha2_password\x00";
+    const HANDSHAKE_MARIA_DB_10_4_7: &[u8] = b"\n5.5.5-10.4.7-MariaDB-1:10.4.7+maria~bionic\x00\x0b\x00\x00\x00t6L\\j\"dS\x00\xfe\xf7\x08\x02\x00\xff\x81\x15\x00\x00\x00\x00\x00\x00\x07\x00\x00\x00U14Oph9\"<H5n\x00mysql_native_password\x00";
+
+    fn session_capabilities() -> Capabilities {
+        Capabilities::LONG_FLAG
+            | Capabilities::PROTOCOL_41
+            | Capabilities::INTERACTIVE
+            | Capabilities::TRANSACTIONS
+            | Capabilities::SECURE_CONNECTION
+            | Capabilities::PLUGIN_AUTH
+            | Capabilities::PLUGIN_AUTH_LENENC_DATA
+            | Capabilities::SESSION_TRACK
+            | Capabilities::DEPRECATE_EOF
+    }
+
+    #[test]
+    fn mysql_target_handshake_response_includes_long_password() {
+        let handshake = Handshake::decode(HANDSHAKE_MYSQL_8_0_18.into()).unwrap();
+        let capabilities = negotiate_target_capabilities(
+            session_capabilities(),
+            handshake.server_capabilities,
+            TlsMode::Disabled,
+        );
+        assert!(capabilities.contains(
+            Capabilities::MYSQL | Capabilities::PLUGIN_AUTH | Capabilities::SECURE_CONNECTION
+        ));
+        assert!(!capabilities.contains(Capabilities::SSL));
+
+        let response = HandshakeResponse {
+            auth_plugin: Some(AuthPlugin::CachingSha2Password),
+            auth_response: Some(Bytes::from_static(&[0; 32])),
+            collation: handshake.server_default_collation,
+            database: None,
+            max_packet_size: 1024,
+            username: "test".to_owned(),
+        };
+        let mut encoded = Vec::new();
+        response.encode_with(&mut encoded, capabilities);
+        let wire_capabilities = u32::from_le_bytes(encoded[..4].try_into().unwrap());
+        assert_ne!(wire_capabilities & 1, 0);
+        assert!(encoded.ends_with(b"caching_sha2_password\0"));
+    }
+
+    #[test]
+    fn mariadb_target_drops_mysql_capability() {
+        let handshake = Handshake::decode(HANDSHAKE_MARIA_DB_10_4_7.into()).unwrap();
+        let capabilities = negotiate_target_capabilities(
+            session_capabilities(),
+            handshake.server_capabilities,
+            TlsMode::Disabled,
+        );
+        assert!(!capabilities.contains(Capabilities::MYSQL));
+    }
 }
