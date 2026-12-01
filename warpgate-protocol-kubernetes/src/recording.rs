@@ -4,6 +4,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
+use tokio::sync::Mutex;
 use warpgate_core::recordings::{NDJsonRecordingWriter, Recorder, RecordingWriterOpener};
 use warpgate_db_entities::Recording::RecordingKind;
 
@@ -21,9 +22,23 @@ pub struct KubernetesRecordingItem {
     pub response_body: Option<Vec<u8>>,
 }
 
+#[derive(Serialize)]
+struct KubernetesIndexEntry<'a> {
+    #[serde(with = "time::serde::rfc3339")]
+    timestamp: OffsetDateTime,
+    request_method: &'a str,
+    request_path: &'a str,
+    response_status: u16,
+    offset: u64,
+    length: usize,
+}
+
 /// Recorder for Kubernetes API sessions
 pub struct KubernetesRecorder {
     writer: NDJsonRecordingWriter,
+    index: NDJsonRecordingWriter,
+    /// Start of the next data.ndjson line
+    next_offset: Mutex<u64>,
 }
 
 impl KubernetesRecorder {
@@ -36,15 +51,30 @@ impl KubernetesRecorder {
         status: u16,
         response_body: &[u8],
     ) -> Result<(), warpgate_core::recordings::Error> {
-        self.writer
+        let mut next_offset = self.next_offset.lock().await;
+        let offset = *next_offset;
+        let timestamp = OffsetDateTime::now_utc();
+        let length = self
+            .writer
             .write_json_line(&KubernetesRecordingItem {
-                timestamp: OffsetDateTime::now_utc(),
+                timestamp,
                 request_method: method.to_string(),
                 request_path: path.to_string(),
                 request_headers: headers,
                 request_body: Bytes::from(request_body.to_vec()),
                 response_status: Some(status),
                 response_body: Some(response_body.to_vec()),
+            })
+            .await?;
+        *next_offset += length as u64;
+        self.index
+            .write_json_line(&KubernetesIndexEntry {
+                timestamp,
+                request_method: method,
+                request_path: path,
+                response_status: status,
+                offset,
+                length,
             })
             .await?;
         Ok(())
@@ -59,6 +89,8 @@ impl Recorder for KubernetesRecorder {
     async fn new(opener: &RecordingWriterOpener) -> warpgate_core::recordings::Result<Self> {
         Ok(Self {
             writer: opener.open_ndjson_data().await?,
+            index: opener.open_index().await?,
+            next_offset: Mutex::new(0),
         })
     }
 }

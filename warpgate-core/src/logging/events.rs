@@ -52,6 +52,9 @@ pub struct KubernetesAuditSubject {
     pub username: String,
     pub target_id: TargetId,
     pub target_name: String,
+    /// The `Impersonate-*` headers sent to the cluster, as a JSON object.
+    /// `None` when none were sent.
+    pub impersonation: Option<String>,
 }
 
 #[derive(Clone)]
@@ -697,6 +700,7 @@ impl AuditEvent {
                     username = %subject.username,
                     target_id = %subject.target_id,
                     target_name = %subject.target_name,
+                    impersonation = subject.impersonation.as_deref(),
                     related_users = %format_related_ids(&[subject.user_id]),
                     namespace = %namespace,
                     pod = %pod,
@@ -722,6 +726,7 @@ impl AuditEvent {
                     username = %subject.username,
                     target_id = %subject.target_id,
                     target_name = %subject.target_name,
+                    impersonation = subject.impersonation.as_deref(),
                     related_users = %format_related_ids(&[subject.user_id]),
                     namespace = %namespace,
                     pod = %pod,
@@ -744,6 +749,7 @@ impl AuditEvent {
                     username = %subject.username,
                     target_id = %subject.target_id,
                     target_name = %subject.target_name,
+                    impersonation = subject.impersonation.as_deref(),
                     related_users = %format_related_ids(&[subject.user_id]),
                     namespace = %namespace,
                     pod = %pod,
@@ -766,6 +772,7 @@ impl AuditEvent {
                     username = %subject.username,
                     target_id = %subject.target_id,
                     target_name = %subject.target_name,
+                    impersonation = subject.impersonation.as_deref(),
                     related_users = %format_related_ids(&[subject.user_id]),
                     namespace = %namespace,
                     pod = %pod,
@@ -793,6 +800,7 @@ impl AuditEvent {
                     username = %subject.username,
                     target_id = %subject.target_id,
                     target_name = %subject.target_name,
+                    impersonation = subject.impersonation.as_deref(),
                     related_users = %format_related_ids(&[subject.user_id]),
                     namespace = %namespace,
                     pod = %pod,
@@ -830,6 +838,7 @@ impl AuditEvent {
                     username = %subject.username,
                     target_id = %subject.target_id,
                     target_name = %subject.target_name,
+                    impersonation = subject.impersonation.as_deref(),
                     related_users = %format_related_ids(&[subject.user_id]),
                     namespace = %namespace,
                     pod = %pod,
@@ -861,6 +870,7 @@ impl AuditEvent {
                     username = %subject.username,
                     target_id = %subject.target_id,
                     target_name = %subject.target_name,
+                    impersonation = subject.impersonation.as_deref(),
                     related_users = %format_related_ids(&[subject.user_id]),
                     method = %method,
                     path = %path,

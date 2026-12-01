@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import subprocess
 import time
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import pytest
@@ -16,7 +17,7 @@ from .api_client import admin_client, sdk
 from .util import alloc_port, poll, wait_port
 
 
-def target_request(name, port, token="upstream-token"):
+def target_request(name, port, token="upstream-token", impersonation=sdk.KubernetesImpersonation.OFF):
     return sdk.TargetDataRequest(
         name=name,
         require_approval=False,
@@ -26,6 +27,7 @@ def target_request(name, port, token="upstream-token"):
             kind="Kubernetes",
             cluster_url=f"http://127.0.0.1:{port}",
             tls=sdk.Tls(mode=sdk.TlsMode.DISABLED, verify=False),
+            impersonation=impersonation,
             auth=sdk.KubernetesTargetAuth(
                 sdk.KubernetesTargetAuthKubernetesTargetTokenAuth(
                     kind="Token", token=token,
@@ -152,6 +154,30 @@ def test_ticket_selects_target_and_shares_one_use(shared_wg, ticket_setup):
     assert uses_left(ticket_setup, second) == 0
 
 
+def test_impersonation_modes(shared_wg, ticket_setup, echo_server_port):
+    api, user, target = ticket_setup
+    ticket = create_ticket(ticket_setup)
+    modes = sdk.KubernetesImpersonation
+    for mode, expected in [
+        (modes.OFF, {}),
+        (modes.ALLOWALL, {"impersonate-user": "root", "impersonate-group": "devs"}),
+        (modes.WARPGATEUSERNAME, {"impersonate-user": user.username}),
+    ]:
+        api.update_target(target.id, target_request(target.name, echo_server_port, impersonation=mode))
+        response = requests.get(
+            f"https://localhost:{shared_wg.kubernetes_port}/api",
+            headers={
+                "Authorization": f"Bearer ticket-{ticket.secret}",
+                "Impersonate-User": "root",
+                "Impersonate-Group": "devs",
+            },
+            verify=False, timeout=10,
+        )
+        assert response.status_code == 200, response.text
+        sent = {k.lower(): v for k, v in response.json()["headers"]}
+        assert {k: v for k, v in sent.items() if k.startswith("impersonate-")} == expected
+
+
 def test_ticket_revocation_applies_to_cached_session(shared_wg, ticket_setup):
     ticket = create_ticket(ticket_setup)
     assert request(shared_wg, ticket.secret).status_code == 200
@@ -233,6 +259,42 @@ def test_disabling_recording_ends_a_live_api_recording(processes, echo_server_po
 
         assert poll(ended, deadline_s=30), "still recording"
         assert len(api.get_session_recordings(session.id)) == 1
+
+
+def test_api_recording_index_locates_each_exchange(shared_wg, ticket_setup):
+    api, user, _ = ticket_setup
+    ticket = create_ticket(ticket_setup)
+    paths = ["/api", "/apis", "/version"] * 4
+    # Concurrent requests contend for the recorder's lock
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for response in pool.map(lambda path: request(shared_wg, ticket.secret, path), paths):
+            assert response.status_code == 200, response.text
+    (session,) = api.get_sessions(username=user.username).items
+    (recording,) = api.get_session_recordings(session.id)
+    url = f"https://localhost:{shared_wg.http_port}/@warpgate/admin/api/recordings/{recording.id}"
+
+    def get(file, **headers):
+        return requests.get(
+            f"{url}/{file}",
+            headers={"X-Warpgate-Token": "token-value", **headers},
+            verify=False, timeout=10,
+        )
+
+    # The recording is live, and its files are flushed every few seconds
+    def index():
+        text = get("index").text
+        return text.count("\n") == len(paths) and [json.loads(line) for line in text.splitlines()]
+
+    entries = poll(index)
+    assert entries, "index not written"
+    summary = ("timestamp", "request_method", "request_path", "response_status")
+    for entry in entries:
+        last = entry["offset"] + entry["length"] - 1
+        response = get("data", Range=f"bytes={entry['offset']}-{last}")
+        assert response.status_code == 206, response.status_code
+        line = json.loads(response.text)
+        assert [line[k] for k in summary] == [entry[k] for k in summary]
+    assert sorted(urlparse(e["request_path"]).path for e in entries) == sorted(paths)
 
 
 def test_kubectl_with_targetless_ticket_kubeconfig(shared_wg, ticket_setup, tmp_path):

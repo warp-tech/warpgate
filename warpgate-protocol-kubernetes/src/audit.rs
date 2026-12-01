@@ -842,6 +842,7 @@ mod tests {
             username: "alice".to_owned(),
             target_id: warpgate_common::TargetId(uuid::Uuid::nil()),
             target_name: "cluster".to_owned(),
+            impersonation: None,
         }
     }
 
