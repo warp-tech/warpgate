@@ -62,27 +62,18 @@
         }}
     >
         <ModalBody>
-            <FormGroup floating label="E-mail">
-                <Input type="email" required={!subject} bind:value={email} />
-            </FormGroup>
-
-            <FormGroup floating label="Subject (sub)">
-                <Input type="text" bind:value={subject} />
-            </FormGroup>
-            <p class="text-muted small">
-                Used when the provider has <code>match_by: subject</code>; that
-                mode also needs a specific provider below, not "Any".
-            </p>
-
             <Loadable promise={api.getSsoProviders()}>
                 {#snippet children(providers)}
+                    {@const matchesBySubject = providers.find(
+                        p => p.name === provider,
+                    )?.supportsSubjectMatching}
                     {#if !providers.length}
                         <Alert color="warning">
                             You don't have any SSO providers configured. Add
                             them to your config file first.
                         </Alert>
                     {/if}
-                    <FormGroup floating label="SSO provider" spacing="0">
+                    <FormGroup floating label="SSO provider">
                         <Input bind:value={provider} type="select">
                             <option value={null} selected>Any</option>
                             {#each providers as provider (provider.name)}
@@ -92,6 +83,25 @@
                             {/each}
                         </Input>
                     </FormGroup>
+
+                    <FormGroup floating label="E-mail">
+                        <Input
+                            type="email"
+                            required={!matchesBySubject}
+                            bind:value={email}
+                        />
+                    </FormGroup>
+
+                    {#if matchesBySubject}
+                        <FormGroup floating label="Subject (sub)" spacing="0">
+                            <Input
+                                type="text"
+                                required
+                                maxlength={255}
+                                bind:value={subject}
+                            />
+                        </FormGroup>
+                    {/if}
                 {/snippet}
             </Loadable>
         </ModalBody>

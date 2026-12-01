@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use data_encoding::BASE64;
 use sea_orm::sea_query::{Expr, ExprTrait, Func, IntoIden, Query};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection,
     EntityTrait, ModelTrait, QueryFilter, QueryOrder, Set,
 };
 use time::OffsetDateTime;
@@ -11,8 +11,8 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 use warpgate_common::auth::{
     AllCredentialsPolicy, AnySingleCredentialPolicy, AuthCredential, CredentialKind,
-    CredentialPolicy, MfaEnforcementPolicy, PerProtocolCredentialPolicy, StoredCredential,
-    StoredCredentialFingerprint, StoredCredentialKind,
+    CredentialPolicy, MfaEnforcementPolicy, PerProtocolCredentialPolicy, SsoIdentity,
+    StoredCredential, StoredCredentialFingerprint, StoredCredentialKind,
 };
 use warpgate_common::helpers::hash::{hash_secret, verify_password_hash};
 use warpgate_common::helpers::otp::verify_totp;
@@ -21,7 +21,7 @@ use warpgate_common::{
     UserRequireCredentialsPolicy, UserSsoCredential, WarpgateError,
 };
 use warpgate_db_entities as entities;
-use warpgate_sso::{SsoMatchBy, SsoProviderConfig};
+use warpgate_sso::SsoProviderConfig;
 
 use super::{ConfigProvider, ValidatedApiToken};
 
@@ -322,6 +322,66 @@ impl DatabaseConfigProvider {
     }
 }
 
+/// The stored SSO credentials a verified login matches
+fn sso_credential_condition(provider: &str, identity: &SsoIdentity) -> Condition {
+    use entities::SsoCredential::Column;
+    match identity {
+        // A credential without a provider matches the e-mail at any provider
+        SsoIdentity::Email { email, .. } => Condition::all().add(Column::Email.eq(email)).add(
+            Condition::any()
+                .add(Column::Provider.eq(provider))
+                .add(Column::Provider.is_null()),
+        ),
+        // A `sub` is unique per issuer only, so a credential without a provider
+        // never matches
+        SsoIdentity::Subject { subject, .. } => Condition::all()
+            .add(Column::Subject.eq(subject))
+            .add(Column::Provider.eq(provider)),
+    }
+}
+
+/// Stores the `sub` of an e-mail-matched login, so the provider can switch to
+/// `match_by: subject` without entering every user's subject by hand
+async fn record_sso_subject(
+    db: &DatabaseConnection,
+    cred: &entities::SsoCredential::Model,
+    provider: &str,
+    subject: &str,
+) -> Result<(), WarpgateError> {
+    use entities::SsoCredential::{Column, Entity};
+    // A `sub` is unique per issuer only
+    if cred.provider.as_deref() != Some(provider) {
+        return Ok(());
+    }
+    match &cred.subject {
+        Some(stored) if stored == subject => Ok(()),
+        Some(stored) => {
+            warn!(
+                credential = %cred.id,
+                "SSO login by e-mail has subject {subject}, but the credential has {stored}"
+            );
+            Ok(())
+        }
+        None => match Entity::update_many()
+            .col_expr(Column::Subject, Expr::value(subject))
+            .filter(Column::Id.eq(cred.id))
+            .filter(Column::Subject.is_null())
+            .exec(db)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(e) if crate::db::is_unique_violation(&e) => {
+                warn!(
+                    credential = %cred.id,
+                    "Not recording SSO subject {subject}: another credential at {provider} has it"
+                );
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        },
+    }
+}
+
 impl ConfigProvider for DatabaseConfigProvider {
     async fn list_users(&self) -> Result<Vec<User>, WarpgateError> {
         let db = &self.db;
@@ -531,47 +591,22 @@ impl ConfigProvider for DatabaseConfigProvider {
 
         let AuthCredential::Sso {
             provider: client_provider,
-            email: client_email,
-            subject: client_subject,
-            match_by,
+            identity,
         } = client_credential
         else {
             return Ok(None);
         };
 
-        let cred = match match_by {
-            // As before this option: the e-mail, at this provider or at a credential
-            // that names no provider. The subject column plays no part.
-            SsoMatchBy::Email => {
-                let Some(client_email) = client_email else {
-                    return Ok(None);
-                };
-                entities::SsoCredential::Entity::find()
-                    .filter(
-                        entities::SsoCredential::Column::Email.eq(client_email).and(
-                            entities::SsoCredential::Column::Provider
-                                .eq(client_provider)
-                                .or(entities::SsoCredential::Column::Provider.is_null()),
-                        ),
-                    )
-                    .one(db)
-                    .await?
-            }
-            // Only (provider, subject): a `sub` is unique per issuer, so a credential
-            // that names no provider never matches by subject. No e-mail fallback.
-            SsoMatchBy::Subject => {
-                entities::SsoCredential::Entity::find()
-                    .filter(
-                        entities::SsoCredential::Column::Subject
-                            .eq(client_subject)
-                            .and(entities::SsoCredential::Column::Provider.eq(client_provider)),
-                    )
-                    .one(db)
-                    .await?
-            }
-        };
+        let cred = entities::SsoCredential::Entity::find()
+            .filter(sso_credential_condition(client_provider, identity))
+            .order_by_asc(entities::SsoCredential::Column::Id)
+            .one(db)
+            .await?;
 
         if let Some(cred) = cred {
+            if let SsoIdentity::Email { subject, .. } = identity {
+                record_sso_subject(db, &cred, client_provider, subject).await?;
+            }
             let user = cred.find_related(entities::User::Entity).one(db).await?;
 
             if let Some(user) = user {
@@ -588,11 +623,10 @@ impl ConfigProvider for DatabaseConfigProvider {
                 .maybe_autocreate_sso_user(
                     db,
                     UserSsoCredential {
-                        // Informational in `subject` mode, where the IdP may send none.
-                        email: client_email.clone().unwrap_or_default(),
+                        // Subject-mode IdPs may send no e-mail
+                        email: identity.email().unwrap_or_default().to_owned(),
                         provider: Some(client_provider.clone()),
-                        // Stored only where it is the rule, so `email` mode stays as before.
-                        subject: (*match_by == SsoMatchBy::Subject).then(|| client_subject.clone()),
+                        subject: Some(identity.subject().to_owned()),
                     },
                     preferred_username,
                     sso_config.default_credential_policy.clone(),
@@ -705,27 +739,13 @@ impl ConfigProvider for DatabaseConfigProvider {
 
             AuthCredential::Sso {
                 provider: client_provider,
-                email: client_email,
-                subject: client_subject,
-                match_by,
+                identity,
             } => user_model
                 .find_related(entities::SsoCredential::Entity)
+                .filter(sso_credential_condition(client_provider, identity))
                 .order_by_asc(entities::SsoCredential::Column::Id)
-                .all(db)
+                .one(db)
                 .await?
-                .into_iter()
-                // The same rule as `username_for_sso_credential`: by e-mail at this
-                // or any provider, or by subject at this provider only.
-                .find(|c| match match_by {
-                    SsoMatchBy::Email => {
-                        client_email.as_ref() == Some(&c.email)
-                            && c.provider.as_ref().is_none_or(|p| p == client_provider)
-                    }
-                    SsoMatchBy::Subject => {
-                        c.subject.as_ref() == Some(client_subject)
-                            && c.provider.as_ref() == Some(client_provider)
-                    }
-                })
                 .map(|c| {
                     StoredCredential::new(
                         StoredCredentialKind::Sso,
@@ -733,7 +753,7 @@ impl ConfigProvider for DatabaseConfigProvider {
                         // The stored row, so nothing the client supplied reaches
                         // the approval rows.
                         StoredCredentialFingerprint::of_stored_verifier(
-                            &c.as_fingerprintable_bytes(),
+                            &c.as_fingerprintable_bytes(identity.match_by()),
                         ),
                     )
                 }),
@@ -1418,13 +1438,20 @@ mod tests {
         );
     }
 
+    async fn sso_db() -> DatabaseConnection {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        db
+    }
+
     async fn user_with_sso(
         db: &DatabaseConnection,
         username: &str,
         provider: Option<&str>,
         email: &str,
         subject: Option<&str>,
-    ) {
+    ) -> Result<entities::SsoCredential::Model, sea_orm::DbErr> {
         let user = entities::User::ActiveModel {
             id: Set(UserId(Uuid::new_v4())),
             username: Set(username.to_owned()),
@@ -1444,48 +1471,50 @@ mod tests {
         }
         .insert(db)
         .await
-        .unwrap();
     }
 
-    fn sso_config(match_by: &str) -> SsoProviderConfig {
-        serde_json::from_value(serde_json::json!({
+    fn by_email(provider: &str, email: &str, subject: &str) -> AuthCredential {
+        AuthCredential::Sso {
+            provider: provider.to_owned(),
+            identity: SsoIdentity::Email {
+                email: email.to_owned(),
+                subject: subject.to_owned(),
+            },
+        }
+    }
+
+    fn by_subject(provider: &str, subject: &str) -> AuthCredential {
+        AuthCredential::Sso {
+            provider: provider.to_owned(),
+            identity: SsoIdentity::Subject {
+                subject: subject.to_owned(),
+                email: None,
+            },
+        }
+    }
+
+    async fn lookup(db: &DatabaseConnection, login: &AuthCredential) -> Option<String> {
+        let config = serde_json::from_value(serde_json::json!({
             "name": "keycloak",
             "provider": {
                 "type": "custom",
                 "client_id": "warpgate",
                 "client_secret": "secret",
-                "issuer_url": "https://id.example/realms/relikey",
+                "issuer_url": "https://id.example",
                 "scopes": ["openid"],
             },
-            "auto_create_users": false,
-            "match_by": match_by,
         }))
-        .unwrap()
-    }
-
-    fn sso_login(
-        provider: &str,
-        email: Option<&str>,
-        subject: &str,
-        match_by: SsoMatchBy,
-    ) -> AuthCredential {
-        AuthCredential::Sso {
-            provider: provider.to_owned(),
-            email: email.map(str::to_owned),
-            subject: subject.to_owned(),
-            match_by,
-        }
-    }
-
-    async fn lookup(
-        db: &DatabaseConnection,
-        login: &AuthCredential,
-        match_by: &str,
-    ) -> Option<String> {
+        .unwrap();
         DatabaseConfigProvider::new(db)
-            .username_for_sso_credential(login, None, sso_config(match_by))
+            .username_for_sso_credential(login, None, config)
             .await
             .unwrap()
+    }
+
+    async fn assert_lookups(db: &DatabaseConnection, cases: &[(AuthCredential, Option<&str>)]) {
+        for (login, expected) in cases {
+            assert_eq!(lookup(db, login).await.as_deref(), *expected, "{login:?}");
+        }
     }
 
     #[test]
@@ -1495,16 +1524,12 @@ mod tests {
             "provider": { "type": "custom", "client_id": "w", "client_secret": "s", "issuer_url": "https://id.example", "scopes": ["openid"] },
         }))
         .unwrap();
-        assert_eq!(cfg.match_by, SsoMatchBy::Email);
+        assert_eq!(cfg.match_by, warpgate_sso::SsoMatchBy::Email);
     }
 
-    /// `email` mode is the behaviour before the option existed: the e-mail decides,
-    /// a stored subject plays no part, a credential naming no provider matches any.
     #[tokio::test]
     async fn sso_match_by_email_ignores_the_subject() {
-        set_config_migration_values(ConfigMigrationValues::default());
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&db).await.unwrap();
+        let db = sso_db().await;
         user_with_sso(
             &db,
             "alice",
@@ -1512,180 +1537,123 @@ mod tests {
             "alice@example",
             Some("sub-alice"),
         )
-        .await;
-        user_with_sso(&db, "bob", None, "bob@example", None).await;
+        .await
+        .unwrap();
+        user_with_sso(&db, "bob", None, "bob@example", None)
+            .await
+            .unwrap();
 
-        let e = SsoMatchBy::Email;
-        assert_eq!(
-            lookup(
-                &db,
-                &sso_login("keycloak", Some("alice@example"), "another-sub", e),
-                "email"
-            )
-            .await
-            .as_deref(),
-            Some("alice")
-        );
-        assert_eq!(
-            lookup(
-                &db,
-                &sso_login("keycloak", Some("alice@new.example"), "sub-alice", e),
-                "email"
-            )
-            .await,
-            None
-        );
-        assert_eq!(
-            lookup(
-                &db,
-                &sso_login("keycloak", Some("bob@example"), "sub-bob", e),
-                "email"
-            )
-            .await
-            .as_deref(),
-            Some("bob")
-        );
-        assert_eq!(
-            lookup(&db, &sso_login("keycloak", None, "sub-alice", e), "email").await,
-            None
-        );
+        assert_lookups(
+            &db,
+            &[
+                (
+                    by_email("keycloak", "alice@example", "another-sub"),
+                    Some("alice"),
+                ),
+                (by_email("keycloak", "alice@new.example", "sub-alice"), None),
+                (by_email("keycloak", "bob@example", "sub-bob"), Some("bob")),
+            ],
+        )
+        .await;
     }
 
-    /// `subject` mode: only (provider, subject) decides. A changed e-mail still
-    /// logs in, a known e-mail with another subject does not, a credential without
-    /// a subject or naming no provider never matches, and no e-mail is required.
     #[tokio::test]
     async fn sso_match_by_subject_uses_only_provider_and_subject() {
-        set_config_migration_values(ConfigMigrationValues::default());
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&db).await.unwrap();
+        let db = sso_db().await;
         user_with_sso(
             &db,
             "alice",
             Some("keycloak"),
-            "alice@old.example",
+            "alice@example",
             Some("sub-alice"),
         )
-        .await;
-        user_with_sso(&db, "bob", Some("keycloak"), "bob@example", None).await;
-        user_with_sso(&db, "carol", None, "carol@example", Some("sub-carol")).await;
-
-        let s = SsoMatchBy::Subject;
-        assert_eq!(
-            lookup(
-                &db,
-                &sso_login("keycloak", Some("alice@new.example"), "sub-alice", s),
-                "subject"
-            )
+        .await
+        .unwrap();
+        user_with_sso(&db, "carol", None, "carol@example", Some("sub-carol"))
             .await
-            .as_deref(),
-            Some("alice")
-        );
-        assert_eq!(
-            lookup(&db, &sso_login("keycloak", None, "sub-alice", s), "subject")
-                .await
-                .as_deref(),
-            Some("alice")
-        );
-        assert_eq!(
-            lookup(
-                &db,
-                &sso_login("keycloak", Some("alice@old.example"), "someone-else", s),
-                "subject"
-            )
-            .await,
-            None
-        );
-        assert_eq!(
-            lookup(
-                &db,
-                &sso_login("other-idp", Some("alice@new.example"), "sub-alice", s),
-                "subject"
-            )
-            .await,
-            None
-        );
-        assert_eq!(
-            lookup(
-                &db,
-                &sso_login("keycloak", Some("bob@example"), "sub-bob", s),
-                "subject"
-            )
-            .await,
-            None
-        );
-        assert_eq!(
-            lookup(
-                &db,
-                &sso_login("keycloak", Some("carol@example"), "sub-carol", s),
-                "subject"
-            )
-            .await,
-            None
-        );
+            .unwrap();
+
+        assert_lookups(
+            &db,
+            &[
+                (by_subject("keycloak", "sub-alice"), Some("alice")),
+                (by_subject("keycloak", "someone-else"), None),
+                (by_subject("other-idp", "sub-alice"), None),
+                (by_subject("keycloak", "sub-carol"), None),
+            ],
+        )
+        .await;
     }
 
-    /// The credential check after login follows the same rule as the lookup.
+    #[tokio::test]
+    async fn sso_email_login_records_the_subject() {
+        let db = sso_db().await;
+        user_with_sso(&db, "alice", Some("keycloak"), "alice@example", None)
+            .await
+            .unwrap();
+        user_with_sso(&db, "bob", None, "bob@example", None)
+            .await
+            .unwrap();
+
+        assert_lookups(
+            &db,
+            &[
+                (
+                    by_email("keycloak", "alice@example", "sub-alice"),
+                    Some("alice"),
+                ),
+                (by_subject("keycloak", "sub-alice"), Some("alice")),
+                (by_email("keycloak", "bob@example", "sub-bob"), Some("bob")),
+                (by_subject("keycloak", "sub-bob"), None),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn sso_subject_is_unique_per_provider() {
+        let db = sso_db().await;
+        for (user, provider) in [
+            ("a", Some("keycloak")),
+            ("b", Some("other")),
+            ("c", None),
+            ("d", None),
+        ] {
+            user_with_sso(&db, user, provider, "", Some("sub"))
+                .await
+                .unwrap();
+        }
+        let err = user_with_sso(&db, "e", Some("keycloak"), "", Some("sub"))
+            .await
+            .unwrap_err();
+        assert!(crate::db::is_unique_violation(&err), "{err:?}");
+    }
+
     #[tokio::test]
     async fn sso_validate_credential_follows_match_by() {
-        set_config_migration_values(ConfigMigrationValues::default());
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&db).await.unwrap();
+        let db = sso_db().await;
         user_with_sso(
             &db,
             "alice",
             Some("keycloak"),
-            "alice@old.example",
+            "alice@example",
             Some("sub-alice"),
         )
-        .await;
+        .await
+        .unwrap();
         let provider = DatabaseConfigProvider::new(&db);
-        let ok = |c: AuthCredential| {
-            let provider = &provider;
-            async move {
-                provider
-                    .validate_credential("alice", &c)
-                    .await
-                    .unwrap()
-                    .is_some()
-            }
-        };
-        assert!(
-            ok(sso_login(
-                "keycloak",
-                Some("alice@new.example"),
-                "sub-alice",
-                SsoMatchBy::Subject
-            ))
-            .await
-        );
-        assert!(
-            !ok(sso_login(
-                "keycloak",
-                Some("alice@old.example"),
-                "other",
-                SsoMatchBy::Subject
-            ))
-            .await
-        );
-        assert!(
-            ok(sso_login(
-                "keycloak",
-                Some("alice@old.example"),
-                "other",
-                SsoMatchBy::Email
-            ))
-            .await
-        );
-        assert!(
-            !ok(sso_login(
-                "keycloak",
-                Some("alice@new.example"),
-                "sub-alice",
-                SsoMatchBy::Email
-            ))
-            .await
-        );
+        for (login, valid) in [
+            (by_subject("keycloak", "sub-alice"), true),
+            (by_subject("keycloak", "other"), false),
+            (by_email("keycloak", "alice@example", "other"), true),
+            (
+                by_email("keycloak", "alice@new.example", "sub-alice"),
+                false,
+            ),
+        ] {
+            let result = provider.validate_credential("alice", &login).await.unwrap();
+            assert_eq!(result.is_some(), valid, "{login:?}");
+        }
     }
 
     #[tokio::test]

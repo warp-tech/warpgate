@@ -24,4 +24,5 @@ warpgate-aws = { path = "../warpgate-aws" }
 warpgate-azure = { path = "../warpgate-azure" }
 warpgate-common = { path = "../warpgate-common", default-features = false }
 warpgate-ldap = { path = "../warpgate-ldap", default-features = false }
+warpgate-sso = { path = "../warpgate-sso" }
 warpgate-tls = { path = "../warpgate-tls", default-features = false }

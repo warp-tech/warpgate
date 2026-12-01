@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-beta.3-5-gda7a82eaf-modified"
+    "version": "v0.31.0-7-g6115ddc2b-modified"
   },
   "servers": [
     {
@@ -3299,6 +3299,16 @@
           },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3361,6 +3371,16 @@
           },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -7112,7 +7132,8 @@
           },
           "subject": {
             "type": "string",
-            "default": null
+            "maxLength": 255,
+            "minLength": 1
           }
         }
       },

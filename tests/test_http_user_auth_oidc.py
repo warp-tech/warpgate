@@ -45,6 +45,7 @@ def _make_sso_provider_config(
     roles_claim=None,
     admin_roles_claim=None,
     disable_local_logout=None,
+    match_by=None,
 ):
     """Build an ``sso_providers`` entry for warpgate config."""
     scopes = list(DEFAULT_OIDC_SCOPES)
@@ -75,6 +76,8 @@ def _make_sso_provider_config(
         sso_entry["return_url_domain"] = return_url_domain
     if disable_local_logout is not None:
         sso_entry["disable_local_logout"] = disable_local_logout
+    if match_by is not None:
+        sso_entry["match_by"] = match_by
     return sso_entry
 
 
@@ -515,6 +518,52 @@ class TestHTTPUserAuthOIDC:
         )
         assert resp.status_code // 100 == 2
         assert resp.json()["path"] == "/some/path"
+
+        # An e-mail login keeps the subject for a later switch to `match_by: subject`
+        with admin_client(wg_url) as api:
+            [credential] = api.get_sso_credentials(user.id)
+            assert credential.subject == "1"
+
+            other = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
+            with pytest.raises(sdk.ApiException) as err:
+                api.create_sso_credential(
+                    other.id,
+                    sdk.NewSsoCredential(email="", provider="test-oidc", subject="1"),
+                )
+            assert err.value.status == 409, err.value.body
+
+    @pytest.mark.parametrize(
+        "credential, accepted",
+        [
+            # The mock's User1 has sub "1"
+            (dict(email="someone.else@example.com", subject="1"), True),
+            (dict(email="sam.tailor@gmail.com", subject="2"), False),
+            (dict(email="sam.tailor@gmail.com"), False),
+        ],
+    )
+    def test_oidc_match_by_subject(
+        self,
+        credential,
+        accepted,
+        processes: ProcessManager,
+    ):
+        wg_http_port = alloc_port()
+        oidc_port = processes.start_oidc_server(wg_http_port)
+        wg = _start_wg_with_oidc(
+            processes, wg_http_port, oidc_port, match_by="subject"
+        )
+        wg_url = f"https://127.0.0.1:{wg.http_port}"
+
+        with admin_client(wg_url) as api:
+            user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
+            api.create_sso_credential(
+                user.id,
+                sdk.NewSsoCredential(provider="test-oidc", **credential),
+            )
+
+        _, resp = _do_oidc_login(wg_url, oidc_port)
+        assert resp.status_code in (302, 307)
+        assert ("login_error" not in resp.headers.get("Location", "")) == accepted
 
     def test_oidc_auth_rejects_invalid_state(
         self,

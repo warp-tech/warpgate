@@ -7,7 +7,7 @@ use warpgate_common::{AdminPermission, UserId, UserSsoCredential, WarpgateError}
 use warpgate_core::logging::CredentialChange;
 use warpgate_db_entities::{SsoCredential, User};
 
-use super::common::audit_credential;
+use super::common::{audit_credential, is_unique_violation};
 use super::{AdminContext, guard_user_mutation};
 
 #[derive(Object)]
@@ -22,7 +22,7 @@ struct ExistingSsoCredential {
 struct NewSsoCredential {
     provider: Option<String>,
     email: String,
-    #[oai(default)]
+    #[oai(validator(min_length = 1, max_length = 255))]
     subject: Option<String>,
 }
 
@@ -59,6 +59,8 @@ enum CreateSsoCredentialResponse {
     Created(Json<ExistingSsoCredential>),
     #[oai(status = 404)]
     NotFound,
+    #[oai(status = 409)]
+    Conflict(Json<String>),
 }
 
 #[derive(ApiResponse)]
@@ -67,7 +69,11 @@ enum UpdateSsoCredentialResponse {
     Updated(Json<ExistingSsoCredential>),
     #[oai(status = 404)]
     NotFound,
+    #[oai(status = 409)]
+    Conflict(Json<String>),
 }
+
+const SUBJECT_TAKEN: &str = "Another SSO credential has this subject at this provider";
 
 pub struct ListApi;
 
@@ -113,14 +119,22 @@ impl ListApi {
 
         let db = &admin.services().db;
 
-        let object = SsoCredential::ActiveModel {
+        let object = match (SsoCredential::ActiveModel {
             id: Set(Uuid::new_v4()),
             user_id: Set(*user_id),
             ..SsoCredential::ActiveModel::from(UserSsoCredential::from(&*body))
-        }
+        })
         .insert(db)
         .await
-        .map_err(WarpgateError::from)?;
+        {
+            Ok(object) => object,
+            Err(e) if is_unique_violation(&e) => {
+                return Ok(CreateSsoCredentialResponse::Conflict(Json(
+                    SUBJECT_TAKEN.into(),
+                )));
+            }
+            Err(e) => return Err(e.into()),
+        };
 
         let Some(user) = User::Entity::find_by_id(*user_id).one(db).await? else {
             return Ok(CreateSsoCredentialResponse::NotFound);
@@ -172,14 +186,23 @@ impl DetailApi {
             return Ok(UpdateSsoCredentialResponse::NotFound);
         };
 
-        let updated = SsoCredential::Entity::update_many()
+        let updated = match SsoCredential::Entity::update_many()
             .set(SsoCredential::ActiveModel::from(UserSsoCredential::from(
                 &*body,
             )))
             .filter(SsoCredential::Column::Id.eq(id.0))
             .filter(SsoCredential::Column::UserId.eq(*user_id))
             .exec(db)
-            .await?;
+            .await
+        {
+            Ok(updated) => updated,
+            Err(e) if is_unique_violation(&e) => {
+                return Ok(UpdateSsoCredentialResponse::Conflict(Json(
+                    SUBJECT_TAKEN.into(),
+                )));
+            }
+            Err(e) => return Err(e.into()),
+        };
 
         if updated.rows_affected == 0 {
             return Ok(UpdateSsoCredentialResponse::NotFound);

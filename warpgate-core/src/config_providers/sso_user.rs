@@ -1,6 +1,6 @@
 use tracing::debug;
 use warpgate_common::WarpgateError;
-use warpgate_common::auth::{AuthCredential, SsoIdentityError};
+use warpgate_common::auth::{AuthCredential, SsoIdentity, SsoIdentityError};
 use warpgate_sso::{RoleMapping, SsoLoginResponse, SsoProviderConfig};
 
 use crate::ConfigProvider;
@@ -13,13 +13,17 @@ pub async fn resolve_and_map_sso_user<C: ConfigProvider + Send + ?Sized>(
     provider_config: &SsoProviderConfig,
     response: &SsoLoginResponse,
 ) -> Result<Option<String>, WarpgateError> {
-    let cred = match AuthCredential::from_sso_response(provider_config, response) {
-        Ok(cred) => cred,
+    let identity = match SsoIdentity::from_sso_response(provider_config.match_by, response) {
+        Ok(identity) => identity,
         Err(SsoIdentityError::EmailNotVerified) => {
             tracing::warn!("Rejecting SSO user with explicitly unverified email");
             return Ok(None);
         }
         Err(SsoIdentityError::NoEmail) => return Ok(None),
+    };
+    let cred = AuthCredential::Sso {
+        provider: provider_config.name.clone(),
+        identity,
     };
 
     let Some(username) = cp
