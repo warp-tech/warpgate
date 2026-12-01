@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-beta.3-5-gda7a82eaf-modified"
+    "version": "v0.31.0-8-g9ff71f810-modified"
   },
   "servers": [
     {
@@ -3297,8 +3297,28 @@
               }
             }
           },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3359,8 +3379,28 @@
               }
             }
           },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -6356,8 +6396,7 @@
         "type": "object",
         "title": "ExistingSsoCredential",
         "required": [
-          "id",
-          "email"
+          "id"
         ],
         "properties": {
           "id": {
@@ -6368,6 +6407,9 @@
             "type": "string"
           },
           "email": {
+            "type": "string"
+          },
+          "subject": {
             "type": "string"
           }
         }
@@ -7097,15 +7139,19 @@
       "NewSsoCredential": {
         "type": "object",
         "title": "NewSsoCredential",
-        "required": [
-          "email"
-        ],
         "properties": {
           "provider": {
             "type": "string"
           },
           "email": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
           }
         }
       },
