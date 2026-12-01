@@ -867,6 +867,94 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn normal_http_request_sends_exactly_one_target_host() {
+        use std::time::Duration;
+
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .http1_only()
+            .build()
+            .unwrap();
+
+        for configured_host in [
+            None,
+            Some(("Host", "backend.example.com")),
+            Some(("host", "backend.example.com:8443")),
+            Some(("hOsT", "Backend.Example.com:8443")),
+        ] {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let authority = listener.local_addr().unwrap().to_string();
+                let mut options = make_options(&format!("http://{authority}"));
+                if let Some((name, value)) = configured_host {
+                    options.headers.insert(name.to_string(), value.to_string());
+                }
+                let source = Request::builder()
+                    .uri("http://gateway.example:8888/resource?q=1".parse().unwrap())
+                    .header(http::header::HOST, "gateway.example:8888")
+                    .finish();
+                let uri = construct_uri(&source, &options, false).unwrap();
+                let (authorization, uri) = extract_basic_auth(uri).unwrap();
+                assert!(authorization.is_none());
+                let request = client.request(source.method().clone(), uri.to_string());
+                let request = copy_server_request(&source, request).unwrap();
+                let request = rewrite_request(request, &options).unwrap().build().unwrap();
+                let hosts = request
+                    .headers()
+                    .get_all(http::header::HOST)
+                    .iter()
+                    .map(|value| value.to_str().unwrap())
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    hosts,
+                    configured_host
+                        .map(|(_, value)| value)
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                );
+
+                let upstream = async {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut stream = BufReader::new(stream);
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await.unwrap();
+                    assert_eq!(line, "GET /resource?q=1 HTTP/1.1\r\n");
+                    let mut hosts = Vec::new();
+                    loop {
+                        line.clear();
+                        assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        let (name, value) = line.split_once(':').unwrap();
+                        if name.eq_ignore_ascii_case("host") {
+                            hosts.push(value.trim().to_string());
+                        }
+                    }
+                    stream
+                        .get_mut()
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .unwrap();
+                    hosts
+                };
+                let (response, hosts) = tokio::join!(client.execute(request), upstream);
+                assert_eq!(response.unwrap().status(), StatusCode::OK);
+                let expected = configured_host.map_or(authority.as_str(), |(_, value)| value);
+                assert_eq!(hosts, [expected]);
+            })
+            .await
+            .expect("HTTP Host regression test timed out");
+        }
+    }
+
     #[test]
     fn rewrite_request_replaces_websocket_host() {
         let mut options = make_options("http://ingress.internal");
