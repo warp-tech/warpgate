@@ -15,10 +15,10 @@ pub async fn find_eks_cluster_by_url(cluster_url: &str) -> Result<EksClusterInfo
         parse_eks_region(cluster_url).ok_or_else(|| AwsError::RegionUnknown(cluster_url.into()))?;
 
     let region = aws_sdk_eks::config::Region::new(region_name.clone());
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .region(region)
-        .load()
-        .await;
+    let config = crate::load_config(
+        aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region),
+    )
+    .await;
     let client = aws_sdk_eks::Client::new(&config);
 
     let clusters = client
@@ -66,10 +66,10 @@ pub async fn generate_eks_token(cluster_name: &str, region: &str) -> Result<Stri
     use aws_sigv4::sign::v4;
 
     let region_obj = aws_sdk_sts::config::Region::new(region.to_string());
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .region(region_obj)
-        .load()
-        .await;
+    let config = crate::load_config(
+        aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region_obj),
+    )
+    .await;
 
     let credentials = config
         .credentials_provider()

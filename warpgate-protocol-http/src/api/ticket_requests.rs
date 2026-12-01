@@ -106,6 +106,7 @@ struct CreatedRequest {
 }
 
 #[derive(ApiResponse)]
+#[allow(clippy::large_enum_variant)]
 enum CreateTicketRequestResponse {
     #[oai(status = 201)]
     Created(Json<CreatedRequest>),
@@ -138,6 +139,7 @@ enum GetMyTicketsResponse {
 }
 
 #[derive(ApiResponse)]
+#[allow(clippy::large_enum_variant)]
 enum ActivateTicketRequestResponse {
     #[oai(status = 200)]
     Ok(Json<ActivatedTicketModel>),
@@ -240,8 +242,7 @@ impl Api {
                 .find_related(Target::Entity)
                 .one(db)
                 .await?
-                .map(|t| t.name)
-                .unwrap_or_default();
+                .map_or_default(|t| t.name);
             views.push(TicketRequestModel {
                 id: req.id,
                 user_id: req.user_id,
@@ -344,8 +345,7 @@ impl Api {
                 .find_related(Target::Entity)
                 .one(db)
                 .await?
-                .map(|t| t.name)
-                .unwrap_or_default();
+                .map_or_default(|t| t.name);
             result.push(MyTicketModel {
                 id: ticket.id,
                 target_name,

@@ -218,7 +218,7 @@ pub fn plan(provider: ProviderId, desired: &[Resource], current: &Current, prune
     for resource in desired {
         let kind = ResourceKind::from(resource);
         let name = &resource.metadata().name;
-        let candidates = rows.get(&kind).map(Vec::as_slice).unwrap_or_default();
+        let candidates = rows.get(&kind).map_or_default(Vec::as_slice);
         let row = references
             .row(kind, name)
             .and_then(|(id, _)| candidates.iter().find(|row| row.id == id))
@@ -415,7 +415,7 @@ impl References {
         let rows = self.rows.get(&(kind, name.to_lowercase()))?;
         rows.iter()
             .find(|(_, row)| row == name)
-            .or(rows.first())
+            .or_else(|| rows.first())
             .map(|(id, row)| (*id, row.as_str()))
     }
 

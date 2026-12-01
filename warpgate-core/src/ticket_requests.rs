@@ -389,8 +389,7 @@ pub async fn activate_ticket_request(
     let username = warpgate_db_entities::User::Entity::find_by_id(user_id)
         .one(db_conn)
         .await?
-        .map(|user| user.username)
-        .unwrap_or_default();
+        .map_or_default(|user| user.username);
 
     let txn = begin_write(db_conn).await?;
 

@@ -167,7 +167,7 @@ impl Keyring {
             match key.decrypt(value) {
                 // A fingerprint is only 32 bits, so another key can collide on it;
                 // the GCM tag is what actually identifies the right key.
-                Err(EncryptionError::Corrupt) => continue,
+                Err(EncryptionError::Corrupt) => {}
                 result => return result,
             }
         }

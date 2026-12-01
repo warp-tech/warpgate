@@ -337,7 +337,7 @@ async fn re_advertising_keeps_a_recorded_decision() {
         .unwrap()
         .expect("the request should still exist");
     assert!(
-        matches!(row_state(&row).unwrap(), RowState::Decided(..)),
+        matches!(row_state(&row), RowState::Decided(..)),
         "re-advertising must not erase the recorded decision",
     );
 }
@@ -1805,7 +1805,6 @@ mod polled_gate {
                 Some(ticket_id),
                 Protocol::Http,
             )
-            .unwrap()
         };
         let connection = || GatedConnection {
             remote_ip: None,

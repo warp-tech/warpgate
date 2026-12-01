@@ -144,8 +144,8 @@ async fn rebuild_on_sqlite(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
     db.commit().await
 }
 
-async fn exec<S: StatementBuilder>(db: &DatabaseTransaction, stmt: &mut S) -> Result<(), DbErr> {
-    db.execute(&*stmt).await?;
+async fn exec<S: StatementBuilder>(db: &DatabaseTransaction, stmt: &S) -> Result<(), DbErr> {
+    db.execute(stmt).await?;
     Ok(())
 }
 

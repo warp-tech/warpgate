@@ -131,6 +131,7 @@ impl SsoProviderConfig {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
+#[allow(clippy::large_enum_variant)]
 pub enum SsoInternalProviderConfig {
     #[serde(rename = "google")]
     Google {
@@ -277,7 +278,7 @@ impl SsoInternalProviderConfig {
         })
     }
 
-    pub fn discovery_url(&self) -> Option<&openidconnect::url::Url> {
+    pub const fn discovery_url(&self) -> Option<&openidconnect::url::Url> {
         match self {
             Self::Custom { discovery_url, .. } => discovery_url.as_ref(),
             _ => None,

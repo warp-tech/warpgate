@@ -180,7 +180,7 @@ async fn relay_events(
                         message: e.user_facing_reason(),
                     })
                     .await;
-                final_result = Err(e)
+                final_result = Err(e);
             }
             RCEvent::ConnectionError(e) => {
                 session
@@ -188,7 +188,7 @@ async fn relay_events(
                         message: e.user_facing_reason(),
                     })
                     .await;
-                final_result = Err(e.into())
+                final_result = Err(e.into());
             }
             RCEvent::HostKeyReceived(key, host, port) => {
                 debug!(%session_id, "Host key received for {host}:{port}: {}", key.algorithm());

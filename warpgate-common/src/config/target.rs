@@ -505,15 +505,15 @@ impl TargetOptions {
             .collect()
     }
 
-    pub fn protocol(&self) -> Protocol {
+    pub const fn protocol(&self) -> Protocol {
         match self {
-            TargetOptions::Ssh(_) => Protocol::Ssh,
-            TargetOptions::Http(_) => Protocol::Http,
-            TargetOptions::Kubernetes(_) => Protocol::Kubernetes,
-            TargetOptions::MySql(_) => Protocol::MySql,
-            TargetOptions::Postgres(_) => Protocol::Postgres,
-            TargetOptions::Vnc(_) => Protocol::Vnc,
-            TargetOptions::Rdp(_) => Protocol::Rdp,
+            Self::Ssh(_) => Protocol::Ssh,
+            Self::Http(_) => Protocol::Http,
+            Self::Kubernetes(_) => Protocol::Kubernetes,
+            Self::MySql(_) => Protocol::MySql,
+            Self::Postgres(_) => Protocol::Postgres,
+            Self::Vnc(_) => Protocol::Vnc,
+            Self::Rdp(_) => Protocol::Rdp,
         }
     }
 
@@ -628,13 +628,13 @@ impl TargetSecrets for TargetRdpOptions {
 impl TargetSecrets for TargetOptions {
     fn secrets_mut(&mut self) -> Vec<&mut MaybeSecretRef> {
         match self {
-            TargetOptions::Ssh(o) => o.secrets_mut(),
-            TargetOptions::Http(o) => o.secrets_mut(),
-            TargetOptions::Kubernetes(o) => o.secrets_mut(),
-            TargetOptions::MySql(o) => o.secrets_mut(),
-            TargetOptions::Postgres(o) => o.secrets_mut(),
-            TargetOptions::Vnc(o) => o.secrets_mut(),
-            TargetOptions::Rdp(o) => o.secrets_mut(),
+            Self::Ssh(o) => o.secrets_mut(),
+            Self::Http(o) => o.secrets_mut(),
+            Self::Kubernetes(o) => o.secrets_mut(),
+            Self::MySql(o) => o.secrets_mut(),
+            Self::Postgres(o) => o.secrets_mut(),
+            Self::Vnc(o) => o.secrets_mut(),
+            Self::Rdp(o) => o.secrets_mut(),
         }
     }
 }

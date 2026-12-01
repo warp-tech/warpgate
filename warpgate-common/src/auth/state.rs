@@ -184,15 +184,15 @@ impl WebApprovalIdentity {
         HEXLOWER.encode(&sha2::Sha256::digest(&bytes))
     }
 
-    pub fn kind(&self) -> ApprovalKind {
+    pub const fn kind(&self) -> ApprovalKind {
         self.kind
     }
 
-    pub fn remote_ip(&self) -> IpAddr {
+    pub const fn remote_ip(&self) -> IpAddr {
         self.remote_ip
     }
 
-    pub fn protocol(&self) -> Protocol {
+    pub const fn protocol(&self) -> Protocol {
         self.protocol
     }
 
@@ -200,7 +200,7 @@ impl WebApprovalIdentity {
         &self.username
     }
 
-    pub fn other_credentials(&self) -> &StoredCredentials {
+    pub const fn other_credentials(&self) -> &StoredCredentials {
         &self.other_credentials
     }
 }
@@ -240,11 +240,11 @@ impl WebApprovalMatchKey {
         })
     }
 
-    pub fn identity(&self) -> &WebApprovalIdentity {
+    pub const fn identity(&self) -> &WebApprovalIdentity {
         &self.identity
     }
 
-    pub fn scope(&self) -> &WebApprovalScopeKey {
+    pub const fn scope(&self) -> &WebApprovalScopeKey {
         &self.scope
     }
 }

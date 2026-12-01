@@ -279,7 +279,7 @@ impl SsoClient {
         }
 
         for scope in self.config.scopes() {
-            auth_req = auth_req.add_scope(Scope::new(scope.clone()));
+            auth_req = auth_req.add_scope(Scope::new(scope));
         }
 
         let pkce_verifier = if self.config.needs_pkce_verifier() {

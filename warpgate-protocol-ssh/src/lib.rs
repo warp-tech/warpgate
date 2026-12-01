@@ -31,11 +31,13 @@ impl SSHProtocolServer {
         let keys_path = config.store.ssh.keys_path(&services.global_params);
         if any_host_key_files_present(&keys_path) {
             emit_runtime_warning(format!(
-                "SSH host keys are still read from {keys_path:?} and imported into the database. Remove the `ssh.keys` config option and delete the key files to complete the migration; in the future Warpgate will stop reading these files."
+                "SSH host keys are still read from {} and imported into the database. Remove the `ssh.keys` config option and delete the key files to complete the migration; in the future Warpgate will stop reading these files.",
+                keys_path.display()
             ));
         } else if config.store.ssh.keys.is_some() {
             emit_runtime_warning(format!(
-                "`ssh.keys` points to {keys_path:?} but holds no host keys; the database keys are used. Remove this option from the config."
+                "`ssh.keys` points to {} but holds no host keys; the database keys are used. Remove this option from the config.",
+                keys_path.display()
             ));
         }
         Ok(Self {

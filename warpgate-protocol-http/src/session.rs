@@ -68,8 +68,10 @@ impl std::ops::Deref for UserBoundHandle {
 /// The user the request's browser session is authorized as, if any.
 fn request_auth_user_id(session: &Session) -> Option<UserId> {
     match session.get_auth() {
-        Some(SessionAuthorization::User { user_id, .. })
-        | Some(SessionAuthorization::Ticket { user_id, .. }) => Some(user_id),
+        Some(
+            SessionAuthorization::User { user_id, .. }
+            | SessionAuthorization::Ticket { user_id, .. },
+        ) => Some(user_id),
         None => None,
     }
 }
@@ -295,12 +297,11 @@ impl SessionStore {
         let Some(this) = self.this.upgrade() else {
             return Err(anyhow::anyhow!("Invalid session state").into());
         };
-        self.spawn_close_listener(this, ctx.services().db.clone(), id, session_handle_rx);
+        Self::spawn_close_listener(this, ctx.services().db.clone(), id, session_handle_rx);
         Ok(())
     }
 
     fn spawn_close_listener(
-        &self,
         this: Arc<Mutex<Self>>,
         db: DatabaseConnection,
         id: UserSessionId,

@@ -209,7 +209,7 @@ fn format_web_auth_instructions(login_url: Option<Url>, identification_string: &
         .map(|c| c.to_string())
         .collect::<Vec<_>>()
         .join(" ");
-    let url_line = login_url.map(|u| format!("{u}\n")).unwrap_or_default();
+    let url_line = login_url.map_or_default(|u| format!("{u}\n"));
     format!(
         "-----------------------------------------------------------------------\n\
          Please verify the SSH authentication request in your browser.\n\
@@ -219,7 +219,7 @@ fn format_web_auth_instructions(login_url: Option<Url>, identification_string: &
     )
 }
 
-fn reject_with_allowed_auth_methods(allowed_auth_methods: MethodSet) -> russh::server::Auth {
+const fn reject_with_allowed_auth_methods(allowed_auth_methods: MethodSet) -> russh::server::Auth {
     russh::server::Auth::Reject {
         proceed_with_methods: Some(allowed_auth_methods),
         partial_success: false,
@@ -787,7 +787,7 @@ impl ServerSession {
     }
 
     /// Wait for approval in a background task, report back via Event::AdminApprovalResolved
-    fn spawn_admin_approval_gate(&mut self, authorization: TargetAuthorization<TargetSSHOptions>) {
+    fn spawn_admin_approval_gate(&self, authorization: TargetAuthorization<TargetSSHOptions>) {
         let services = self.services.clone();
         let session_id = self.id;
         let remote_ip = self.remote_address.ip();

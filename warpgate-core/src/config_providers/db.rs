@@ -108,16 +108,11 @@ fn desired_ldap_ssh_keys(
         if ssh_key.is_empty() {
             continue;
         }
-        match russh::keys::PublicKey::from_openssh(ssh_key) {
-            Ok(mut key) => {
-                key.set_comment("");
-                desired.insert(
-                    key.to_openssh()
-                        .map_err(russh::keys::Error::from)?
-                        .to_string(),
-                );
-            }
-            Err(_) => warn!("Invalid SSH key from LDAP: {}", ssh_key),
+        if let Ok(mut key) = russh::keys::PublicKey::from_openssh(ssh_key) {
+            key.set_comment("");
+            desired.insert(key.to_openssh().map_err(russh::keys::Error::from)?);
+        } else {
+            warn!("Invalid SSH key from LDAP: {}", ssh_key);
         }
     }
     Ok(desired)
@@ -371,12 +366,11 @@ impl DatabaseConfigProvider {
             return Err(WarpgateError::NameTaken);
         }
 
-        let default_credential_policy = match default_credential_policy {
-            Some(x) => x,
-            None => {
-                let parameters = entities::Parameters::Entity::get(db).await?;
-                serde_json::to_value(parameters.default_credential_policy()?)?
-            }
+        let default_credential_policy = if let Some(x) = default_credential_policy {
+            x
+        } else {
+            let parameters = entities::Parameters::Entity::get(db).await?;
+            serde_json::to_value(parameters.default_credential_policy()?)?
         };
 
         let user = entities::User::ActiveModel {

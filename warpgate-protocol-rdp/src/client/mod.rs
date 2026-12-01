@@ -49,7 +49,7 @@ use warpgate_core::{
     DesktopInput, DesktopRect, DesktopState, check_desktop_size, within_deadline,
 };
 
-pub(crate) use self::logon::LogonWatcher;
+pub use self::logon::LogonWatcher;
 use crate::client::input::InputHold;
 use crate::clipboard::{Clipboard, ClipboardSink, TextClipboard};
 use crate::desktop_size::bound_desktop_size;
@@ -116,7 +116,7 @@ pub async fn run(
 
     let (connection_result, framed) = within_deadline(
         DESKTOP_HANDSHAKE_TIMEOUT,
-        connect(
+        Box::pin(connect(
             config,
             options.host.clone(),
             options.port,
@@ -124,7 +124,7 @@ pub async fn run(
             options.tls_security,
             options.kdc_url.clone().filter(|url| !url.is_empty()),
             clipboard.backend(),
-        ),
+        )),
     )
     .await?;
 
@@ -242,7 +242,7 @@ async fn active_loop(
                     match input {
                         DesktopInput::Resize { width, height } => resize = Some((width, height)),
                         DesktopInput::Clipboard(text) => clipboard.offer(text),
-                        other => input::translate(other, &mut ops),
+                        other => input::translate(&other, &mut ops),
                     }
                 }
 
@@ -584,6 +584,7 @@ async fn reactivate(
 /// `&mut` even though only `request_full_redraw(&self)` is needed: `ActiveStage` is `Send`
 /// but not `Sync`, so a shared borrow held across the write would make the session future
 /// non-`Send`.
+#[allow(clippy::needless_pass_by_ref_mut)]
 async fn request_full_redraw(
     framed: &mut Framed,
     active_stage: &mut ActiveStage,

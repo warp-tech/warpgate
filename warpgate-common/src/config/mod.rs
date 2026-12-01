@@ -89,6 +89,7 @@ impl UserAuthCredential {
 }
 
 /// Coerce [] to None
+#[allow(clippy::ref_option)] // serde's skip_serializing_if signature
 fn credential_entry_is_unset(entry: &Option<Vec<CredentialKind>>) -> bool {
     entry.as_ref().is_none_or(Vec::is_empty)
 }

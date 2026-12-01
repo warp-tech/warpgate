@@ -105,7 +105,7 @@ impl SharedSessionStorage {
     fn was_loaded(&self, id: &str) -> bool {
         self.recently_loaded
             .lock()
-            .map_or(false, |set| set.contains(id))
+            .is_ok_and(|set| set.contains(id))
     }
 
     /// Replaces `session`'s contents with the stored row.

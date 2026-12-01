@@ -1006,7 +1006,7 @@ fn requested_websocket_protocols(headers: &http::HeaderMap) -> Vec<String> {
     headers
         .get(http::header::SEC_WEBSOCKET_PROTOCOL)
         .and_then(|value| value.to_str().ok())
-        .map(|value| {
+        .map_or_default(|value| {
             value
                 .split(',')
                 .map(str::trim)
@@ -1014,7 +1014,6 @@ fn requested_websocket_protocols(headers: &http::HeaderMap) -> Vec<String> {
                 .map(ToOwned::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

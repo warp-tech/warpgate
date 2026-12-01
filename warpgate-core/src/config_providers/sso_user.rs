@@ -47,10 +47,7 @@ pub async fn resolve_and_map_sso_user<C: ConfigProvider + Send + ?Sized>(
             let mut roles: Vec<String> = if remote_groups.is_empty() {
                 Vec::new()
             } else {
-                mappings
-                    .get("*")
-                    .map(RoleMapping::roles)
-                    .unwrap_or_default()
+                mappings.get("*").map_or_default(RoleMapping::roles)
             };
             for group in &remote_groups {
                 if let Some(mapping) = mappings.get(group) {

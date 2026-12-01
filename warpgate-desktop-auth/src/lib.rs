@@ -226,7 +226,7 @@ pub async fn finalize_user_auth<O: TargetOptionsVariant>(
     target_name: &str,
 ) -> Result<TargetAuthorization<O>> {
     let Some(authorization) =
-        authorize_for_target_by_name(services.config_provider.as_ref(), &identity, target_name)
+        authorize_for_target_by_name(services.config_provider.as_ref(), identity, target_name)
             .await?
     else {
         bail!(
@@ -271,7 +271,7 @@ pub async fn admit_desktop_session<O: Send + Sync>(
         None => RememberApprovalBy::Nothing,
     };
 
-    admit_target_session(
+    Box::pin(admit_target_session(
         services,
         server_handle,
         authorization,
@@ -283,7 +283,7 @@ pub async fn admit_desktop_session<O: Send + Sync>(
             hold.awaiting_approval.store(true, Ordering::Relaxed);
             Ok(())
         },
-    )
+    ))
     .await?
     .admitted()
 }

@@ -263,13 +263,10 @@ impl GitopsSource {
     pub fn describe(&self) -> String {
         match self {
             Self::Directory(dir) => dir.path.clone(),
-            Self::Git(git) => {
-                let mut out = format!("{}@{}", git.url, git.reference);
-                if let Some(path) = &git.path {
-                    out.push_str(&format!(" ({path})"));
-                }
-                out
-            }
+            Self::Git(git) => match &git.path {
+                Some(path) => format!("{}@{} ({path})", git.url, git.reference),
+                None => format!("{}@{}", git.url, git.reference),
+            },
         }
     }
 }

@@ -281,13 +281,12 @@ async fn changes<A: Audited, C: ConnectionTrait>(
 /// its options are malformed. The write is then logged without fields
 async fn compared<A: Audited, C: ConnectionTrait>(db: &C, row: &A) -> Option<ComparableValues> {
     let name = row.name();
-    match row.compared(db).await {
-        Ok(compared) => Some(compared.named(&name)),
-        Err(_) => {
-            // The error can quote the row, which can hold credentials
-            warn!(subject = ?row.subject(), name, "Could not tell the fields of a written row");
-            None
-        }
+    if let Ok(compared) = row.compared(db).await {
+        Some(compared.named(&name))
+    } else {
+        // The error can quote the row, which can hold credentials
+        warn!(subject = ?row.subject(), name, "Could not tell the fields of a written row");
+        None
     }
 }
 

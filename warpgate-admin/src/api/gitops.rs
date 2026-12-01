@@ -263,7 +263,7 @@ impl Api {
             return Ok(GetGitopsSyncPlanResponse::NotFound);
         };
         Ok(GetGitopsSyncPlanResponse::Ok(Json(
-            row.plan.map(|plan| plan.0).unwrap_or_default(),
+            row.plan.map_or_default(|plan| plan.0),
         )))
     }
 
