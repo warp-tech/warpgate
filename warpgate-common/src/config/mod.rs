@@ -71,7 +71,9 @@ pub struct UserTotpCredential {
 #[derive(Debug, Clone, PartialEq, Eq, Object)]
 pub struct UserSsoCredential {
     pub provider: Option<String>,
-    pub email: String,
+    pub email: Option<String>,
+    /// The IdP's `sub` claim, matched when the provider has `match_by: subject`
+    pub subject: Option<String>,
 }
 
 impl UserAuthCredential {

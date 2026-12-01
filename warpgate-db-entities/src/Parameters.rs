@@ -524,7 +524,8 @@ mod tests {
     fn sso_credential() -> UserAuthCredential {
         UserAuthCredential::Sso(UserSsoCredential {
             provider: None,
-            email: "user@example.com".into(),
+            email: Some("user@example.com".into()),
+            subject: None,
         })
     }
 

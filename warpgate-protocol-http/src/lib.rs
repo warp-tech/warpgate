@@ -22,7 +22,7 @@ use futures::future::BoxFuture;
 use http::HeaderValue;
 use poem::endpoint::{EmbeddedFileEndpoint, EmbeddedFilesEndpoint};
 use poem::middleware::SetHeader;
-use poem::session::ServerSession;
+use poem::session::{ServerSession, Session};
 use poem::web::Data;
 use poem::{Endpoint, EndpointExt, FromRequest, IntoEndpoint, IntoResponse, Route, Server};
 use poem_openapi::OpenApiService;
@@ -53,12 +53,11 @@ use warpgate_web_ssh::api::ws_handler as ssh_web_client_ws_handler;
 
 use crate::api::common::forward_ws_to_session_owner;
 use crate::client_cache::HttpClientCache;
-use crate::common::{endpoint_auth, page_auth};
+use crate::common::{SessionExt, endpoint_auth, page_auth};
 use crate::middleware::{
     CookieHostMiddleware, SecurityHeadersMiddleware, TicketMiddleware, limit_request_body,
 };
 use crate::session::SessionStore;
-use crate::session_handle::warpgate_server_handle_for_request;
 use crate::session_storage::SharedSessionStorage;
 
 /// Where the admin API sits under `/@warpgate`
@@ -311,14 +310,12 @@ impl ProtocolServer for HTTPProtocolServer {
                     .clone();
 
                 let req = { sm.lock().await.process_request(req).await? };
-                let handle = warpgate_server_handle_for_request(&req).await.ok();
-                let span = match handle {
-                    Some(ref handle) => {
-                        let handle = handle.lock().await;
-                        span_for_request(&req, ctx.services(), Some(&*handle)).await?
-                    }
-                    None => span_for_request(&req, ctx.services(), None).await?,
-                };
+                // The user joins in `inject_request_authorization`, which can
+                // still reject the cookie
+                let session_id = <&Session>::from_request_without_body(&req)
+                    .await?
+                    .get_session_id();
+                let span = span_for_request(&req, ctx.services(), session_id, None).await;
 
                 ep.call(req).instrument(span).await
             })

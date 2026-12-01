@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.0-7-g64ab9e375-modified"
+    "version": "v0.31.0-18-ge419220fe-modified"
   },
   "servers": [
     {
@@ -2004,8 +2004,7 @@
         "type": "object",
         "title": "ExistingSsoCredential",
         "required": [
-          "id",
-          "email"
+          "id"
         ],
         "properties": {
           "id": {
@@ -2016,6 +2015,9 @@
             "type": "string"
           },
           "email": {
+            "type": "string"
+          },
+          "subject": {
             "type": "string"
           }
         }
@@ -2562,6 +2564,9 @@
           },
           "kind": {
             "$ref": "#/components/schemas/SsoProviderKind"
+          },
+          "supports_subject_matching": {
+            "type": "boolean"
           }
         }
       },

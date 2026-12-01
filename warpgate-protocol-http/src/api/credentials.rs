@@ -38,7 +38,8 @@ enum PasswordState {
 struct ExistingSsoCredential {
     id: Uuid,
     provider: Option<String>,
-    email: String,
+    email: Option<String>,
+    subject: Option<String>,
 }
 
 impl From<entities::SsoCredential::Model> for ExistingSsoCredential {
@@ -47,6 +48,7 @@ impl From<entities::SsoCredential::Model> for ExistingSsoCredential {
             id: credential.id,
             provider: credential.provider,
             email: credential.email,
+            subject: credential.subject,
         }
     }
 }

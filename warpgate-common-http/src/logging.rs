@@ -6,7 +6,8 @@ use poem::web::RemoteAddr;
 use poem::{Addr, Request};
 use tracing::*;
 use url::form_urlencoded;
-use warpgate_core::{Services, WarpgateServerHandle};
+use warpgate_common::UserSessionId;
+use warpgate_core::Services;
 
 use crate::request::trusted_client_ip;
 
@@ -59,25 +60,23 @@ pub async fn get_client_socket_addr(req: &Request, services: &Services) -> Optio
     ))
 }
 
+/// A `None` session or username is left out of the span
 pub async fn span_for_request(
     req: &Request,
     services: &Services,
-    handle: Option<&WarpgateServerHandle>,
-) -> poem::Result<Span> {
+    session: Option<UserSessionId>,
+    username: Option<&str>,
+) -> Span {
     let client_ip = get_client_ip(req, services)
         .await
         .unwrap_or_else(|| "<unknown>".into());
 
-    Ok(if let Some(handle) = handle {
-        let ss = handle.user_session_state().lock().await;
-        if let Some(ref user_info) = ss.user_info.clone() {
-            info_span!("HTTP", session=%handle.user_session_id(), session_username=%user_info.username, %client_ip)
-        } else {
-            info_span!("HTTP", session=%handle.user_session_id(), %client_ip)
-        }
-    } else {
-        info_span!("HTTP", %client_ip)
-    })
+    info_span!(
+        "HTTP",
+        session = session.map(field::display),
+        session_username = username.map(field::display),
+        %client_ip
+    )
 }
 
 /// The request URI for logs: a `warpgate-ticket` query value is a credential.
