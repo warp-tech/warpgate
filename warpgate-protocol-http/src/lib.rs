@@ -36,7 +36,7 @@ use warpgate_common_http::cluster_tls::{ClusterTlsConfigs, cluster_aware_tls_acc
 use warpgate_common_http::errors::render_errors;
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_common_http::logging::{
-    SpanIdentity, get_client_ip, log_request_error, log_request_result, span_for_request,
+    get_client_ip, log_request_error, log_request_result, span_for_request,
 };
 use warpgate_common_http::{
     HTTP2_MAX_CONCURRENT_STREAMS_PER_CONN, WARPGATE_PLAYGROUND_CSP, cluster_peer_extension,
@@ -58,7 +58,6 @@ use crate::middleware::{
     CookieHostMiddleware, SecurityHeadersMiddleware, TicketMiddleware, limit_request_body,
 };
 use crate::session::SessionStore;
-use crate::session_handle::warpgate_server_handle_for_request;
 use crate::session_storage::SharedSessionStorage;
 
 /// Where the admin API sits under `/@warpgate`
@@ -311,19 +310,12 @@ impl ProtocolServer for HTTPProtocolServer {
                     .clone();
 
                 let req = { sm.lock().await.process_request(req).await? };
-                let session = <&Session>::from_request_without_body(&req).await?;
-                let fallback = SpanIdentity {
-                    session: session.get_session_id(),
-                    username: session.get_auth().map(|auth| auth.username().clone()),
-                };
-                let handle = warpgate_server_handle_for_request(&req).await.ok();
-                let span = match handle {
-                    Some(ref handle) => {
-                        let handle = handle.lock().await;
-                        span_for_request(&req, ctx.services(), Some(&*handle), fallback).await?
-                    }
-                    None => span_for_request(&req, ctx.services(), None, fallback).await?,
-                };
+                // The user joins in `inject_request_authorization`, which can
+                // still reject the cookie
+                let session_id = <&Session>::from_request_without_body(&req)
+                    .await?
+                    .get_session_id();
+                let span = span_for_request(&req, ctx.services(), session_id, None).await;
 
                 ep.call(req).instrument(span).await
             })

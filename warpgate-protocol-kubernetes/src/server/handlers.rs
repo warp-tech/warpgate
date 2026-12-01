@@ -19,7 +19,7 @@ use warpgate_common::http_headers::may_forward_header;
 use warpgate_common::{KubernetesImpersonation, TargetKubernetesOptions, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::logging::{
-    SpanIdentity, get_client_ip, log_request_error, log_request_result, span_for_request,
+    get_client_ip, log_request_error, log_request_result, span_for_request,
 };
 use warpgate_common_http::{
     UpstreamBody, buffer_response, is_same_authority_location, passthrough_accept_encoding,
@@ -260,15 +260,14 @@ pub async fn handle_api_request(
         return Err(unauthorized());
     }
 
-    let (user_session_id, log_span) = {
-        // The user info is already on the session: it is set when the session is
-        // registered, before its authorization is resolved.
-        let handle = handle.lock().await;
-        (
-            handle.user_session_id(),
-            span_for_request(req, ctx.services(), Some(&*handle), SpanIdentity::default()).await?,
-        )
-    };
+    let user_session_id = handle.lock().await.user_session_id();
+    let log_span = span_for_request(
+        req,
+        ctx.services(),
+        Some(user_session_id),
+        Some(admitted.user_info().username.as_str()),
+    )
+    .await;
 
     async {
         let response = async {
