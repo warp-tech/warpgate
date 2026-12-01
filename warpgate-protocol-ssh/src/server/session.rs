@@ -75,9 +75,11 @@ const DISCONNECT_NOTICE_GAP: Duration = Duration::from_secs(1);
 /// Output deferred on an unanswered open keeps outbound slots from the other
 /// channels
 const SERVER_CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
-/// Target-requested channel opens that may await the client at once. More are
-/// refused
-const MAX_PENDING_SERVER_CHANNEL_OPENS: usize = 64;
+/// Channel opens that may be unanswered at once, counted separately for each
+/// direction. More are refused. Client opens held while the target session
+/// does not exist count as pending: nothing else bounds them, since the menu
+/// and the approval wait can last as long as the client keeps them busy
+const MAX_PENDING_CHANNEL_OPENS: usize = 64;
 
 #[allow(clippy::large_enum_variant)]
 enum TargetSelection {
@@ -623,7 +625,7 @@ impl ServerSession {
         + Send
         + 'static,
     ) {
-        if self.channels.pending_server_opens() >= MAX_PENDING_SERVER_CHANNEL_OPENS {
+        if self.channels.pending_server_opens() >= MAX_PENDING_CHANNEL_OPENS {
             warn!(channel=%id, "Too many channel opens awaiting the client, refusing");
             let _ = self.send_command(RCCommand::Channel(id, ChannelOperation::Close));
             return;
@@ -1191,6 +1193,9 @@ impl ServerSession {
             }
 
             ServerHandlerEvent::ChannelOpenSession(server_channel_id, reply) => {
+                if !self.admit_client_open(server_channel_id) {
+                    return Ok(());
+                }
                 info!(channel=%server_channel_id.0, "Opening session channel");
                 self._channel_open(
                     server_channel_id,
@@ -1734,6 +1739,9 @@ impl ServerSession {
         recording: TrafficRecording,
         open_handle: ChannelOpenHandle,
     ) {
+        if !self.admit_client_open(channel) {
+            return;
+        }
         // Unlike a session channel — whose later shell/exec/subsystem request
         // dials the target — a direct channel is the whole interaction, so the
         // connection must be initiated here.
@@ -1749,6 +1757,20 @@ impl ServerSession {
             return;
         }
         self._channel_open(channel, operation, Some(recording), open_handle);
+    }
+
+    /// Whether another client channel open may be taken on. A refused open's
+    /// handle is dropped by the caller, which rejects it
+    fn admit_client_open(&self, channel: ServerChannelId) -> bool {
+        let held = match &self.target_session {
+            TargetSessionState::Awaiting { direct_opens, .. } => direct_opens.len(),
+            TargetSessionState::Stamped(_) => 0,
+        };
+        if held + self.channels.pending_client_opens() >= MAX_PENDING_CHANNEL_OPENS {
+            warn!(%channel, "Too many channel opens awaiting the target, refusing");
+            return false;
+        }
+        true
     }
 
     /// Forward the client's channel open to the target without waiting for

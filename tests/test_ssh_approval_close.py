@@ -5,9 +5,11 @@ import os
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from uuid import uuid4
 
+import paramiko
 import pytest
 
 from .api_client import admin_client, sdk
@@ -356,6 +358,54 @@ class Test:
             # The node has to still be serving after the burst.
             with admin_client(url) as api:
                 api.get_session_approvals()
+
+    def test_port_forwards_held_for_approval_are_capped(
+        self,
+        processes: ProcessManager,
+        wg_c_ed25519_pubkey: Path,
+        timeout,
+        shared_wg: WarpgateProcess,
+    ):
+        # A held forward stays unanswered until the target session exists, so
+        # nothing but the cap stops a client from parking them by the
+        # thousand for the whole approval window
+        url, user, target = _held_ssh_target(processes, wg_c_ed25519_pubkey, shared_wg)
+        transport = paramiko.Transport(("localhost", shared_wg.ssh_port))
+        try:
+            transport.connect(
+                username=f"{user.username}#{target.name}",
+                pkey=paramiko.Ed25519Key.from_private_key_file("ssh-keys/id_ed25519"),
+            )
+            opened = []
+
+            def open_forward():
+                opened.append(
+                    transport.open_channel(
+                        "direct-tcpip", ("localhost", 22), ("127.0.0.1", 1), timeout=timeout
+                    )
+                )
+
+            held = [threading.Thread(target=open_forward) for _ in range(64)]
+            for t in held:
+                t.start()
+
+            with admin_client(url) as api:
+                approval = wait_for_pending_approval(api, target.name, user.username)
+                time.sleep(2)
+                with pytest.raises(paramiko.ChannelException):
+                    transport.open_channel(
+                        "direct-tcpip", ("localhost", 22), ("127.0.0.1", 1), timeout=timeout
+                    )
+                api.approve_session(
+                    approval.id,
+                    sdk.ApproveSessionRequest(scope=sdk.ApprovalScope.ONCE, target=approval.target),
+                )
+
+            for t in held:
+                t.join(timeout=timeout)
+            assert len(opened) == 64
+        finally:
+            transport.close()
 
     def test_a_held_session_outlives_the_inactivity_timeout(
         self,
