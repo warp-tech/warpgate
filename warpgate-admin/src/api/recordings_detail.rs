@@ -284,7 +284,7 @@ async fn next_retained(receiver: &mut broadcast::Receiver<LiveChunk>) -> Option<
     loop {
         match receiver.recv().await {
             Ok(chunk) => return Some(chunk),
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
             Err(broadcast::error::RecvError::Closed) => return None,
         }
     }

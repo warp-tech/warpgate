@@ -23,6 +23,7 @@ use super::limited_json::LimitedJson;
 pub struct Api;
 
 /// correctly deserialize Option<Option<>> (x?: T|null)
+#[allow(clippy::option_option)]
 fn parse_nullable<T: ParseFromJSON>(value: Option<Value>) -> ParseResult<Option<Option<T>>> {
     Ok(match value {
         None => None,
@@ -283,6 +284,7 @@ impl Audited for Audit<'_> {
 }
 
 #[derive(Serialize, Object)]
+#[allow(clippy::option_option)]
 struct ParameterUpdate {
     pub allow_own_credential_management: Option<bool>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
@@ -444,7 +446,7 @@ enum TestRecordingsStorageResponse {
 impl Api {
     #[oai(path = "/parameters", method = "get", operation_id = "get_parameters")]
     async fn api_get(&self, admin: AdminContext) -> Result<GetParametersResponse, WarpgateError> {
-        let mut values = ParameterValues::stored(&*admin.parameters().await?)?;
+        let mut values = ParameterValues::stored(admin.parameters().await?)?;
         values.redact();
         Ok(GetParametersResponse::Ok(Json(values)))
     }
@@ -663,7 +665,7 @@ impl Api {
                 Ok(storage) => storage.test().await.err().map(|e| e.to_string()),
                 Err(e) => Some(e.to_string()),
             },
-            RecordingsStorageConfig::Azure(azure) => match AzureBlobStorage::new(&azure).await {
+            RecordingsStorageConfig::Azure(azure) => match AzureBlobStorage::new(&azure) {
                 Ok(storage) => storage.test().await.err().map(|e| e.to_string()),
                 Err(e) => Some(e.to_string()),
             },

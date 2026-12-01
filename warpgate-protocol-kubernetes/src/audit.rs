@@ -209,7 +209,7 @@ fn parse_node_proxy_path(api_path: &str) -> Option<Vec<String>> {
 ///
 /// The API server matches `false` with Go's `strings.EqualFold`, which also
 /// accepts `ſ` for `s`. `to_uppercase` folds the same way.
-pub(crate) fn parse_bool(value: &str) -> bool {
+pub fn parse_bool(value: &str) -> bool {
     value != "0" && value.to_uppercase() != "FALSE"
 }
 
@@ -354,8 +354,7 @@ pub fn classify_node_run(
     // The kubelet runs the first `cmd`, split on single spaces with no quoting.
     let cmd = query_pairs(query)
         .find(|(key, _)| key == "cmd")
-        .map(|(_, value)| value)
-        .unwrap_or_default();
+        .map_or_default(|(_, value)| value);
 
     Some(StreamOperation {
         pod: PodRef {

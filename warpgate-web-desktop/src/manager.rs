@@ -134,9 +134,9 @@ async fn connect(
             // degrade it.
             (
                 warpgate_protocol_vnc::connect(
-                    admitted.narrow()?,
+                    &admitted.narrow()?,
                     services.secret_backends.clone(),
-                )?,
+                ),
                 false,
             )
         }
@@ -147,7 +147,7 @@ async fn connect(
                 admitted.narrow()?,
                 size.unwrap_or(warpgate_protocol_rdp::DEFAULT_SIZE),
                 services.secret_backends.clone(),
-            )?;
+            );
             // The RDP helper only ever emits raw BGRA.
             (handles, true)
         }

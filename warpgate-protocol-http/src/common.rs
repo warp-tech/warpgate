@@ -648,18 +648,15 @@ pub async fn inject_request_authorization<E: Endpoint + 'static>(
     };
 
     if let Some(auth) = auth {
-        // The outer span takes the user and session from this node's live
-        // session handle. A node that has none for this browser session
-        // still logs both
+        // The only place the user enters the request's log span: before this
+        // point the cookie may still be rejected
         let span = match &auth {
             RequestAuthorization::UserToken { username, .. } => {
                 tracing::info_span!("API token", session_username = %username)
             }
-            RequestAuthorization::Session(auth) => tracing::info_span!(
-                "Session",
-                session = session.get_session_id().map(|id| id.to_string()),
-                session_username = %auth.username(),
-            ),
+            RequestAuthorization::Session(auth) => {
+                tracing::info_span!("Session", session_username = %auth.username())
+            }
             RequestAuthorization::AdminToken | RequestAuthorization::ClusterPeer => {
                 tracing::Span::none()
             }

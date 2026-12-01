@@ -364,7 +364,7 @@ impl ServerSession {
     }
 
     /// Wait for approval in a background task, report back via Event::AdminApprovalResolved
-    fn spawn_admin_approval_gate(&mut self, authorization: TargetAuthorization<TargetSSHOptions>) {
+    fn spawn_admin_approval_gate(&self, authorization: TargetAuthorization<TargetSSHOptions>) {
         let services = self.services.clone();
         let session_id = self.id;
         let remote_ip = self.remote_address.ip();

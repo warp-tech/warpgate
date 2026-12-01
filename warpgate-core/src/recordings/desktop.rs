@@ -198,7 +198,7 @@ fn take_dirty_region(st: &mut RecorderState, out: &mut Vec<u8>) -> Option<Rect> 
 /// Keys and pasted text are what a viewer enters a password with, so neither is kept while
 /// the target is at its sign-in screen. Pasted text is otherwise always audited; keys only
 /// when keyboard recording is on.
-fn records_input(input: &DesktopInput, record_keyboard: bool, at_logon_screen: bool) -> bool {
+const fn records_input(input: &DesktopInput, record_keyboard: bool, at_logon_screen: bool) -> bool {
     match input {
         DesktopInput::Key { .. } => record_keyboard && !at_logon_screen,
         DesktopInput::Clipboard(_) => !at_logon_screen,

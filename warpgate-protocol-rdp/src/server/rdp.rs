@@ -616,7 +616,7 @@ const fn wheel_notches(value: i16) -> i16 {
 
 /// Bit index of `button` in the viewer-side button mask (matches the browser's
 /// `MouseEvent.buttons` order).
-fn button_bit(button: MouseButton) -> u8 {
+const fn button_bit(button: MouseButton) -> u8 {
     match button {
         MouseButton::Left => 0,
         MouseButton::Middle => 1,

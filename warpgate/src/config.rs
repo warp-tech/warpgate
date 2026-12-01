@@ -16,7 +16,7 @@ pub fn load_config(params: &GlobalParams, secure: bool) -> Result<WarpgateConfig
     let mut store: yaml_serde::Value =
         match yaml_serde::from_str(&text).context("Could not parse YAML")? {
             // An empty file loads as an empty config, not as null.
-            yaml_serde::Value::Null => yaml_serde::Value::Mapping(Default::default()),
+            yaml_serde::Value::Null => yaml_serde::Value::Mapping(yaml_serde::Mapping::default()),
             value => value,
         };
 

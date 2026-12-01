@@ -155,7 +155,7 @@ fn format_web_auth_instructions(login_url: Option<Url>, identification_string: &
         .map(|c| c.to_string())
         .collect::<Vec<_>>()
         .join(" ");
-    let url_line = login_url.map(|u| format!("{u}\n")).unwrap_or_default();
+    let url_line = login_url.map_or_default(|u| format!("{u}\n"));
     format!(
         "-----------------------------------------------------------------------\n\
          Please verify the SSH authentication request in your browser.\n\
@@ -172,7 +172,7 @@ fn public_key_credential(key: &PublicKey) -> AuthCredential {
     }
 }
 
-fn reject_with_allowed_auth_methods(allowed_auth_methods: MethodSet) -> Auth {
+const fn reject_with_allowed_auth_methods(allowed_auth_methods: MethodSet) -> Auth {
     Auth::Reject {
         proceed_with_methods: Some(allowed_auth_methods),
         partial_success: false,

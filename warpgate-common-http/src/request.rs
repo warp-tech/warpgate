@@ -29,9 +29,7 @@ fn last_forwarded_value<'a>(req: &'a Request, name: &HeaderName) -> Option<&'a s
 }
 
 pub fn trusted_host_header(should_trust_x_forwarded: bool, req: &Request) -> Option<String> {
-    if should_trust_x_forwarded
-        && let Some(host) = last_forwarded_value(req, &X_FORWARDED_HOST)
-    {
+    if should_trust_x_forwarded && let Some(host) = last_forwarded_value(req, &X_FORWARDED_HOST) {
         return Some(host.to_string());
     }
 
@@ -65,8 +63,8 @@ pub fn trusted_client_ip(
     {
         Some(ip.to_string())
     } else if trust_x_forwarded
-        && let Some(ip) = last_forwarded_value(req, &X_FORWARDED_FOR)
-            .and_then(|ip| ip.parse::<IpAddr>().ok())
+        && let Some(ip) =
+            last_forwarded_value(req, &X_FORWARDED_FOR).and_then(|ip| ip.parse::<IpAddr>().ok())
     {
         Some(ip.to_string())
     } else {

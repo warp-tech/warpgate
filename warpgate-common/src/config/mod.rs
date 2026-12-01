@@ -71,7 +71,9 @@ pub struct UserTotpCredential {
 #[derive(Debug, Clone, PartialEq, Eq, Object)]
 pub struct UserSsoCredential {
     pub provider: Option<String>,
-    pub email: String,
+    pub email: Option<String>,
+    /// The IdP's `sub` claim, matched when the provider has `match_by: subject`
+    pub subject: Option<String>,
 }
 
 impl UserAuthCredential {
@@ -87,6 +89,7 @@ impl UserAuthCredential {
 }
 
 /// Coerce [] to None
+#[allow(clippy::ref_option)] // serde's skip_serializing_if signature
 fn credential_entry_is_unset(entry: &Option<Vec<CredentialKind>>) -> bool {
     entry.as_ref().is_none_or(Vec::is_empty)
 }

@@ -108,12 +108,12 @@ impl ResponseError for MfaSetupRequiredError {
     where
         Self: std::error::Error + Send + Sync + 'static,
     {
-        let mut response = if !self.should_redirect {
+        let mut response = if self.should_redirect {
+            Redirect::temporary("/@warpgate#/mfa-setup").into_response()
+        } else {
             Response::builder()
                 .status(StatusCode::FORBIDDEN)
                 .body("MFA setup required")
-        } else {
-            Redirect::temporary("/@warpgate#/mfa-setup").into_response()
         };
         response.headers_mut().insert(
             MFA_SETUP_REQUIRED_HEADER.clone(),

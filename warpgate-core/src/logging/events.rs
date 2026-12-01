@@ -341,9 +341,8 @@ pub enum AuditEvent {
     },
 }
 
-/// A permanent grant logs no `expires_at` field
-fn rfc3339(time: Option<OffsetDateTime>) -> Option<String> {
-    time.map(|time| time.format(&Rfc3339).unwrap_or_else(|_| time.to_string()))
+fn rfc3339(time: OffsetDateTime) -> String {
+    time.format(&Rfc3339).unwrap_or_else(|_| time.to_string())
 }
 
 impl AuditEvent {
@@ -435,7 +434,7 @@ impl AuditEvent {
                     grantee_username = %grantee_username,
                     role_id = %role_id,
                     role_name = %role_name,
-                    expires_at = rfc3339(*expires_at),
+                    expires_at = expires_at.map(rfc3339),
                         related_users = %format_related_ids(&[*grantee_id, *actor_user_id]),
                     ?related_access_roles,
                     "Granted access role"
@@ -517,7 +516,7 @@ impl AuditEvent {
                     grantee_username = %grantee_username,
                     role_id = %role_id,
                     role_name = %role_name,
-                    expires_at = rfc3339(*expires_at),
+                    expires_at = expires_at.map(rfc3339),
                     revocation_cleared,
                     related_users = %format_related_ids(&[*grantee_id, *actor_user_id]),
                     related_access_roles = %format_related_ids(&[*role_id]),

@@ -202,13 +202,13 @@ impl TargetAuthorization {
         target: Target,
         ticket_id: Option<Uuid>,
         protocol: Protocol,
-    ) -> Result<Self, WarpgateError> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             user_info,
             target: SpecificTarget::any(target),
             protocol,
             ticket_id,
-        })
+        }
     }
 
     pub fn narrow<O: TargetOptionsVariant>(self) -> Result<TargetAuthorization<O>, WarpgateError> {
@@ -235,7 +235,7 @@ impl<O> TargetAuthorization<O> {
         &self.target
     }
 
-    pub fn specific_target(&self) -> &SpecificTarget<O> {
+    pub const fn specific_target(&self) -> &SpecificTarget<O> {
         &self.target
     }
 
@@ -349,11 +349,11 @@ pub struct ValidatedTicket {
 }
 
 impl ValidatedTicket {
-    pub fn id(&self) -> Uuid {
+    pub const fn id(&self) -> Uuid {
         self.id
     }
 
-    pub fn user_info(&self) -> &AuthStateUserInfo {
+    pub const fn user_info(&self) -> &AuthStateUserInfo {
         self.authorization.user_info()
     }
 
