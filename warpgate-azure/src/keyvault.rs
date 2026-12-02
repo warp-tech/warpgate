@@ -117,12 +117,32 @@ impl SecretResolver for KeyVaultBackend {
             _ => SecretError::Backend(format!("Key Vault read {}: {e}", reference.path)),
         })?;
 
-        secret
-            .value
-            .map(Secret::new)
-            .ok_or_else(|| SecretError::NotFound {
-                path: reference.path.clone(),
-            })
+        let value = secret.value.ok_or_else(|| SecretError::NotFound {
+            path: reference.path.clone(),
+        })?;
+        match &reference.field {
+            None => Ok(Secret::new(value)),
+            Some(field) => json_field(reference, &value, field).map(Secret::new),
+        }
+    }
+}
+
+/// `#field` reads one field of a secret whose value is a JSON object, the way
+/// Vault reads one field of a KV entry.
+fn json_field(reference: &SecretRef, value: &str, field: &str) -> Result<String, SecretError> {
+    let object: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(value).map_err(|_| {
+            SecretError::Backend(format!(
+                "Key Vault secret {} is not a JSON object, so it has no field {field:?}",
+                reference.path
+            ))
+        })?;
+    match object.get(field) {
+        Some(serde_json::Value::String(s)) => Ok(s.clone()),
+        Some(other) => Ok(other.to_string()),
+        None => Err(SecretError::NotFound {
+            path: format!("{}#{field}", reference.path),
+        }),
     }
 }
 
@@ -132,13 +152,10 @@ async fn timed<T>(request: impl Future<Output = T>) -> Result<T, SecretError> {
         .map_err(|_| SecretError::Backend("Key Vault did not answer in time".into()))
 }
 
-/// `name[/version]`, without a field. Both are interpolated into the request
-/// path, so they are held to the characters Key Vault allows.
+/// `name[/version]`. Both are interpolated into the request path, so they are
+/// held to the characters Key Vault allows.
 fn secret_location(reference: &SecretRef) -> Result<(&str, Option<&str>), SecretError> {
     let invalid = || SecretError::InvalidRef(reference.to_string());
-    if reference.field.is_some() {
-        return Err(invalid());
-    }
     let (name, version) = match reference.path.split_once('/') {
         Some((name, version)) => (name, Some(version)),
         None => (&*reference.path, None),
@@ -176,9 +193,33 @@ mod tests {
     }
 
     #[test]
-    fn vault_shaped_or_unsafe_references_are_rejected() {
+    fn a_field_names_a_json_member() {
+        assert_eq!(
+            location("secret://kv/db#password").unwrap(),
+            ("db".into(), None)
+        );
+        let r: SecretRef = "secret://kv/db#password".parse().unwrap();
+        let value = r#"{"password":"hunter2","port":5432}"#;
+        assert_eq!(json_field(&r, value, "password").unwrap(), "hunter2");
+        assert_eq!(json_field(&r, value, "port").unwrap(), "5432");
+        assert!(matches!(
+            json_field(&r, value, "user"),
+            Err(SecretError::NotFound { path }) if path == "db#user"
+        ));
+        for not_an_object in ["hunter2", "[1]", "\"s\""] {
+            assert!(
+                matches!(
+                    json_field(&r, not_an_object, "password"),
+                    Err(SecretError::Backend(_))
+                ),
+                "{not_an_object}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsafe_references_are_rejected() {
         for raw in [
-            "secret://kv/db-password#field",
             "secret://kv/db/v1/extra",
             "secret://kv/db_password",
             "secret://kv/db.password",
