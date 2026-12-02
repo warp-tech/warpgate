@@ -462,6 +462,72 @@ mod tests {
         assert!(matches!(refused, Err(WarpgateError::UserSessionEnded)));
     }
 
+    /// A user in `log.exclude_users` leaves no session behind once it ends;
+    /// everyone else's stays, ended
+    #[tokio::test]
+    async fn an_excluded_users_session_is_deleted_when_it_ends() {
+        let db = test_db().await;
+        let state = test_state(&db);
+        crate::logging::set_excluded_users(&["robot".to_owned()]);
+
+        let mut ids = vec![];
+        for name in ["robot", "alice"] {
+            let handle = State::register_nonlocal_user_session(
+                &state,
+                Protocol::Http,
+                UserSessionStateInit {
+                    remote_address: None,
+                    handle: Box::new(TestHandle),
+                },
+            )
+            .await
+            .unwrap();
+            let user_info = AuthStateUserInfo {
+                id: UserId(Uuid::new_v4()),
+                username: name.into(),
+            };
+            let handle = handle.lock().await;
+            handle.set_user_info(user_info.clone()).await.unwrap();
+            handle
+                .start_target_session(crate::TargetAuthorization::for_test(
+                    user_info,
+                    target(),
+                    Protocol::Http,
+                ))
+                .await
+                .unwrap();
+            ids.push(handle.user_session_id());
+        }
+        for id in &ids {
+            crate::user_sessions::mark_ended_including_target_sessions(&db, *id)
+                .await
+                .unwrap();
+        }
+
+        assert!(
+            UserSession::Entity::find_by_id(ids[0])
+                .one(&db)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            TargetSession::Entity::find()
+                .filter(TargetSession::Column::UserSessionId.eq(ids[0]))
+                .one(&db)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let kept = UserSession::Entity::find_by_id(ids[1])
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(kept.ended.is_some());
+        crate::logging::set_excluded_users(&[]);
+    }
+
     /// Whichever of opening a target session and ending its user session wins,
     /// no target session is left open under the ended user session.
     #[tokio::test]

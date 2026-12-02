@@ -924,6 +924,14 @@ pub struct LogConfig {
 
     #[serde(default)]
     pub format: LogFormat,
+
+    /// Usernames whose sessions and actions are not recorded: no session
+    /// record is kept once the session ends, and their log and audit entries
+    /// are not stored or forwarded to `send_to`. For service accounts, such as
+    /// automation that signs in often and would only fill the session list.
+    /// Recordings of an excluded user's sessions are not kept either.
+    #[serde(default)]
+    pub exclude_users: Vec<String>,
 }
 
 impl Default for LogConfig {
@@ -933,6 +941,7 @@ impl Default for LogConfig {
             audit_retention: _default_audit_retention(),
             send_to: None,
             format: LogFormat::default(),
+            exclude_users: vec![],
         }
     }
 }
