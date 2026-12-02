@@ -11,7 +11,7 @@ use rsasl::prelude::{Mechname, SASLClient};
 use tokio::net::TcpStream;
 use tracing::{debug, info, warn};
 use warpgate_common::{SecretResolver, TargetPostgresOptions, WarpgateError};
-use warpgate_core::AdmittedTarget;
+use warpgate_core::{AdmittedTarget, DATABASE_TARGET_CONNECT_TIMEOUT};
 use warpgate_tls::{ClientTlsStream, TlsMode, configure_tls_connector};
 
 use crate::error::PostgresError;
@@ -54,6 +54,19 @@ impl Write for SaslBufferWriter<'_> {
 }
 
 impl PostgresClient {
+    pub async fn connect(
+        admitted: AdmittedTarget<TargetPostgresOptions>,
+        options: ConnectionOptions,
+        secrets: &dyn SecretResolver,
+    ) -> Result<Self, PostgresError> {
+        tokio::time::timeout(
+            DATABASE_TARGET_CONNECT_TIMEOUT,
+            Self::connect_unbounded(admitted, options, secrets),
+        )
+        .await
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
+    }
+
     /// Opens a TCP connection to the target and negotiates TLS according to
     /// the target's TLS mode, without sending a startup message.
     async fn open_stream(
@@ -115,7 +128,7 @@ impl PostgresClient {
         Ok(stream)
     }
 
-    pub async fn connect(
+    async fn connect_unbounded(
         admitted: AdmittedTarget<TargetPostgresOptions>,
         options: ConnectionOptions,
         secrets: &dyn SecretResolver,
@@ -146,7 +159,7 @@ impl PostgresClient {
             warpgate_common::DatabaseTargetAuth::IamRole(_) => {
                 warpgate_aws::generate_rds_auth_token(&target.host, target.port, &target.username)
                     .await
-                    .map_err(WarpgateError::Aws)?
+                    .map_err(|e| WarpgateError::Aws(e.into()))?
             }
         };
 
@@ -308,7 +321,12 @@ impl PostgresClient {
         secret_key: SecretKey,
     ) -> Result<(), PostgresError> {
         let ctx = DecodeContext::new(ProtocolVersion::PROTOCOL3_2);
-        let mut stream = Self::open_stream(target, &ctx).await?;
+        let mut stream = tokio::time::timeout(
+            DATABASE_TARGET_CONNECT_TIMEOUT,
+            Self::open_stream(target, &ctx),
+        )
+        .await
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
         stream.push(CancelRequest::new(pid, secret_key))?;
         stream.flush().await?;
         Ok(())
@@ -328,5 +346,33 @@ impl PostgresClient {
         self.stream.push(message)?;
         self.stream.flush().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PLAIN would hand the target the password itself, on whatever
+    /// transport the target negotiated.
+    #[test]
+    fn sasl_never_selects_a_password_revealing_mechanism() {
+        let client = || {
+            SASLClient::new(
+                SASLConfig::with_credentials(None, "user".into(), "password".into()).unwrap(),
+            )
+        };
+        assert!(
+            client()
+                .start_suggested(&[Mechname::parse(b"PLAIN").unwrap()])
+                .is_err()
+        );
+        let session = client()
+            .start_suggested(&[
+                Mechname::parse(b"PLAIN").unwrap(),
+                Mechname::parse(b"SCRAM-SHA-256").unwrap(),
+            ])
+            .unwrap();
+        assert_eq!(session.get_mechname().as_str(), "SCRAM-SHA-256");
     }
 }

@@ -10,14 +10,13 @@ use time::OffsetDateTime;
 use tokio::sync::broadcast;
 use tracing::{debug, info};
 use url::Url;
-use uuid::Uuid;
 
 use super::{
     ApprovalKind, AuthCredential, CredentialKind, CredentialPolicy, CredentialPolicyResponse,
     StoredCredential, ValidCredential,
 };
 use crate::helpers::logging::format_related_ids;
-use crate::{Protocol, User, UserSessionId, WarpgateError};
+use crate::{Protocol, User, UserId, UserSessionId, WarpgateError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthResult {
@@ -79,7 +78,7 @@ impl SubmitOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthStateUserInfo {
-    pub id: Uuid,
+    pub id: UserId,
     pub username: String,
 }
 
@@ -185,15 +184,15 @@ impl WebApprovalIdentity {
         HEXLOWER.encode(&sha2::Sha256::digest(&bytes))
     }
 
-    pub fn kind(&self) -> ApprovalKind {
+    pub const fn kind(&self) -> ApprovalKind {
         self.kind
     }
 
-    pub fn remote_ip(&self) -> IpAddr {
+    pub const fn remote_ip(&self) -> IpAddr {
         self.remote_ip
     }
 
-    pub fn protocol(&self) -> Protocol {
+    pub const fn protocol(&self) -> Protocol {
         self.protocol
     }
 
@@ -201,7 +200,7 @@ impl WebApprovalIdentity {
         &self.username
     }
 
-    pub fn other_credentials(&self) -> &StoredCredentials {
+    pub const fn other_credentials(&self) -> &StoredCredentials {
         &self.other_credentials
     }
 }
@@ -241,11 +240,11 @@ impl WebApprovalMatchKey {
         })
     }
 
-    pub fn identity(&self) -> &WebApprovalIdentity {
+    pub const fn identity(&self) -> &WebApprovalIdentity {
         &self.identity
     }
 
-    pub fn scope(&self) -> &WebApprovalScopeKey {
+    pub const fn scope(&self) -> &WebApprovalScopeKey {
         &self.scope
     }
 }
@@ -538,6 +537,8 @@ impl AuthState {
 
 #[cfg(test)]
 mod tests {
+    use uuid::Uuid;
+
     use super::*;
     use crate::Secret;
     use crate::auth::{StoredCredentialFingerprint, StoredCredentialKind};
@@ -651,7 +652,7 @@ mod tests {
             UserSessionId(Uuid::new_v4()),
             None,
             AuthStateUserInfo {
-                id: Uuid::new_v4(),
+                id: UserId(Uuid::new_v4()),
                 username: "alice".into(),
             },
             Protocol::Ssh,
@@ -675,6 +676,7 @@ mod tests {
         assert!(outcome.is_valid());
         assert!(matches!(outcome.result(), AuthResult::Accepted { .. }));
         assert!(matches!(state.verify(), AuthResult::Accepted { .. }));
+        assert!(outcome.into_accepted().is_ok());
     }
 
     #[tokio::test]
@@ -714,16 +716,6 @@ mod tests {
         let rejection = outcome.into_accepted().unwrap_err();
         assert!(rejection.credential_rejected);
         assert!(matches!(rejection.state, AuthResult::Accepted { .. }));
-    }
-
-    #[tokio::test]
-    async fn into_accepted_yields_user_only_on_valid_success() {
-        let mut state = make_state(&[CredentialKind::Password]);
-        let outcome = state
-            .submit_credential(password(), |_, _| async { Ok(Some(stored_credential(1))) })
-            .await
-            .unwrap();
-        assert!(outcome.into_accepted().is_ok());
     }
 
     #[tokio::test]

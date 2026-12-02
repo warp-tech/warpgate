@@ -21,7 +21,7 @@ fn needs_web_approval(state: &AuthState) -> bool {
     )
 }
 
-pub(crate) async fn try_web_approval_bypass(
+pub async fn try_web_approval_bypass(
     db: &DatabaseConnection,
     cluster: &Arc<Cluster>,
     state_arc: &Arc<Mutex<AuthState>>,
@@ -101,7 +101,7 @@ impl Services {
         &self,
         row: &SessionApprovalRequest::Model,
     ) -> Result<bool, WarpgateError> {
-        let RowState::Decided(decision) = row_state(row)? else {
+        let RowState::Decided(decision) = row_state(row) else {
             return Ok(false);
         };
         let consumed =
@@ -152,7 +152,7 @@ impl Services {
     }
 }
 
-pub(crate) async fn advertise_user_request(
+pub async fn advertise_user_request(
     db: &DatabaseConnection,
     node_id: NodeId,
     state_arc: &Arc<Mutex<AuthState>>,

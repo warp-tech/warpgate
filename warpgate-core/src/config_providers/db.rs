@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use data_encoding::BASE64;
-use sea_orm::sea_query::{Expr, Func, IntoIden, Query};
+use sea_orm::sea_query::{Expr, ExprTrait, Func, IntoIden, Query};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection,
     EntityTrait, ModelTrait, QueryFilter, QueryOrder, Set,
@@ -11,13 +11,13 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 use warpgate_common::auth::{
     AllCredentialsPolicy, AnySingleCredentialPolicy, AuthCredential, CredentialKind,
-    CredentialPolicy, MfaEnforcementPolicy, PerProtocolCredentialPolicy, StoredCredential,
-    StoredCredentialFingerprint, StoredCredentialKind,
+    CredentialPolicy, MfaEnforcementPolicy, PerProtocolCredentialPolicy, SsoIdentity,
+    StoredCredential, StoredCredentialFingerprint, StoredCredentialKind,
 };
 use warpgate_common::helpers::hash::{hash_secret, verify_password_hash};
 use warpgate_common::helpers::otp::verify_totp;
 use warpgate_common::{
-    Protocol, Target, User, UserAuthCredential, UserPublicKeyCredential,
+    Protocol, Target, TargetId, User, UserAuthCredential, UserId, UserPublicKeyCredential,
     UserRequireCredentialsPolicy, UserSsoCredential, WarpgateError,
 };
 use warpgate_db_entities as entities;
@@ -61,11 +61,33 @@ trait SelectExists {
 impl SelectExists for sea_orm::sea_query::SelectStatement {
     async fn exists(&mut self, db: &DatabaseConnection) -> Result<bool, WarpgateError> {
         self.expr(Expr::val(1)).limit(1);
-        Ok(db
-            .query_one(db.get_database_backend().build(&*self))
-            .await?
-            .is_some())
+        Ok(db.query_one(&*self).await?.is_some())
     }
+}
+
+/// Whether an active role assignment grants the user the target.
+pub(super) async fn has_role_access(
+    db: &DatabaseConnection,
+    user_id: UserId,
+    target_id: TargetId,
+) -> Result<bool, WarpgateError> {
+    active_role_assignment_query()
+        .and_where(
+            Expr::col((
+                entities::UserRoleAssignment::Entity,
+                entities::UserRoleAssignment::Column::UserId,
+            ))
+            .eq(user_id),
+        )
+        .and_where(
+            Expr::col((
+                entities::TargetRoleAssignment::Entity,
+                entities::TargetRoleAssignment::Column::TargetId,
+            ))
+            .eq(target_id),
+        )
+        .exists(db)
+        .await
 }
 
 /// What one reconcile did, for the caller's log line.
@@ -75,10 +97,31 @@ struct SshKeySync {
     removed: usize,
 }
 
+fn desired_ldap_ssh_keys(
+    ldap_user: Option<&warpgate_ldap::LdapUser>,
+) -> Result<HashSet<String>, WarpgateError> {
+    // Normalised so a key that differs only by its comment is the same key
+    let mut desired = HashSet::new();
+    // Deleted/moved user should have their LDAP-backed keys removed asap
+    for ssh_key in ldap_user.into_iter().flat_map(|u| &u.ssh_public_keys) {
+        let ssh_key = ssh_key.trim();
+        if ssh_key.is_empty() {
+            continue;
+        }
+        if let Ok(mut key) = russh::keys::PublicKey::from_openssh(ssh_key) {
+            key.set_comment("");
+            desired.insert(key.to_openssh().map_err(russh::keys::Error::from)?);
+        } else {
+            warn!("Invalid SSH key from LDAP: {}", ssh_key);
+        }
+    }
+    Ok(desired)
+}
+
 /// LDAP keys need reconcillation because key IDs are used for approval bypass matching
 async fn reconcile_ldap_ssh_keys(
     db: &DatabaseConnection,
-    user_id: Uuid,
+    user_id: UserId,
     desired: HashSet<String>,
 ) -> Result<SshKeySync, WarpgateError> {
     let existing = entities::PublicKeyCredential::Entity::find()
@@ -128,6 +171,33 @@ async fn reconcile_ldap_ssh_keys(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LdapKeySync {
+    Always,
+    OnMiss,
+}
+
+async fn stored_public_key(
+    db: &DatabaseConnection,
+    user: &entities::User::Model,
+    openssh_public_key: &str,
+) -> Result<Option<StoredCredential>, WarpgateError> {
+    Ok(user
+        .find_related(entities::PublicKeyCredential::Entity)
+        .order_by_asc(entities::PublicKeyCredential::Column::Id)
+        .all(db)
+        .await?
+        .into_iter()
+        .find(|c| c.openssh_public_key == openssh_public_key)
+        .map(|c| {
+            StoredCredential::new(
+                StoredCredentialKind::PublicKey,
+                c.id,
+                StoredCredentialFingerprint::of_stored_verifier(c.openssh_public_key.as_bytes()),
+            )
+        }))
+}
+
 impl DatabaseConfigProvider {
     pub fn new(db: &DatabaseConnection) -> Self {
         Self { db: db.clone() }
@@ -136,7 +206,7 @@ impl DatabaseConfigProvider {
     async fn sync_ldap_ssh_keys(
         &self,
         db: &DatabaseConnection,
-        user_id: Uuid,
+        user_id: UserId,
         ldap_server_id: Uuid,
         ldap_object_uuid: &Uuid,
     ) -> Result<(), WarpgateError> {
@@ -161,46 +231,76 @@ impl DatabaseConfigProvider {
         // Find user in LDAP by object UUID
         let ldap_user = warpgate_ldap::find_user_by_uuid(&ldap_config, ldap_object_uuid).await?;
 
-        let Some(ldap_user) = ldap_user else {
+        if ldap_user.is_none() {
             warn!(
-                "LDAP user with UUID {} not found in server {}",
+                "LDAP user with UUID {} not found in server {}, withdrawing its SSH keys",
                 ldap_object_uuid, ldap_server.name
             );
-            return Ok(());
-        };
-
-        // Normalised so a key that differs only by its comment is the same key.
-        let mut desired = HashSet::new();
-        for ssh_key in &ldap_user.ssh_public_keys {
-            let ssh_key = ssh_key.trim();
-            if ssh_key.is_empty() {
-                continue;
-            }
-            match russh::keys::PublicKey::from_openssh(ssh_key) {
-                Ok(mut key) => {
-                    key.set_comment("");
-                    desired.insert(
-                        key.to_openssh()
-                            .map_err(russh::keys::Error::from)?
-                            .to_string(),
-                    );
-                }
-                Err(_) => warn!("Invalid SSH key from LDAP: {}", ssh_key),
-            }
         }
 
         let SshKeySync {
             unchanged,
             added,
             removed,
-        } = reconcile_ldap_ssh_keys(db, user_id, desired).await?;
+        } = reconcile_ldap_ssh_keys(db, user_id, desired_ldap_ssh_keys(ldap_user.as_ref())?)
+            .await?;
 
         info!(
-            "Synced SSH keys from LDAP for {}: {unchanged} unchanged, {added} added, {removed} removed",
-            ldap_user.username,
+            "Synced SSH keys from LDAP for {ldap_object_uuid}: {unchanged} unchanged, {added} added, {removed} removed",
         );
 
         Ok(())
+    }
+
+    async fn user_for_login(
+        &self,
+        username: &str,
+    ) -> Result<Option<entities::User::Model>, WarpgateError> {
+        let user_model = entities::User::Entity::find()
+            .filter(entities::User::Entity::username_eq_ci(username))
+            .one(&self.db)
+            .await?;
+        if user_model.is_none() {
+            error!("Selected user not found: {}", username);
+        }
+        Ok(user_model)
+    }
+
+    async fn match_public_key(
+        &self,
+        user_model: &entities::User::Model,
+        kind: &russh::keys::Algorithm,
+        public_key_bytes: &[u8],
+        key_sync: LdapKeySync,
+    ) -> Result<Option<StoredCredential>, WarpgateError> {
+        let db = &self.db;
+        let openssh_public_key = format!("{kind} {}", BASE64.encode(public_key_bytes));
+        debug!(
+            username = &user_model.username[..],
+            "Client key: {openssh_public_key}"
+        );
+
+        let ldap_link = user_model.ldap_server_id.zip(user_model.ldap_object_uuid);
+        let mut matched = if ldap_link.is_some() && key_sync == LdapKeySync::Always {
+            None
+        } else {
+            stored_public_key(db, user_model, &openssh_public_key).await?
+        };
+        if matched.is_none()
+            && let Some((ldap_server_id, ldap_object_uuid)) = ldap_link
+        {
+            if let Err(e) = self
+                .sync_ldap_ssh_keys(db, user_model.id, ldap_server_id, &ldap_object_uuid)
+                .await
+            {
+                warn!(
+                    "Failed to sync SSH keys from LDAP for user {}: {}",
+                    user_model.username, e
+                );
+            }
+            matched = stored_public_key(db, user_model, &openssh_public_key).await?;
+        }
+        Ok(matched)
     }
 
     async fn maybe_autocreate_sso_user(
@@ -263,19 +363,18 @@ impl DatabaseConfigProvider {
             error!(
                 "Cannot auto-create SSO user with username {preferred_username} because it already exists and does not have a matching SSO credential."
             );
-            return Err(WarpgateError::UserAlreadyExists(preferred_username));
+            return Err(WarpgateError::NameTaken);
         }
 
-        let default_credential_policy = match default_credential_policy {
-            Some(x) => x,
-            None => {
-                let parameters = entities::Parameters::Entity::get(db).await?;
-                serde_json::to_value(parameters.default_credential_policy()?)?
-            }
+        let default_credential_policy = if let Some(x) = default_credential_policy {
+            x
+        } else {
+            let parameters = entities::Parameters::Entity::get(db).await?;
+            serde_json::to_value(parameters.default_credential_policy()?)?
         };
 
         let user = entities::User::ActiveModel {
-            id: Set(Uuid::new_v4()),
+            id: Set(UserId(Uuid::new_v4())),
             username: Set(preferred_username.clone()),
             description: Set("".into()),
             credential_policy: Set(default_credential_policy),
@@ -283,6 +382,7 @@ impl DatabaseConfigProvider {
             ldap_server_id: Set(ldap_server_id),
             ldap_object_uuid: Set(ldap_object_uuid),
             allowed_ip_ranges: Set(serde_json::Value::Null),
+            ..Default::default()
         }
         .insert(db)
         .await?;
@@ -321,6 +421,48 @@ impl DatabaseConfigProvider {
         }
 
         Ok(Some(preferred_username))
+    }
+}
+
+/// Stores the `sub` of an e-mail-matched login, so the provider can switch to
+/// `match_by: subject` without entering every user's subject by hand
+async fn record_sso_subject(
+    db: &DatabaseConnection,
+    cred: &entities::SsoCredential::Model,
+    provider: &str,
+    subject: &str,
+) -> Result<(), WarpgateError> {
+    use entities::SsoCredential::{Column, Entity};
+    // A `sub` is unique per issuer only
+    if cred.provider.as_deref() != Some(provider) {
+        return Ok(());
+    }
+    match &cred.subject {
+        Some(stored) if stored == subject => Ok(()),
+        Some(stored) => {
+            warn!(
+                credential = %cred.id,
+                "SSO login by e-mail has subject {subject}, but the credential has {stored}"
+            );
+            Ok(())
+        }
+        None => match Entity::update_many()
+            .col_expr(Column::Subject, Expr::value(subject))
+            .filter(Column::Id.eq(cred.id))
+            .filter(Column::Subject.is_null())
+            .exec(db)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(e) if crate::db::is_unique_violation(&e) => {
+                warn!(
+                    credential = %cred.id,
+                    "Not recording SSO subject {subject}: another credential at {provider} has it"
+                );
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        },
     }
 }
 
@@ -365,7 +507,7 @@ impl ConfigProvider for DatabaseConfigProvider {
             .map_err(Into::into)
     }
 
-    async fn get_target_by_id(&self, id: Uuid) -> Result<Option<Target>, WarpgateError> {
+    async fn get_target_by_id(&self, id: TargetId) -> Result<Option<Target>, WarpgateError> {
         entities::Target::Entity::find_by_id(id)
             .one(&self.db)
             .await?
@@ -386,6 +528,12 @@ impl ConfigProvider for DatabaseConfigProvider {
             }
             DatabaseBackend::Postgres => Expr::cust(r"options->'http'->>'external_host'"),
             DatabaseBackend::Sqlite => Expr::cust(r"json_extract(options, '$.http.external_host')"),
+            backend => {
+                return Err(sea_orm::DbErr::Custom(format!(
+                    "unsupported database backend: {backend:?}"
+                ))
+                .into());
+            }
         };
 
         let target = entities::Target::Entity::find()
@@ -527,24 +675,25 @@ impl ConfigProvider for DatabaseConfigProvider {
 
         let AuthCredential::Sso {
             provider: client_provider,
-            email: client_email,
+            identity,
         } = client_credential
         else {
             return Ok(None);
         };
 
         let cred = entities::SsoCredential::Entity::find()
-            .filter(
-                entities::SsoCredential::Column::Email.eq(client_email).and(
-                    entities::SsoCredential::Column::Provider
-                        .eq(client_provider)
-                        .or(entities::SsoCredential::Column::Provider.is_null()),
-                ),
-            )
+            .filter(entities::SsoCredential::Entity::matching(
+                client_provider,
+                identity,
+            ))
+            .order_by_asc(entities::SsoCredential::Column::Id)
             .one(db)
             .await?;
 
         if let Some(cred) = cred {
+            if let SsoIdentity::Email { subject, .. } = identity {
+                record_sso_subject(db, &cred, client_provider, subject).await?;
+            }
             let user = cred.find_related(entities::User::Entity).one(db).await?;
 
             if let Some(user) = user {
@@ -561,8 +710,9 @@ impl ConfigProvider for DatabaseConfigProvider {
                 .maybe_autocreate_sso_user(
                     db,
                     UserSsoCredential {
-                        email: client_email.clone(),
+                        email: identity.email().map(str::to_owned),
                         provider: Some(client_provider.clone()),
+                        subject: Some(identity.subject().to_owned()),
                     },
                     preferred_username,
                     sso_config.default_credential_policy.clone(),
@@ -580,57 +730,17 @@ impl ConfigProvider for DatabaseConfigProvider {
     ) -> Result<Option<StoredCredential>, WarpgateError> {
         let db = &self.db;
 
-        let user_model = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
-            .one(db)
-            .await?;
-
-        let Some(user_model) = user_model else {
-            error!("Selected user not found: {}", username);
+        let Some(user_model) = self.user_for_login(username).await? else {
             return Ok(None);
         };
-
-        // Sync SSH keys from LDAP if user is linked
-        if matches!(client_credential, AuthCredential::PublicKey { .. })
-            && let (Some(ldap_server_id), Some(ldap_object_uuid)) =
-                (user_model.ldap_server_id, &user_model.ldap_object_uuid)
-            && let Err(e) = self
-                .sync_ldap_ssh_keys(db, user_model.id, ldap_server_id, ldap_object_uuid)
-                .await
-        {
-            warn!(
-                "Failed to sync SSH keys from LDAP for user {}: {}",
-                username, e
-            );
-        }
 
         let matched: Option<StoredCredential> = match client_credential {
             AuthCredential::PublicKey {
                 kind,
                 public_key_bytes,
             } => {
-                let openssh_public_key = format!("{kind} {}", BASE64.encode(public_key_bytes));
-                debug!(
-                    username = &user_model.username[..],
-                    "Client key: {openssh_public_key}"
-                );
-
-                user_model
-                    .find_related(entities::PublicKeyCredential::Entity)
-                    .order_by_asc(entities::PublicKeyCredential::Column::Id)
-                    .all(db)
+                self.match_public_key(&user_model, kind, public_key_bytes, LdapKeySync::Always)
                     .await?
-                    .into_iter()
-                    .find(|c| c.openssh_public_key == openssh_public_key)
-                    .map(|c| {
-                        StoredCredential::new(
-                            StoredCredentialKind::PublicKey,
-                            c.id,
-                            StoredCredentialFingerprint::of_stored_verifier(
-                                c.openssh_public_key.as_bytes(),
-                            ),
-                        )
-                    })
             }
 
             AuthCredential::Password(client_password) => user_model
@@ -675,19 +785,16 @@ impl ConfigProvider for DatabaseConfigProvider {
 
             AuthCredential::Sso {
                 provider: client_provider,
-                email: client_email,
+                identity,
             } => user_model
                 .find_related(entities::SsoCredential::Entity)
+                .filter(entities::SsoCredential::Entity::matching(
+                    client_provider,
+                    identity,
+                ))
                 .order_by_asc(entities::SsoCredential::Column::Id)
-                .all(db)
+                .one(db)
                 .await?
-                .into_iter()
-                // A stored credential naming no provider still matches any of
-                // them, as before.
-                .find(|c| {
-                    &c.email == client_email
-                        && c.provider.as_ref().is_none_or(|p| p == client_provider)
-                })
                 .map(|c| {
                     StoredCredential::new(
                         StoredCredentialKind::Sso,
@@ -695,7 +802,7 @@ impl ConfigProvider for DatabaseConfigProvider {
                         // The stored row, so nothing the client supplied reaches
                         // the approval rows.
                         StoredCredentialFingerprint::of_stored_verifier(
-                            &c.as_fingerprintable_bytes(),
+                            &c.as_fingerprintable_bytes(identity),
                         ),
                     )
                 }),
@@ -704,6 +811,21 @@ impl ConfigProvider for DatabaseConfigProvider {
         };
 
         Ok(matched)
+    }
+
+    async fn validate_public_key_offer(
+        &self,
+        username: &str,
+        kind: &russh::keys::Algorithm,
+        public_key_bytes: &[u8],
+    ) -> Result<bool, WarpgateError> {
+        let Some(user_model) = self.user_for_login(username).await? else {
+            return Ok(false);
+        };
+        Ok(self
+            .match_public_key(&user_model, kind, public_key_bytes, LdapKeySync::OnMiss)
+            .await?
+            .is_some())
     }
 
     async fn authorize_target(
@@ -767,29 +889,16 @@ impl ConfigProvider for DatabaseConfigProvider {
 
     async fn authorize_target_by_id(
         &self,
-        user_id: Uuid,
-        target_id: Uuid,
+        user_id: UserId,
+        target_id: TargetId,
     ) -> Result<bool, WarpgateError> {
-        active_role_assignment_query()
-            .and_where(
-                Expr::col((
-                    entities::UserRoleAssignment::Entity,
-                    entities::UserRoleAssignment::Column::UserId,
-                ))
-                .eq(user_id),
-            )
-            .and_where(
-                Expr::col((
-                    entities::TargetRoleAssignment::Entity,
-                    entities::TargetRoleAssignment::Column::TargetId,
-                ))
-                .eq(target_id),
-            )
-            .exists(&self.db)
-            .await
+        has_role_access(&self.db, user_id, target_id).await
     }
 
-    async fn authorized_target_ids(&self, user_id: Uuid) -> Result<HashSet<Uuid>, WarpgateError> {
+    async fn authorized_target_ids(
+        &self,
+        user_id: UserId,
+    ) -> Result<HashSet<TargetId>, WarpgateError> {
         let query = active_role_assignment_query()
             .column((
                 entities::TargetRoleAssignment::Entity,
@@ -806,11 +915,11 @@ impl ConfigProvider for DatabaseConfigProvider {
             .to_owned();
 
         self.db
-            .query_all(self.db.get_database_backend().build(&query))
+            .query_all(&query)
             .await?
             .iter()
             .map(|row| row.try_get_by_index(0))
-            .collect::<Result<HashSet<Uuid>, _>>()
+            .collect::<Result<HashSet<TargetId>, _>>()
             .map_err(Into::into)
     }
 
@@ -1030,7 +1139,7 @@ impl ConfigProvider for DatabaseConfigProvider {
 mod tests {
     use sea_orm::ActiveValue::Set;
     use sea_orm::{ActiveModelTrait, Database};
-    use warpgate_common::auth::StoredCredentials;
+    use warpgate_common::auth::{CredentialPolicyResponse, StoredCredentials};
     use warpgate_common::helpers::hash::hash_password;
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
     use warpgate_db_migrations::migrate_database;
@@ -1039,7 +1148,7 @@ mod tests {
 
     async fn user_with_password(db: &DatabaseConnection, username: &str, password: &str) {
         let user = entities::User::ActiveModel {
-            id: Set(Uuid::new_v4()),
+            id: Set(UserId(Uuid::new_v4())),
             username: Set(username.to_owned()),
             description: Set(String::new()),
             credential_policy: Set(serde_json::json!(null)),
@@ -1059,9 +1168,9 @@ mod tests {
         .unwrap();
     }
 
-    async fn user_with_key(db: &DatabaseConnection, key: &str) -> (Uuid, Uuid) {
+    async fn user_with_key(db: &DatabaseConnection, key: &str) -> (UserId, Uuid) {
         let user = entities::User::ActiveModel {
-            id: Set(Uuid::new_v4()),
+            id: Set(UserId(Uuid::new_v4())),
             username: Set("ldap-user".to_owned()),
             description: Set(String::new()),
             credential_policy: Set(serde_json::json!(null)),
@@ -1146,9 +1255,15 @@ mod tests {
         );
     }
 
-    async fn user_named(db: &DatabaseConnection, username: &str) -> Uuid {
+    /// Deprovisioning in the directory must withdraw the keys it granted.
+    #[test]
+    fn a_missing_ldap_user_has_no_desired_keys() {
+        assert!(desired_ldap_ssh_keys(None).unwrap().is_empty());
+    }
+
+    async fn user_named(db: &DatabaseConnection, username: &str) -> UserId {
         entities::User::ActiveModel {
-            id: Set(Uuid::new_v4()),
+            id: Set(UserId(Uuid::new_v4())),
             username: Set(username.to_owned()),
             description: Set(String::new()),
             credential_policy: Set(serde_json::json!(null)),
@@ -1160,7 +1275,7 @@ mod tests {
         .id
     }
 
-    async fn add_key(db: &DatabaseConnection, user_id: Uuid, key: &str) -> Uuid {
+    async fn add_key(db: &DatabaseConnection, user_id: UserId, key: &str) -> Uuid {
         entities::PublicKeyCredential::ActiveModel {
             id: Set(Uuid::new_v4()),
             user_id: Set(user_id),
@@ -1375,5 +1490,254 @@ mod tests {
                 .unwrap(),
             None,
         );
+    }
+
+    async fn sso_db() -> DatabaseConnection {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        db
+    }
+
+    async fn user_with_sso(
+        db: &DatabaseConnection,
+        username: &str,
+        provider: Option<&str>,
+        email: &str,
+        subject: Option<&str>,
+    ) -> Result<entities::SsoCredential::Model, sea_orm::DbErr> {
+        let user = entities::User::ActiveModel {
+            id: Set(UserId(Uuid::new_v4())),
+            username: Set(username.to_owned()),
+            description: Set(String::new()),
+            credential_policy: Set(serde_json::json!(null)),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        entities::SsoCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(user.id),
+            provider: Set(provider.map(str::to_owned)),
+            email: Set(Some(email.to_owned())),
+            subject: Set(subject.map(str::to_owned)),
+        }
+        .insert(db)
+        .await
+    }
+
+    fn by_email(provider: &str, email: &str, subject: &str) -> AuthCredential {
+        AuthCredential::Sso {
+            provider: provider.to_owned(),
+            identity: SsoIdentity::Email {
+                email: email.to_owned(),
+                subject: subject.to_owned(),
+            },
+        }
+    }
+
+    fn by_subject(provider: &str, subject: &str) -> AuthCredential {
+        AuthCredential::Sso {
+            provider: provider.to_owned(),
+            identity: SsoIdentity::Subject {
+                subject: subject.to_owned(),
+                email: None,
+            },
+        }
+    }
+
+    async fn lookup(db: &DatabaseConnection, login: &AuthCredential) -> Option<String> {
+        let config = serde_json::from_value(serde_json::json!({
+            "name": "keycloak",
+            "provider": {
+                "type": "custom",
+                "client_id": "warpgate",
+                "client_secret": "secret",
+                "issuer_url": "https://id.example",
+                "scopes": ["openid"],
+            },
+        }))
+        .unwrap();
+        DatabaseConfigProvider::new(db)
+            .username_for_sso_credential(login, None, config)
+            .await
+            .unwrap()
+    }
+
+    async fn assert_lookups(db: &DatabaseConnection, cases: &[(AuthCredential, Option<&str>)]) {
+        for (login, expected) in cases {
+            assert_eq!(lookup(db, login).await.as_deref(), *expected, "{login:?}");
+        }
+    }
+
+    #[test]
+    fn match_by_defaults_to_email() {
+        let cfg: SsoProviderConfig = serde_json::from_value(serde_json::json!({
+            "name": "keycloak",
+            "provider": { "type": "custom", "client_id": "w", "client_secret": "s", "issuer_url": "https://id.example", "scopes": ["openid"] },
+        }))
+        .unwrap();
+        assert_eq!(cfg.match_by, warpgate_sso::SsoMatchBy::Email);
+    }
+
+    #[tokio::test]
+    async fn sso_match_by_email_ignores_the_subject() {
+        let db = sso_db().await;
+        user_with_sso(
+            &db,
+            "alice",
+            Some("keycloak"),
+            "alice@example",
+            Some("sub-alice"),
+        )
+        .await
+        .unwrap();
+        user_with_sso(&db, "bob", None, "bob@example", None)
+            .await
+            .unwrap();
+
+        assert_lookups(
+            &db,
+            &[
+                (
+                    by_email("keycloak", "alice@example", "another-sub"),
+                    Some("alice"),
+                ),
+                (by_email("keycloak", "alice@new.example", "sub-alice"), None),
+                (by_email("keycloak", "bob@example", "sub-bob"), Some("bob")),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn sso_match_by_subject_uses_only_provider_and_subject() {
+        let db = sso_db().await;
+        user_with_sso(
+            &db,
+            "alice",
+            Some("keycloak"),
+            "alice@example",
+            Some("sub-alice"),
+        )
+        .await
+        .unwrap();
+        user_with_sso(&db, "carol", None, "carol@example", Some("sub-carol"))
+            .await
+            .unwrap();
+
+        assert_lookups(
+            &db,
+            &[
+                (by_subject("keycloak", "sub-alice"), Some("alice")),
+                (by_subject("keycloak", "someone-else"), None),
+                (by_subject("other-idp", "sub-alice"), None),
+                (by_subject("keycloak", "sub-carol"), None),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn sso_email_login_records_the_subject() {
+        let db = sso_db().await;
+        user_with_sso(&db, "alice", Some("keycloak"), "alice@example", None)
+            .await
+            .unwrap();
+        user_with_sso(&db, "bob", None, "bob@example", None)
+            .await
+            .unwrap();
+
+        assert_lookups(
+            &db,
+            &[
+                (
+                    by_email("keycloak", "alice@example", "sub-alice"),
+                    Some("alice"),
+                ),
+                (by_subject("keycloak", "sub-alice"), Some("alice")),
+                (by_email("keycloak", "bob@example", "sub-bob"), Some("bob")),
+                (by_subject("keycloak", "sub-bob"), None),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn sso_subject_is_unique_per_provider() {
+        let db = sso_db().await;
+        for (user, provider) in [
+            ("a", Some("keycloak")),
+            ("b", Some("other")),
+            ("c", None),
+            ("d", None),
+        ] {
+            user_with_sso(&db, user, provider, "", Some("sub"))
+                .await
+                .unwrap();
+        }
+        let err = user_with_sso(&db, "e", Some("keycloak"), "", Some("sub"))
+            .await
+            .unwrap_err();
+        assert!(crate::db::is_unique_violation(&err), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn sso_validate_credential_follows_match_by() {
+        let db = sso_db().await;
+        user_with_sso(
+            &db,
+            "alice",
+            Some("keycloak"),
+            "alice@example",
+            Some("sub-alice"),
+        )
+        .await
+        .unwrap();
+        let provider = DatabaseConfigProvider::new(&db);
+        for (login, valid) in [
+            (by_subject("keycloak", "sub-alice"), true),
+            (by_subject("keycloak", "other"), false),
+            (by_email("keycloak", "alice@example", "other"), true),
+            (
+                by_email("keycloak", "alice@new.example", "sub-alice"),
+                false,
+            ),
+        ] {
+            let result = provider.validate_credential("alice", &login).await.unwrap();
+            assert_eq!(result.is_some(), valid, "{login:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn default_postgres_policy_offers_web_approval_only_without_a_password() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        user_named(&db, "sso-only").await;
+        user_with_password(&db, "has-password", "password").await;
+
+        let provider = DatabaseConfigProvider::new(&db);
+        for (username, expected) in [
+            ("sso-only", CredentialKind::WebUserApproval),
+            ("has-password", CredentialKind::Password),
+        ] {
+            let policy = provider
+                .get_credential_policy(
+                    username,
+                    &[CredentialKind::Password, CredentialKind::WebUserApproval],
+                )
+                .await
+                .unwrap()
+                .expect("the user must have a credential policy");
+
+            let CredentialPolicyResponse::Need(needed) =
+                policy.is_sufficient(Protocol::Postgres, &HashSet::new())
+            else {
+                panic!("expected Need for {username}");
+            };
+            assert_eq!(needed, [expected].into_iter().collect(), "user: {username}");
+        }
     }
 }

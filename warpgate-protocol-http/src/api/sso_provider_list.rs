@@ -11,15 +11,16 @@ use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
 use url::form_urlencoded;
 use uuid::Uuid;
-use warpgate_common::WarpgateError;
-use warpgate_common::auth::AuthCredential;
+use warpgate_admin::api::admin_permission_set;
+use warpgate_common::auth::{AuthCredential, SsoIdentity, SsoIdentityError};
+use warpgate_common::{AdminPermission, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_common_http::logging::get_client_ip_addr;
-use warpgate_common_http::warpgate_csp_with_script_nonce;
+use warpgate_common_http::{AuthenticatedRequestContext, warpgate_csp_with_script_nonce};
 use warpgate_core::ConfigProvider;
 use warpgate_core::auth::submit_credential;
-use warpgate_sso::{SsoClient, SsoInternalProviderConfig};
+use warpgate_sso::{SsoClient, SsoInternalProviderConfig, SsoMatchBy};
 
 use super::sso_provider_detail::{SSO_CONTEXT_SESSION_KEY, SsoContext};
 use crate::SsoLoginState;
@@ -45,6 +46,8 @@ pub struct SsoProviderDescription {
     pub name: String,
     pub label: String,
     pub kind: SsoProviderKind,
+    // None for non-admin users
+    pub supports_subject_matching: Option<bool>,
 }
 
 #[derive(ApiResponse)]
@@ -150,7 +153,14 @@ impl Api {
     async fn api_get_all_sso_providers(
         &self,
         ctx: Data<&UnauthenticatedRequestContext>,
+        auth_ctx: Option<Data<&AuthenticatedRequestContext>>,
     ) -> Result<GetSsoProvidersResponse, WarpgateError> {
+        let can_edit_users = match auth_ctx {
+            Some(auth_ctx) => admin_permission_set(&auth_ctx)
+                .await?
+                .contains(AdminPermission::UsersEdit),
+            None => false,
+        };
         let mut providers = ctx
             .services()
             .config
@@ -172,6 +182,8 @@ impl Api {
                         SsoInternalProviderConfig::Azure { .. } => SsoProviderKind::Azure,
                         SsoInternalProviderConfig::Custom { .. } => SsoProviderKind::Custom,
                     },
+                    supports_subject_matching: can_edit_users
+                        .then_some(p.match_by == SsoMatchBy::Subject),
                 })
                 .collect(),
         )))
@@ -279,23 +291,6 @@ impl Api {
                 warn!("Failed to verify SSO code: {e:?}");
             })?;
 
-        if !response.email_verified.unwrap_or(true) {
-            error!(
-                "SSO login attempt with an unverified email: {:?}",
-                response.email
-            );
-            error!(
-                "The SSO provider did provide an email_verified claim, and it is false. Since the provider provides this claim, Warpgate requires the email to be verified."
-            );
-            return Ok(Err("The SSO account's e-mail is not verified".to_string()));
-        }
-
-        let Some(ref email) = response.email else {
-            return Ok(Err("No e-mail information in the SSO response".to_string()));
-        };
-
-        info!("SSO login as {email}");
-
         let providers_config = ctx
             .services()
             .config
@@ -309,9 +304,27 @@ impl Api {
             return Ok(Err(format!("No provider matching {}", context.provider)));
         };
 
+        let identity = match SsoIdentity::from_sso_response(provider_config.match_by, &response) {
+            Ok(identity) => identity,
+            Err(SsoIdentityError::EmailNotVerified) => {
+                error!(
+                    "SSO login attempt with an unverified email: {:?}",
+                    response.email
+                );
+                error!(
+                    "The SSO provider did provide an email_verified claim, and it is false. Since the provider provides this claim, Warpgate requires the email to be verified."
+                );
+                return Ok(Err("The SSO account's e-mail is not verified".to_string()));
+            }
+            Err(SsoIdentityError::NoEmail) => {
+                return Ok(Err("No e-mail information in the SSO response".to_string()));
+            }
+        };
+        let login = identity.matched_value().to_owned();
+        info!("SSO login as {login}");
         let cred = AuthCredential::Sso {
-            provider: context.provider.clone(),
-            email: email.clone(),
+            provider: provider_config.name.clone(),
+            identity,
         };
 
         let username = services
@@ -327,11 +340,11 @@ impl Api {
             emit_unknown_authentication_failed_event(
                 session_id,
                 client_ip,
-                email,
+                &login,
                 &cred.readable_description(),
                 "unknown user",
             );
-            return Ok(Err(format!("No user matching {email}")));
+            return Ok(Err(format!("No user matching {login}")));
         };
 
         let state_arc = match get_or_create_auth_state_for_request(req, &username, &ctx, None).await
@@ -412,7 +425,7 @@ impl Api {
 
     #[oai(
         path = "/sso/logout",
-        method = "get",
+        method = "post",
         operation_id = "initiate_sso_logout"
     )]
     async fn api_start_slo(

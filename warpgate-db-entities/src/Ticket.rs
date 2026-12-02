@@ -1,8 +1,28 @@
 use sea_orm::entity::prelude::*;
+use sea_orm::sea_query::ExprTrait;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use warpgate_common::helpers::hash::hash_secret;
-use warpgate_common::{Secret, WarpgateError};
+use warpgate_common::{Secret, TargetId, UserId, WarpgateError};
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy, EnumIter, DeriveActiveEnum)]
+#[sea_orm(rs_type = "String", db_type = "String(StringLen::N(16))")]
+pub enum TicketOrigin {
+    #[sea_orm(string_value = "admin_issued")]
+    AdminIssued,
+    /// Requested via self-service
+    #[sea_orm(string_value = "admin_approved")]
+    AdminApproved,
+    /// Requested via self-service and autoapproved
+    #[sea_orm(string_value = "role_access")]
+    RoleAccess,
+}
+
+impl TicketOrigin {
+    pub fn is_self_service(self) -> bool {
+        self != Self::AdminIssued
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "tickets")]
@@ -10,12 +30,12 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: Uuid,
     pub secret_hash: String,
-    pub user_id: Uuid,
+    pub user_id: UserId,
     #[sea_orm(column_type = "Text")]
     pub description: String,
-    pub target_id: Uuid,
+    pub target_id: TargetId,
     pub uses_left: Option<i16>,
-    pub self_service: bool,
+    pub origin: TicketOrigin,
     pub expiry: Option<OffsetDateTime>,
     pub created: OffsetDateTime,
 }

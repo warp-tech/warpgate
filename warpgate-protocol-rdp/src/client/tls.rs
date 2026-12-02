@@ -12,6 +12,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream as RustlsTlsStream;
 use warpgate_common::RdpTlsSecurity;
 
+#[allow(clippy::large_enum_variant)]
 pub enum TargetTlsStream {
     Rustls(RustlsTlsStream<TcpStream>),
     #[cfg(feature = "openssl-tls")]
@@ -108,12 +109,12 @@ async fn upgrade_rustls(
     server_name: String,
     verify: bool,
 ) -> Result<(TargetTlsStream, Vec<u8>)> {
-    let config = build_rustls_config(verify)?;
+    let config = build_rustls_config(verify);
     upgrade_rustls_with_config(stream, server_name, config).await
 }
 
-fn build_rustls_config(verify: bool) -> Result<rustls::client::ClientConfig> {
-    let config = if verify {
+fn build_rustls_config(verify: bool) -> rustls::client::ClientConfig {
+    if verify {
         let mut roots = rustls::RootCertStore::empty();
         for cert in native_root_certificates() {
             roots.add(cert).ok();
@@ -128,9 +129,7 @@ fn build_rustls_config(verify: bool) -> Result<rustls::client::ClientConfig> {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(danger::NoCertificateVerification))
             .with_no_client_auth()
-    };
-
-    Ok(config)
+    }
 }
 
 fn native_root_certificates() -> Vec<rustls::pki_types::CertificateDer<'static>> {

@@ -16,6 +16,7 @@ use crate::services::Services;
 use crate::{TargetSessionStart, WarpgateServerHandle};
 
 #[must_use]
+#[allow(clippy::large_enum_variant)]
 pub enum GateOutcome<O = warpgate_common::TargetOptions> {
     Approved(ApprovedTarget<O>),
     Refused,
@@ -34,6 +35,7 @@ impl<O> GateOutcome<O> {
 
 /// Current state of an approval gate
 #[must_use]
+#[allow(clippy::large_enum_variant)]
 pub enum PolledGate<O = warpgate_common::TargetOptions> {
     Approved(ApprovedTarget<O>),
     Refused,
@@ -68,6 +70,7 @@ impl GatedConnection {
 }
 
 #[must_use]
+#[allow(clippy::large_enum_variant)]
 pub enum Admission<O = warpgate_common::TargetOptions> {
     Admitted(AdmittedTarget<O>),
     Refused,
@@ -121,9 +124,13 @@ where
 
     let session_id = handle.lock().await.user_session_id();
 
-    let outcome: GateOutcome<O> = services
-        .require_admin_approval(authorization, session_id, connection, notify_waiting)
-        .await?;
+    let outcome: GateOutcome<O> = Box::pin(services.require_admin_approval(
+        authorization,
+        session_id,
+        connection,
+        notify_waiting,
+    ))
+    .await?;
 
     let approved = match outcome {
         GateOutcome::Approved(approved) => approved,
@@ -284,7 +291,7 @@ impl Services {
             });
         };
 
-        match row_state(&row)? {
+        match row_state(&row) {
             RowState::Ended => {
                 // request again, spending the ticket if needed
                 Ok(match self.announce_admin_request(&subject).await? {

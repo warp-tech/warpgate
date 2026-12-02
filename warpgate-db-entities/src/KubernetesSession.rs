@@ -1,8 +1,8 @@
+use warpgate_common::{TargetId, UserId};
 use sea_orm::entity::prelude::*;
-use sea_orm::sea_query::{OnConflict, Query};
+use sea_orm::sea_query::{ExprTrait, Query};
 use sea_orm::{Condition, Set};
 use time::OffsetDateTime;
-use uuid::Uuid;
 use warpgate_common::{TargetSessionId, UserSessionId, WarpgateError};
 
 /// Cluster-wide claim on a Kubernetes correlation key: the user session that
@@ -54,7 +54,7 @@ impl ActiveModelBehavior for ActiveModel {}
 /// `credential` names the transport credential the session was admitted for
 /// (see `TransportCredential::key_segment`), so another credential of the same
 /// user from the same address gets a session of its own.
-pub fn key(user_id: Uuid, target_id: Uuid, ip: Option<&str>, credential: &str) -> String {
+pub fn key(user_id: UserId, target_id: TargetId, ip: Option<&str>, credential: &str) -> String {
     format!(
         "{user_id}|{target_id}|{}|{credential}",
         ip.unwrap_or_default(),
@@ -89,13 +89,16 @@ pub async fn claim(
         release(db, key, stale).await?;
     }
 
-    insert_unless_claimed(ActiveModel {
-        key: Set(key.to_owned()),
-        user_session_id: Set(user_session_id),
-        created: Set(created),
-        target_session_id: Set(None),
-    })
-    .do_nothing()
+    crate::insert_unless_exists(
+        ActiveModel {
+            key: Set(key.to_owned()),
+            user_session_id: Set(user_session_id),
+            created: Set(created),
+            target_session_id: Set(None),
+        },
+        [Column::Key],
+    )
+    .try_insert()
     .exec_without_returning(db)
     .await?;
 
@@ -107,16 +110,6 @@ pub async fn claim(
     } else {
         Ok(Claim::Lost(row))
     }
-}
-
-/// `OnConflict::do_nothing()` renders invalid `ON DUPLICATE KEY IGNORE` on
-/// MySQL. A self-assignment is the portable no-op.
-fn insert_unless_claimed(model: ActiveModel) -> sea_orm::Insert<ActiveModel> {
-    Entity::insert(model).on_conflict(
-        OnConflict::column(Column::Key)
-            .update_column(Column::Key)
-            .to_owned(),
-    )
 }
 
 /// No-op if the claim has been replaced since.
@@ -168,36 +161,11 @@ pub async fn sweep(db: &DatabaseConnection, cutoff: OffsetDateTime) -> Result<u6
 
 #[cfg(test)]
 mod tests {
-    use sea_orm::{DbBackend, QueryTrait};
-
     use super::*;
 
     #[test]
-    fn the_claim_conflict_clause_renders_valid_sql_on_every_backend() {
-        let model = ActiveModel {
-            key: Set("k".into()),
-            user_session_id: Set(UserSessionId(Uuid::new_v4())),
-            created: Set(OffsetDateTime::now_utc()),
-            target_session_id: Set(None),
-        };
-
-        for backend in [DbBackend::MySql, DbBackend::Postgres, DbBackend::Sqlite] {
-            let sql = insert_unless_claimed(model.clone())
-                .build(backend)
-                .to_string();
-            assert!(
-                !sql.contains("ON DUPLICATE KEY IGNORE"),
-                "{backend:?} rendered sea-query's invalid MySQL construct: {sql}",
-            );
-            let has_valid_conflict_action =
-                sql.contains("ON DUPLICATE KEY UPDATE") || sql.contains("ON CONFLICT");
-            assert!(has_valid_conflict_action, "{backend:?}: {sql}");
-        }
-    }
-
-    #[test]
     fn keys_separate_credentials_and_unknown_ips() {
-        let (user, target) = (Uuid::new_v4(), Uuid::new_v4());
+        let (user, target) = (UserId(Uuid::new_v4()), TargetId(Uuid::new_v4()));
         let token_a = key(user, target, Some("10.0.0.1"), "token:a");
         assert_ne!(token_a, key(user, target, Some("10.0.0.1"), "token:b"));
         assert_ne!(token_a, key(user, target, Some("10.0.0.1"), "ticket:a"));

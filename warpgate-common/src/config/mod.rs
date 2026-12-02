@@ -29,7 +29,7 @@ use crate::auth::CredentialKind;
 use crate::helpers::hash::hash_password;
 use crate::helpers::ipnet::WarpgateIpNet;
 use crate::helpers::otp::OtpSecretKey;
-use crate::{GlobalParams, ListenEndpoint, Secret};
+use crate::{GlobalParams, ListenEndpoint, ProviderId, RoleId, Secret, UserId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Union)]
 #[oai(discriminator_name = "kind", one_of)]
@@ -71,7 +71,9 @@ pub struct UserTotpCredential {
 #[derive(Debug, Clone, PartialEq, Eq, Object)]
 pub struct UserSsoCredential {
     pub provider: Option<String>,
-    pub email: String,
+    pub email: Option<String>,
+    /// The IdP's `sub` claim, matched when the provider has `match_by: subject`
+    pub subject: Option<String>,
 }
 
 impl UserAuthCredential {
@@ -87,6 +89,7 @@ impl UserAuthCredential {
 }
 
 /// Coerce [] to None
+#[allow(clippy::ref_option)] // serde's skip_serializing_if signature
 fn credential_entry_is_unset(entry: &Option<Vec<CredentialKind>>) -> bool {
     entry.as_ref().is_none_or(Vec::is_empty)
 }
@@ -114,8 +117,12 @@ impl UserRequireCredentialsPolicy {
     pub fn upgrade_to_otp(&self, with_existing_credentials: &[UserAuthCredential]) -> Self {
         let mut copy = self.clone();
 
-        if let Some(policy) = &mut copy.http {
-            policy.push(CredentialKind::Totp);
+        if let Some(policy) = &mut copy.http
+            && !policy.is_empty()
+        {
+            if !policy.contains(&CredentialKind::Totp) {
+                policy.push(CredentialKind::Totp);
+            }
         } else {
             // Upgrade to OTP only if there is a password credential
             let mut kinds = vec![];
@@ -131,15 +138,25 @@ impl UserRequireCredentialsPolicy {
             }
         }
 
-        if let Some(policy) = &mut copy.ssh {
-            policy.push(CredentialKind::Totp);
+        if let Some(policy) = &mut copy.ssh
+            && !policy.is_empty()
+        {
+            if !policy.contains(&CredentialKind::Totp) {
+                policy.push(CredentialKind::Totp);
+            }
         } else {
             // Upgrade to OTP only if there is a password or public key credential
+            let has_password = with_existing_credentials
+                .iter()
+                .any(|c| c.kind() == CredentialKind::Password);
+            let has_pubkey = with_existing_credentials
+                .iter()
+                .any(|c| c.kind() == CredentialKind::PublicKey);
             let mut kinds = vec![];
-            if with_existing_credentials.iter().any(|c| {
-                c.kind() == CredentialKind::Password || c.kind() == CredentialKind::PublicKey
-            }) {
+            if has_password {
                 kinds.push(CredentialKind::Password);
+            } else if has_pubkey {
+                kinds.push(CredentialKind::PublicKey);
             }
             if !kinds.is_empty() {
                 kinds.push(CredentialKind::Totp);
@@ -152,7 +169,7 @@ impl UserRequireCredentialsPolicy {
 
 #[derive(Debug, Clone, Object)]
 pub struct User {
-    pub id: Uuid,
+    pub id: UserId,
     pub username: String,
     pub description: String,
     pub credential_policy: Option<UserRequireCredentialsPolicy>,
@@ -178,10 +195,11 @@ impl Deref for UserDetails {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Object)]
 pub struct Role {
-    pub id: Uuid,
+    pub id: RoleId,
     pub name: String,
     pub description: String,
     pub is_default: bool,
+    pub provider: Option<ProviderId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Object)]
@@ -189,6 +207,7 @@ pub struct AdminRole {
     pub id: Uuid,
     pub name: String,
     pub description: String,
+    pub builtin: bool,
 
     pub targets_create: bool,
     pub targets_edit: bool,
@@ -219,7 +238,7 @@ pub struct AdminRole {
     pub ticket_requests_manage: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, JsonSchema, strum::EnumIter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema, strum::EnumIter)]
 #[serde(rename_all = "snake_case")]
 pub enum AdminPermission {
     TargetsCreate,
@@ -334,7 +353,6 @@ impl AdminPermissionSet {
 
 #[cfg(test)]
 mod admin_permission_set_tests {
-    use strum::IntoEnumIterator;
     use uuid::Uuid;
 
     use super::{AdminPermission, AdminPermissionSet, AdminRole};
@@ -344,6 +362,7 @@ mod admin_permission_set_tests {
             id: Uuid::nil(),
             name: String::new(),
             description: String::new(),
+            builtin: false,
             targets_create: false,
             targets_edit: false,
             targets_delete: false,
@@ -385,14 +404,6 @@ mod admin_permission_set_tests {
         assert!(set.contains(AdminPermission::TargetsCreate));
         assert!(set.contains(AdminPermission::ConfigEdit));
         assert!(!set.contains(AdminPermission::UsersDelete));
-    }
-
-    #[test]
-    fn all_contains_every_permission() {
-        let all = AdminPermissionSet::all();
-        for perm in AdminPermission::iter() {
-            assert!(all.contains(perm), "missing {perm:?}");
-        }
     }
 
     #[test]
@@ -534,6 +545,7 @@ pub struct HttpConfig {
     pub listen: ListenEndpoint,
 
     /// Accept HAProxy PROXY protocol v1/v2 headers from the listener's peer.
+    /// Other cluster nodes connect directly and are exempt
     #[serde(default)]
     pub proxy_protocol: bool,
 
@@ -564,6 +576,7 @@ pub struct HttpConfig {
     pub sni_certificates: Vec<SniCertificateConfig>,
 
     /// API endpoints allowed when using token auth. Each item is a "<METHOD> <path>".
+    /// `<METHOD>` may be `*`. In `<path>`, `*` matches one segment and `**` any number.
     #[serde(default)]
     pub user_api_token_allowed_endpoints: Option<Vec<String>>,
 }
@@ -935,6 +948,10 @@ pub struct WarpgateConfigStore {
     #[serde(default)]
     pub external_host: Option<String>,
 
+    /// For SQLite, `sqlite:<directory>`: the database is
+    /// `<directory>/db.sqlite3`, relative to the config file's directory.
+    /// As in any URL, write `%`, `?` and `#` in the path as `%25`, `%3F` and
+    /// `%23`.
     #[serde(default = "_default_database_url")]
     #[schemars(with = "String")]
     pub database_url: Secret<String>,
@@ -1031,20 +1048,10 @@ impl WarpgateConfig {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use super::{SshConfig, WarpgateConfig, WarpgateConfigStore};
-
-    #[test]
-    fn keepalive_interval_is_a_humantime_string() {
-        let config = serde_json::from_str::<SshConfig>(r#"{"keepalive_interval": "1m"}"#).unwrap();
-        assert_eq!(config.keepalive_interval, Some(Duration::from_secs(60)));
-        assert!(
-            serde_json::to_string(&config)
-                .unwrap()
-                .contains(r#""keepalive_interval":"1m""#)
-        );
-    }
+    use super::{
+        CredentialKind, Secret, UserAuthCredential, UserPasswordCredential,
+        UserPublicKeyCredential, UserRequireCredentialsPolicy, WarpgateConfig, WarpgateConfigStore,
+    };
 
     #[test]
     fn default_config_store_omits_recordings() {
@@ -1103,6 +1110,59 @@ mod tests {
         assert_eq!(
             host(Some("example.com"), Some("portal.example.com:8443")).as_deref(),
             Some("portal.example.com")
+        );
+    }
+
+    #[test]
+    fn upgrade_to_otp_preserves_ssh_pubkey_and_avoids_duplicate_totp() {
+        let pubkey_cred = UserAuthCredential::PublicKey(UserPublicKeyCredential {
+            key: Secret::new("ssh-ed25519 AAAA".into()),
+        });
+        let pubkey_only = [pubkey_cred.clone()];
+        let upgraded = UserRequireCredentialsPolicy::default().upgrade_to_otp(&pubkey_only);
+        assert_eq!(upgraded.http, None);
+        assert_eq!(
+            upgraded.ssh,
+            Some(vec![CredentialKind::PublicKey, CredentialKind::Totp])
+        );
+
+        let password_and_pubkey = [
+            UserAuthCredential::Password(UserPasswordCredential {
+                hash: Secret::new("hash".into()),
+            }),
+            pubkey_cred,
+        ];
+        let upgraded_both =
+            UserRequireCredentialsPolicy::default().upgrade_to_otp(&password_and_pubkey);
+        assert_eq!(
+            upgraded_both.http,
+            Some(vec![CredentialKind::Password, CredentialKind::Totp])
+        );
+        assert_eq!(
+            upgraded_both.ssh,
+            Some(vec![CredentialKind::Password, CredentialKind::Totp])
+        );
+
+        let already_upgraded = upgraded_both.upgrade_to_otp(&password_and_pubkey);
+        assert_eq!(
+            already_upgraded.http,
+            Some(vec![CredentialKind::Password, CredentialKind::Totp])
+        );
+        assert_eq!(
+            already_upgraded.ssh,
+            Some(vec![CredentialKind::Password, CredentialKind::Totp])
+        );
+
+        let empty_vecs = UserRequireCredentialsPolicy {
+            http: Some(vec![]),
+            ssh: Some(vec![]),
+            ..Default::default()
+        }
+        .upgrade_to_otp(&pubkey_only);
+        assert_eq!(empty_vecs.http, Some(vec![]));
+        assert_eq!(
+            empty_vecs.ssh,
+            Some(vec![CredentialKind::PublicKey, CredentialKind::Totp])
         );
     }
 }

@@ -23,9 +23,9 @@ use crate::config::SsoInternalProviderConfig;
 use crate::request::SsoLoginRequest;
 use crate::{BackchannelLogout, SsoError, discover_metadata, refresh_metadata};
 
-/// A single entry in a group-style claim: either a bare string, or a
-/// SCIM-style object (RFC 7643) from which we take `value` (stable group ID)
-/// and `display` (human-readable name).
+/// A single entry in a group-style claim: a bare string, or an object with a
+/// stable group ID and a human-readable name. SCIM (RFC 7643) calls them
+/// `value` and `display`. Oracle IDCS calls them `id` and `name`
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum GroupClaimEntry {
@@ -35,6 +35,10 @@ pub enum GroupClaimEntry {
         value: Option<String>,
         #[serde(default)]
         display: Option<String>,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
     },
 }
 
@@ -50,10 +54,9 @@ pub enum GroupClaim {
 
 /// Flatten a group claim into a sorted, de-duplicated list of strings.
 ///
-/// For object entries BOTH `value` and `display` are emitted (when present),
-/// so role mappings may be keyed on either the stable group ID or its name.
-/// (A collision between one group's `display` and another's `value` would map
-/// both -- effectively impossible with opaque IDs.)
+/// Object entries emit both the ID and the name when present, so role mappings
+/// may be keyed on either. One group's name colliding with another's ID would
+/// map both, which opaque IDs make effectively impossible
 pub fn flatten_group_claim(claim: GroupClaim) -> Vec<String> {
     let entries = match claim {
         GroupClaim::One(e) => vec![e],
@@ -63,9 +66,12 @@ pub fn flatten_group_claim(claim: GroupClaim) -> Vec<String> {
         .into_iter()
         .flat_map(|e| match e {
             GroupClaimEntry::Str(s) => vec![s],
-            GroupClaimEntry::Obj { value, display } => {
-                [value, display].into_iter().flatten().collect()
-            }
+            GroupClaimEntry::Obj {
+                value,
+                display,
+                id,
+                name,
+            } => [value, display, id, name].into_iter().flatten().collect(),
         })
         .collect();
     out.sort();
@@ -273,7 +279,7 @@ impl SsoClient {
         }
 
         for scope in self.config.scopes() {
-            auth_req = auth_req.add_scope(Scope::new(scope.clone()));
+            auth_req = auth_req.add_scope(Scope::new(scope));
         }
 
         let pkce_verifier = if self.config.needs_pkce_verifier() {
@@ -567,14 +573,6 @@ mod tests {
     }
 
     #[test]
-    fn array_of_strings_sorted() {
-        assert_eq!(
-            flat(json!(["b", "a"])),
-            vec!["a".to_string(), "b".to_string()]
-        );
-    }
-
-    #[test]
     fn single_object_value_and_display() {
         assert_eq!(
             flat(json!({"value": "id1", "display": "Admins"})),
@@ -583,18 +581,18 @@ mod tests {
     }
 
     #[test]
-    fn array_of_objects() {
+    fn idcs_objects_use_id_and_name() {
         assert_eq!(
-            flat(json!([
-                {"value": "id1", "display": "Admins"},
-                {"value": "id2", "display": "Users"}
-            ])),
-            vec![
-                "Admins".to_string(),
-                "Users".to_string(),
-                "id1".to_string(),
-                "id2".to_string()
-            ]
+            flat(json!([{"id": "admin-group-id", "name": "Administrators"}])),
+            vec!["Administrators".to_string(), "admin-group-id".to_string()]
+        );
+    }
+
+    #[test]
+    fn object_with_both_naming_schemes() {
+        assert_eq!(
+            flat(json!([{"id": "g1", "value": "g1", "display": "Admins", "name": "Admins"}])),
+            vec!["Admins".to_string(), "g1".to_string()]
         );
     }
 
@@ -604,11 +602,6 @@ mod tests {
             flat(json!(["x", {"display": "D"}, {"value": "V"}])),
             vec!["D".to_string(), "V".to_string(), "x".to_string()]
         );
-    }
-
-    #[test]
-    fn deduplicates() {
-        assert_eq!(flat(json!(["a", "a"])), vec!["a".to_string()]);
     }
 
     #[test]

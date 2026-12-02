@@ -4,7 +4,6 @@ mod protocol;
 mod rfb;
 mod session_handle;
 
-use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -304,7 +303,7 @@ async fn negotiate_and_authorize(
     // A single backend client connection decodes every update (Tight/JPEG included, see
     // PROXY_ENCODINGS); we both record it and re-encode it toward the viewer as RFB Raw.
     debug!(host = %admitted.options().host, port = admitted.options().port, "connecting to backend");
-    let mut backend = crate::client::connect_for_proxy(admitted, services.secret_backends.clone())?;
+    let mut backend = crate::client::connect_for_proxy(&admitted, services.secret_backends.clone());
 
     // Wait under the hold screen for the backend's initial geometry, recording every
     // event consumed so nothing is dropped from the recording.
@@ -420,11 +419,11 @@ impl RenderState {
     async fn paint<W, R>(&mut self, viewer_wr: &mut W, render_frame: R) -> Result<()>
     where
         W: AsyncWrite + Unpin,
-        R: FnOnce(ui::Screen, u64) -> Result<Vec<u8>, Infallible>,
+        R: FnOnce(ui::Screen, u64) -> Vec<u8>,
     {
         // VNC dictates the framebuffer size in its ServerInit, so it is always the default.
         let screen = ui::Screen::default();
-        let image = render_frame(screen, self.tick)?;
+        let image = render_frame(screen, self.tick);
         let pixels = pack_rgb(&self.caps.pixel_format, &image);
         write_raw_rect(viewer_wr, 0, 0, screen.width, screen.height, &pixels).await?;
         self.tick += 1;

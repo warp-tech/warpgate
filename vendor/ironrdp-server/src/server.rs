@@ -736,6 +736,10 @@ pub struct RdpServerOptions {
     /// multitransport is offered. `None` disables the feature entirely. Set
     /// via [`RdpServerBuilder::with_udp_transport`](crate::RdpServerBuilder::with_udp_transport).
     pub udp_bind_addr: Option<SocketAddr>,
+    /// See [`RdpServerBuilder::with_max_static_channel_message_size`](crate::RdpServerBuilder::with_max_static_channel_message_size).
+    pub max_static_channel_message_size: Option<usize>,
+    /// See [`RdpServerBuilder::with_max_dynamic_channel_message_size`](crate::RdpServerBuilder::with_max_dynamic_channel_message_size).
+    pub max_dynamic_channel_message_size: Option<usize>,
 }
 
 impl RdpServerOptions {
@@ -2763,6 +2767,10 @@ impl RdpServer {
             dvc
         };
 
+        let dvc = match self.opts.max_dynamic_channel_message_size {
+            Some(max_message_size) => dvc.with_max_message_size(max_message_size),
+            None => dvc,
+        };
         acceptor.attach_static_channel(dvc);
 
         for factory in &self.static_channel_factories {
@@ -5183,6 +5191,9 @@ impl RdpServer {
             server.set_client_frame_ack_limit(core_limit);
         }
         conn.static_channels = result.static_channels;
+        if let Some(max_message_size) = self.opts.max_static_channel_message_size {
+            conn.static_channels.set_max_message_size(max_message_size);
+        }
         conn.client_supports_heartbeat = result
             .client_early_capability_flags
             .contains(ironrdp_pdu::gcc::ClientEarlyCapabilityFlags::SUPPORT_HEART_BEAT_PDU);
@@ -6303,6 +6314,8 @@ mod preempt_tests {
                 remotefx_quant: Quant::default(),
                 remotefx_entropy_coder: None,
                 udp_bind_addr: None,
+                max_static_channel_message_size: None,
+                max_dynamic_channel_message_size: None,
             },
             creds: None,
             display: Arc::new(Mutex::new(Box::new(NoDisplay))),

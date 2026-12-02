@@ -1,10 +1,10 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use sea_orm::sea_query::IntoCondition;
+use sea_orm::sea_query::{ExprTrait, IntoCondition};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
-    PaginatorTrait, QueryFilter, Set, TransactionTrait,
+    PaginatorTrait, QueryFilter, SelectExt, Set,
 };
 use time::OffsetDateTime;
 use tracing::{debug, info};
@@ -12,9 +12,10 @@ use uuid::Uuid;
 use warpgate_common::{Protocol, WarpgateError};
 use warpgate_db_entities::{
     FailedLoginAttempt, IpBlock, Parameters, User, UserAdminRoleAssignment, UserLockout,
+    begin_write,
 };
 
-use super::cache::{IpBlockInfo, LoginProtectionCache, UserLockInfo};
+use super::cache::{IpBlockInfo, LoginProtectionCache, UserLockInfo, lockout_active};
 
 /// IP rate-limiting thresholds, read from the `parameters` table. All durations
 /// are stored as seconds.
@@ -216,7 +217,7 @@ impl LoginProtectionService {
                 .filter(UserLockout::Entity::username_eq_ci(username))
                 .one(db)
                 .await?
-                .filter(|l| l.expires_at.is_none_or(|e| e > now));
+                .filter(|l| lockout_active(l.expires_at, now));
             match lockout {
                 Some(lockout) => {
                     let info = UserLockInfo {
@@ -260,7 +261,7 @@ impl LoginProtectionService {
             return Ok(());
         }
 
-        let txn = db.begin().await?;
+        let txn = begin_write(db).await?;
         let now = OffsetDateTime::now_utc();
 
         FailedLoginAttempt::ActiveModel {
@@ -406,12 +407,16 @@ impl LoginProtectionService {
         now: OffsetDateTime,
         config: &LoginProtectionConfig,
     ) -> Result<Option<UserLockInfo>, WarpgateError> {
-        let already_locked = UserLockout::Entity::find()
+        // An expired row lingers until `cleanup_expired` and gets overwritten
+        // in place, since `username` is unique.
+        let existing = UserLockout::Entity::find()
             .filter(UserLockout::Entity::username_eq_ci(username))
             .one(db)
-            .await?
-            .is_some();
-        if already_locked {
+            .await?;
+        if existing
+            .as_ref()
+            .is_some_and(|l| lockout_active(l.expires_at, now))
+        {
             return Ok(None);
         }
 
@@ -423,16 +428,19 @@ impl LoginProtectionService {
             config.user_lockout.max_attempts
         );
 
-        UserLockout::ActiveModel {
-            id: Set(Uuid::new_v4()),
+        let model = UserLockout::ActiveModel {
+            id: Set(existing.as_ref().map_or_else(Uuid::new_v4, |e| e.id)),
             username: Set(username.to_string()),
             locked_at: Set(now),
             expires_at: Set(expires_at),
             reason: Set(reason.clone()),
             failed_attempt_count: Set(failed_count),
+        };
+        if existing.is_some() {
+            UserLockout::Entity::update(model).exec(db).await?;
+        } else {
+            model.insert(db).await?;
         }
-        .insert(db)
-        .await?;
 
         info!(
             username = %username,
@@ -662,7 +670,7 @@ fn calculate_block_duration(block_count: u32, config: &IpRateLimitConfig) -> Dur
         .powi(block_count.saturating_sub(1).cast_signed());
     #[allow(clippy::cast_precision_loss)]
     let duration_secs = (base_secs as f32 * factor) as u64;
-    Duration::from_secs(duration_secs.min(max_secs))
+    Duration::from_secs(std::cmp::min(duration_secs, max_secs))
 }
 
 #[cfg(test)]
@@ -689,27 +697,14 @@ mod tests {
     }
 
     #[test]
-    fn test_calculate_block_duration_second_block() {
-        assert_eq!(
-            calculate_block_duration(2, &default_config()).as_secs(),
-            3600
-        );
-    }
-
-    #[test]
-    fn test_calculate_block_duration_third_block() {
-        assert_eq!(
-            calculate_block_duration(3, &default_config()).as_secs(),
-            7200
-        );
-    }
-
-    #[test]
-    fn test_calculate_block_duration_fifth_block() {
-        assert_eq!(
-            calculate_block_duration(5, &default_config()).as_secs(),
-            28800
-        );
+    fn test_calculate_block_duration_doubles_per_block() {
+        for (block_count, expected) in [(2, 3600), (3, 7200), (5, 28800)] {
+            assert_eq!(
+                calculate_block_duration(block_count, &default_config()).as_secs(),
+                expected,
+                "block_count {block_count}"
+            );
+        }
     }
 
     #[test]
@@ -802,5 +797,32 @@ mod db_tests {
             .await
             .unwrap();
         assert!(!blocked(&lp, "10.0.0.1").await);
+    }
+
+    #[tokio::test]
+    async fn expired_lockout_is_replaced_on_relock() {
+        let lp = service(100).await;
+        let mut config = LoginProtectionService::read_config(&lp.db).await.unwrap();
+        config.user_lockout.auto_unlock = true;
+        config.user_lockout.lockout_duration_seconds = 60;
+        let lock = |username: &'static str, now| {
+            LoginProtectionService::create_user_lockout(&lp.db, username, 5, now, &config)
+        };
+
+        let t0 = OffsetDateTime::now_utc();
+        assert!(lock("Victim", t0).await.unwrap().is_some());
+        assert!(
+            lock("Victim", t0 + time::Duration::seconds(30))
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Auto-unlocked but not yet purged by cleanup_expired.
+        let t1 = t0 + time::Duration::seconds(61);
+        let relock = lock("victim", t1).await.unwrap().unwrap();
+        assert_eq!(relock.expires_at, Some(t1 + time::Duration::seconds(60)));
+        assert_eq!(UserLockout::Entity::find().count(&lp.db).await.unwrap(), 1);
+        assert!(lp.check_user_locked("VICTIM").await.unwrap().is_some());
     }
 }

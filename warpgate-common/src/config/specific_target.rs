@@ -56,6 +56,7 @@ impl<O: TargetOptionsVariant> SpecificTarget<O> {
         SpecificTarget::any(target).narrow()
     }
 
+    #[allow(clippy::unused_self)]
     pub const fn protocol(&self) -> Protocol {
         O::PROTOCOL
     }

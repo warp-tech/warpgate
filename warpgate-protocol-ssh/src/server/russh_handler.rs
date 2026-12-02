@@ -283,14 +283,12 @@ impl russh::server::Handler for ServerHandler {
         response: Option<russh::server::Response<'a>>,
     ) -> Result<Auth, Self::Error> {
         let user = Secret::new(user.to_string());
-        let response = response
-            .map(|response| {
-                response
-                    .filter_map(|b| String::from_utf8(b.to_vec()).ok())
-                    .map(Secret::new)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let response = response.map_or_default(|response| {
+            response
+                .filter_map(|b| String::from_utf8(b.to_vec()).ok())
+                .map(Secret::new)
+                .collect::<Vec<_>>()
+        });
 
         let (tx, rx) = oneshot::channel();
 

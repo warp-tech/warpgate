@@ -4,7 +4,7 @@ use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::{ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use warpgate_common::{Secret, Target as TargetConfig, WarpgateError};
+use warpgate_common::{Secret, Target as TargetConfig, TargetId, UserId, WarpgateError};
 use warpgate_common_http::SessionAuthorization;
 use warpgate_common_http::auth::AuthenticatedRequestContext;
 use warpgate_common_http::errors::bad_request;
@@ -15,7 +15,7 @@ use warpgate_core::ticket_requests::{
 use warpgate_db_entities::{Target, Ticket, TicketRequest};
 
 use super::common::get_user;
-use crate::api::auth_scheme::AuthedSession;
+use crate::api::auth_scheme::{AuthedSession, FullUser};
 
 const fn is_ticket_session(ctx: &AuthenticatedRequestContext) -> bool {
     matches!(
@@ -75,13 +75,13 @@ struct TicketRequestResponse {
 #[derive(Object)]
 struct TicketRequestModel {
     pub id: Uuid,
-    pub user_id: Uuid,
-    pub target_id: Uuid,
+    pub user_id: UserId,
+    pub target_id: TargetId,
     pub target_name: String,
     pub requested_duration_seconds: Option<i64>,
     pub description: String,
     pub status: warpgate_db_entities::TicketRequest::TicketRequestStatus,
-    pub resolved_by_user_id: Option<Uuid>,
+    pub resolved_by_user_id: Option<UserId>,
     pub ticket_id: Option<Uuid>,
     pub created: OffsetDateTime,
     pub resolved_at: Option<OffsetDateTime>,
@@ -106,6 +106,7 @@ struct CreatedRequest {
 }
 
 #[derive(ApiResponse)]
+#[allow(clippy::large_enum_variant)]
 enum CreateTicketRequestResponse {
     #[oai(status = 201)]
     Created(Json<CreatedRequest>),
@@ -121,16 +122,12 @@ enum CreateTicketRequestResponse {
 enum GetTicketRequestsResponse {
     #[oai(status = 200)]
     Ok(Json<Vec<TicketRequestModel>>),
-    #[oai(status = 401)]
-    Unauthorized,
 }
 
 #[derive(ApiResponse)]
 enum GetTicketRequestResponse {
     #[oai(status = 200)]
     Ok(Json<TicketRequestResponse>),
-    #[oai(status = 401)]
-    Unauthorized,
     #[oai(status = 404)]
     NotFound,
 }
@@ -139,16 +136,13 @@ enum GetTicketRequestResponse {
 enum GetMyTicketsResponse {
     #[oai(status = 200)]
     Ok(Json<Vec<MyTicketModel>>),
-    #[oai(status = 401)]
-    Unauthorized,
 }
 
 #[derive(ApiResponse)]
+#[allow(clippy::large_enum_variant)]
 enum ActivateTicketRequestResponse {
     #[oai(status = 200)]
     Ok(Json<ActivatedTicketModel>),
-    #[oai(status = 401)]
-    Unauthorized,
     #[oai(status = 404)]
     NotFound,
     #[oai(status = 409)]
@@ -161,8 +155,6 @@ enum ActivateTicketRequestResponse {
 enum DeleteMyTicketResponse {
     #[oai(status = 204)]
     Deleted,
-    #[oai(status = 401)]
-    Unauthorized,
     #[oai(status = 404)]
     NotFound,
 }
@@ -233,18 +225,10 @@ impl Api {
     )]
     async fn api_get_my_ticket_requests(
         &self,
-        ctx: AuthedSession,
+        ctx: FullUser,
     ) -> Result<GetTicketRequestsResponse, WarpgateError> {
-        if is_ticket_session(&ctx) {
-            return Ok(GetTicketRequestsResponse::Unauthorized);
-        }
         let db = &ctx.services().db;
-        let Some(full) = ctx.auth.as_full_user() else {
-            return Ok(GetTicketRequestsResponse::Unauthorized);
-        };
-        let Some(user_model) = get_user(&full, db).await? else {
-            return Ok(GetTicketRequestsResponse::Unauthorized);
-        };
+        let user_model = &ctx.user;
 
         let requests = TicketRequest::Entity::find()
             .filter(TicketRequest::Column::UserId.eq(user_model.id))
@@ -258,8 +242,7 @@ impl Api {
                 .find_related(Target::Entity)
                 .one(db)
                 .await?
-                .map(|t| t.name)
-                .unwrap_or_default();
+                .map_or_default(|t| t.name);
             views.push(TicketRequestModel {
                 id: req.id,
                 user_id: req.user_id,
@@ -286,19 +269,11 @@ impl Api {
     )]
     async fn api_get_my_ticket_request(
         &self,
-        ctx: AuthedSession,
+        ctx: FullUser,
         id: Path<Uuid>,
     ) -> Result<GetTicketRequestResponse, WarpgateError> {
-        if is_ticket_session(&ctx) {
-            return Ok(GetTicketRequestResponse::Unauthorized);
-        }
         let db = &ctx.services().db;
-        let Some(full) = ctx.auth.as_full_user() else {
-            return Ok(GetTicketRequestResponse::Unauthorized);
-        };
-        let Some(user_model) = get_user(&full, db).await? else {
-            return Ok(GetTicketRequestResponse::Unauthorized);
-        };
+        let user_model = &ctx.user;
 
         let Some(request) = TicketRequest::Entity::find_by_id(id.0)
             .filter(TicketRequest::Column::UserId.eq(user_model.id))
@@ -320,21 +295,10 @@ impl Api {
     )]
     async fn api_activate_ticket_request(
         &self,
-        ctx: AuthedSession,
+        ctx: FullUser,
         id: Path<Uuid>,
     ) -> Result<ActivateTicketRequestResponse, WarpgateError> {
-        if is_ticket_session(&ctx) {
-            return Ok(ActivateTicketRequestResponse::Unauthorized);
-        }
-        let db = &ctx.services().db;
-        let Some(full) = ctx.auth.as_full_user() else {
-            return Ok(ActivateTicketRequestResponse::Unauthorized);
-        };
-        let Some(user_model) = get_user(&full, db).await? else {
-            return Ok(ActivateTicketRequestResponse::Unauthorized);
-        };
-
-        match activate_ticket_request(&ctx.services().db, id.0, user_model.id).await {
+        match activate_ticket_request(&ctx.services().db, id.0, ctx.user.id).await {
             Ok(activated) => Ok(ActivateTicketRequestResponse::Ok(Json(
                 ActivatedTicketModel {
                     request: activated.request,
@@ -362,23 +326,15 @@ impl Api {
     #[oai(path = "/my-tickets", method = "get", operation_id = "get_my_tickets")]
     async fn api_get_my_tickets(
         &self,
-        ctx: AuthedSession,
+        ctx: FullUser,
     ) -> Result<GetMyTicketsResponse, WarpgateError> {
-        if is_ticket_session(&ctx) {
-            return Ok(GetMyTicketsResponse::Unauthorized);
-        }
         let db = &ctx.services().db;
-        let Some(full) = ctx.auth.as_full_user() else {
-            return Ok(GetMyTicketsResponse::Unauthorized);
-        };
-        let Some(user_model) = get_user(&full, db).await? else {
-            return Ok(GetMyTicketsResponse::Unauthorized);
-        };
+        let user_model = &ctx.user;
 
         // Only show self-service tickets — admin-created tickets are not visible to the user
         let tickets = Ticket::Entity::find()
             .filter(Ticket::Column::UserId.eq(user_model.id))
-            .filter(Ticket::Column::SelfService.eq(true))
+            .filter(Ticket::Column::Origin.ne(Ticket::TicketOrigin::AdminIssued))
             .order_by_desc(Ticket::Column::Created)
             .all(db)
             .await?;
@@ -389,8 +345,7 @@ impl Api {
                 .find_related(Target::Entity)
                 .one(db)
                 .await?
-                .map(|t| t.name)
-                .unwrap_or_default();
+                .map_or_default(|t| t.name);
             result.push(MyTicketModel {
                 id: ticket.id,
                 target_name,
@@ -411,24 +366,16 @@ impl Api {
     )]
     async fn api_delete_my_ticket(
         &self,
-        ctx: AuthedSession,
+        ctx: FullUser,
         id: Path<Uuid>,
     ) -> Result<DeleteMyTicketResponse, WarpgateError> {
-        if is_ticket_session(&ctx) {
-            return Ok(DeleteMyTicketResponse::Unauthorized);
-        }
         let db = &ctx.services().db;
-        let Some(full) = ctx.auth.as_full_user() else {
-            return Ok(DeleteMyTicketResponse::Unauthorized);
-        };
-        let Some(user_model) = get_user(&full, db).await? else {
-            return Ok(DeleteMyTicketResponse::Unauthorized);
-        };
+        let user_model = &ctx.user;
 
         // Users can only delete their own self-service tickets, not admin-issued ones
         let Some(ticket) = Ticket::Entity::find_by_id(id.0)
             .filter(Ticket::Column::UserId.eq(user_model.id))
-            .filter(Ticket::Column::SelfService.eq(true))
+            .filter(Ticket::Column::Origin.ne(Ticket::TicketOrigin::AdminIssued))
             .one(db)
             .await?
         else {

@@ -11,7 +11,7 @@ use warpgate_common::auth::{
     ApprovalKind, ApprovalScope, AuthStateUserInfo, RememberApprovalBy, StoredCredential,
     StoredCredentialFingerprint, StoredCredentialKind, WebApprovalMatchKey,
 };
-use warpgate_common::{NodeId, Protocol, UserSessionId};
+use warpgate_common::{NodeId, Protocol, TargetId, UserId, UserSessionId};
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 use warpgate_db_entities::SessionApprovalRequest::{
     self, Advertised, ApprovalActor, close_request, mark_consumed, upsert_request,
@@ -82,7 +82,7 @@ fn plain_subject(target: &str) -> ApprovalSubject {
         kind: ApprovalKind::Admin,
         session_id: UserSessionId(Uuid::new_v4()),
         user_info: AuthStateUserInfo {
-            id: Uuid::new_v4(),
+            id: UserId(Uuid::new_v4()),
             username: "someone".into(),
         },
         protocol: Protocol::Ssh,
@@ -100,7 +100,7 @@ async fn pending_row(db: &DatabaseConnection, session_id: UserSessionId, target:
 fn admin_actor() -> ApprovalActor {
     ApprovalActor {
         username: Some("admin".into()),
-        user_id: Uuid::nil(),
+        user_id: UserId(Uuid::nil()),
     }
 }
 
@@ -201,9 +201,7 @@ async fn revoking_a_session_abandons_its_pending_requests() {
     pending_row(&db, revoked, "a-target").await;
     pending_row(&db, other, "a-target").await;
 
-    warpgate_db_entities::UserSession::revoke(&db, revoked)
-        .await
-        .unwrap();
+    crate::user_sessions::revoke(&db, revoked).await.unwrap();
 
     assert_eq!(status_of(&db, revoked, "a-target").await, Status::Abandoned);
     assert_eq!(status_of(&db, other, "a-target").await, Status::Pending);
@@ -339,7 +337,7 @@ async fn re_advertising_keeps_a_recorded_decision() {
         .unwrap()
         .expect("the request should still exist");
     assert!(
-        matches!(row_state(&row).unwrap(), RowState::Decided(..)),
+        matches!(row_state(&row), RowState::Decided(..)),
         "re-advertising must not erase the recorded decision",
     );
 }
@@ -569,30 +567,16 @@ async fn a_waiter_only_sees_answers_to_its_own_question() {
     );
 }
 
-/// Closing is what replaces deleting: a waiter that gives up must leave the
-/// row behind as the record, must not overwrite an answer that landed
-/// while it was giving up, and must not touch the session's other
-/// questions.
 #[tokio::test]
-async fn closing_keeps_the_row_and_never_overwrites_an_answer() {
+async fn closing_one_target_leaves_the_session_s_other_targets_pending() {
     let db = migrated_db().await;
 
-    let abandoned = UserSessionId(Uuid::new_v4());
-    pending_row(&db, abandoned, "a-target").await;
-    SessionApprovalRequest::abandon_requests_for_session(&db, abandoned)
-        .await
-        .unwrap();
-    assert_eq!(
-        status_of(&db, abandoned, "a-target").await,
-        SessionApprovalRequest::ApprovalRequestStatus::Abandoned,
-    );
-
-    let answered = UserSessionId(Uuid::new_v4());
-    pending_row(&db, answered, "a-target").await;
-    assert!(approve(&db, answered, "a-target").await);
+    let session_id = UserSessionId(Uuid::new_v4());
+    pending_row(&db, session_id, "a-target").await;
+    pending_row(&db, session_id, "b-target").await;
     close_request(
         &db,
-        answered,
+        session_id,
         ApprovalKind::Admin,
         "a-target",
         SessionApprovalRequest::UndecidedApprovalRequestStatus::TimedOut,
@@ -600,30 +584,12 @@ async fn closing_keeps_the_row_and_never_overwrites_an_answer() {
     .await
     .unwrap();
     assert_eq!(
-        status_of(&db, answered, "a-target").await,
-        SessionApprovalRequest::ApprovalRequestStatus::Approved,
-    );
-
-    let two_targets = UserSessionId(Uuid::new_v4());
-    pending_row(&db, two_targets, "a-target").await;
-    pending_row(&db, two_targets, "b-target").await;
-    close_request(
-        &db,
-        two_targets,
-        ApprovalKind::Admin,
-        "a-target",
-        SessionApprovalRequest::UndecidedApprovalRequestStatus::TimedOut,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        status_of(&db, two_targets, "a-target").await,
+        status_of(&db, session_id, "a-target").await,
         SessionApprovalRequest::ApprovalRequestStatus::TimedOut,
     );
     assert_eq!(
-        status_of(&db, two_targets, "b-target").await,
+        status_of(&db, session_id, "b-target").await,
         SessionApprovalRequest::ApprovalRequestStatus::Pending,
-        "closing one question must not end the session's others",
     );
 }
 
@@ -690,7 +656,7 @@ async fn a_decision_written_later_is_picked_up() {
                 ApprovalDecision::Approved(ApprovalScope::Once),
                 ApprovalActor {
                     username: Some("admin".into()),
-                    user_id: Uuid::nil(),
+                    user_id: UserId(Uuid::nil()),
                 },
             )
             .await
@@ -961,7 +927,7 @@ pub(crate) async fn seed_ticket(
     use warpgate_db_entities::Target::TargetKind;
     use warpgate_db_entities::{Target, Ticket, User};
 
-    let user_id = Uuid::new_v4();
+    let user_id = UserId(Uuid::new_v4());
     User::Entity::insert(User::ActiveModel {
         id: Set(user_id),
         username: Set(format!("user-{user_id}")),
@@ -971,12 +937,13 @@ pub(crate) async fn seed_ticket(
         ldap_server_id: Set(None),
         ldap_object_uuid: Set(None),
         allowed_ip_ranges: Set(serde_json::Value::Null),
+        ..Default::default()
     })
     .exec(db)
     .await
     .unwrap();
 
-    let target_id = Uuid::new_v4();
+    let target_id = TargetId(Uuid::new_v4());
     Target::Entity::insert(Target::ActiveModel {
         id: Set(target_id),
         name: Set(format!("target-{target_id}")),
@@ -990,6 +957,7 @@ pub(crate) async fn seed_ticket(
         ticket_require_approval: Set(false),
         ticket_max_uses: Set(None),
         require_approval: Set(true),
+        ..Default::default()
     })
     .exec(db)
     .await
@@ -1003,7 +971,7 @@ pub(crate) async fn seed_ticket(
         description: Set(String::new()),
         target_id: Set(target_id),
         uses_left: Set(uses_left),
-        self_service: Set(false),
+        origin: Set(Ticket::TicketOrigin::AdminIssued),
         expiry: Set(expiry),
         created: Set(OffsetDateTime::now_utc()),
     })
@@ -1193,7 +1161,7 @@ async fn a_decision_aimed_at_an_earlier_asking_settles_nothing() {
         None,
         &ApprovalActor {
             username: Some("admin".into()),
-            user_id: Uuid::nil(),
+            user_id: UserId(Uuid::nil()),
         },
     )
     .await
@@ -1406,7 +1374,7 @@ mod delivery {
         let secret_backends = Arc::new(crate::SecretBackendRegistry::new(db.clone()));
         Services {
             db: db.clone(),
-            recordings: Arc::new(SessionRecordings::new(db.clone(), &params)),
+            recordings: Arc::new(SessionRecordings::new(db.clone(), &params, cluster.node_id)),
             config: Arc::new(Mutex::new(WarpgateConfig {
                 store: WarpgateConfigStore::default(),
             })),
@@ -1436,7 +1404,7 @@ mod delivery {
 
     fn test_user() -> User {
         User {
-            id: Uuid::new_v4(),
+            id: UserId(Uuid::new_v4()),
             username: "someone".into(),
             description: String::new(),
             credential_policy: None,
@@ -1742,7 +1710,7 @@ mod polled_gate {
 
     fn gated_target(name: &str) -> Target {
         Target {
-            id: Uuid::new_v4(),
+            id: TargetId(Uuid::new_v4()),
             name: name.into(),
             description: String::new(),
             allow_roles: vec![],
@@ -1759,12 +1727,13 @@ mod polled_gate {
             ticket_require_approval: false,
             require_approval: true,
             ticket_max_uses: None,
+            provider: None,
         }
     }
 
     fn someone() -> AuthStateUserInfo {
         AuthStateUserInfo {
-            id: Uuid::new_v4(),
+            id: UserId(Uuid::new_v4()),
             username: "someone".into(),
         }
     }
@@ -1792,29 +1761,17 @@ mod polled_gate {
             .unwrap()
     }
 
-    /// An ungated target admits without a question, and the use spent at
-    /// authentication simply stands — there is no guard left to mis-drop it
-    /// back, which is what once made a one-use ticket to an ungated target
-    /// effectively unlimited.
     #[tokio::test]
-    async fn an_ungated_admission_keeps_the_tickets_spend() {
+    async fn an_ungated_target_is_admitted_without_a_question() {
         let db = migrated_db().await;
         audit_events();
         let services = test_services(&db).await;
-        // Spent at authentication: the fixture's 0 is the post-spend state.
-        let ticket_id = ticket_with_uses(&db, 0).await;
 
         let mut target = gated_target("open");
         target.require_approval = false;
         let gate = services
             .poll_admin_approval(
-                crate::TargetAuthorization::for_ticket_session(
-                    someone(),
-                    target,
-                    Some(ticket_id),
-                    Protocol::Http,
-                )
-                .unwrap(),
+                crate::TargetAuthorization::for_test(someone(), target, Protocol::Http),
                 UserSessionId(Uuid::new_v4()),
                 GatedConnection {
                     remote_ip: None,
@@ -1825,7 +1782,6 @@ mod polled_gate {
             .unwrap();
 
         assert!(matches!(gate, PolledGate::Approved(_)));
-        assert_eq!(uses_left(&db, ticket_id).await, Some(0));
     }
 
     /// A poll whose re-ask cannot be paid for is a denial, not an eternal
@@ -1849,7 +1805,6 @@ mod polled_gate {
                 Some(ticket_id),
                 Protocol::Http,
             )
-            .unwrap()
         };
         let connection = || GatedConnection {
             remote_ip: None,

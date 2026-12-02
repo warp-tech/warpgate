@@ -206,7 +206,7 @@ impl FromStr for SecretRef {
             return Err(invalid());
         }
 
-        Ok(SecretRef {
+        Ok(Self {
             backend: backend.to_string(),
             mount: mount.to_string(),
             path: path.to_string(),
@@ -257,6 +257,13 @@ impl MaybeSecretRef {
         matches!(self, Self::Inline(_))
     }
 
+    pub const fn as_inline(&self) -> Option<&StoredSecret> {
+        match self {
+            Self::Inline(v) => Some(v),
+            Self::Reference(_) | Self::Malformed(_) => None,
+        }
+    }
+
     pub const fn inline_mut(&mut self) -> Option<&mut StoredSecret> {
         match self {
             Self::Inline(v) => Some(v),
@@ -279,7 +286,7 @@ impl MaybeSecretRef {
     /// An already stored value. Unlike [`Self::from_str`], a malformed
     /// reference is kept as [MaybeSecretRef::Malformed]
     pub fn from_stored(s: String) -> Self {
-        Self::from_str(&s).unwrap_or_else(|_| Self::Malformed(s))
+        Self::from_str(&s).unwrap_or(Self::Malformed(s))
     }
 
     fn as_string(&self) -> String {
@@ -379,6 +386,19 @@ impl<'de> Deserialize<'de> for MaybeSecretRef {
 impl Serialize for MaybeSecretRef {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         self.as_string().serialize(s)
+    }
+}
+
+impl schemars::JsonSchema for MaybeSecretRef {
+    fn schema_name() -> Cow<'static, str> {
+        "MaybeSecretRef".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "description": "A literal value, or a reference to one: secret://backend/mount/path#field",
+        })
     }
 }
 
@@ -487,7 +507,7 @@ impl poem_openapi::types::Type for MaybeSecretRef {
 impl ParseFromJSON for MaybeSecretRef {
     fn parse_from_json(value: Option<serde_json::Value>) -> poem_openapi::types::ParseResult<Self> {
         let s = String::parse_from_json(value).map_err(|e| ParseError::custom(e.into_message()))?;
-        MaybeSecretRef::from_str(&s).map_err(|e| ParseError::custom(e.to_string()))
+        Self::from_str(&s).map_err(|e| ParseError::custom(e.to_string()))
     }
 }
 

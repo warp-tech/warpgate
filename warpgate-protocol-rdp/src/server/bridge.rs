@@ -74,8 +74,8 @@ async fn frame_bridge(
                 let _ = server_in.send(ServerInput::Shutdown).await;
                 return;
             }
-            DesktopEvent::Error(message) => {
-                warn!(%message, "RDP target reported an error");
+            DesktopEvent::Error(error) => {
+                warn!(%error, "RDP target reported an error");
                 continue;
             }
             DesktopEvent::State(state @ (DesktopState::Connecting | DesktopState::Connected)) => {
@@ -114,7 +114,7 @@ pub(super) async fn connect_backend(
         admitted,
         (screen.width, screen.height),
         services.secret_backends.clone(),
-    )?;
+    );
     if let Some(recorder) = &recorder {
         recorder.track_logon_state(logon_state);
     }

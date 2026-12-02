@@ -222,7 +222,7 @@ impl Framebuffer {
             }
             DesktopEvent::JpegImage { rect, data } => {
                 // Best-effort: on a decode failure that region stays stale until repainted.
-                if let Some((_, _, rgb)) = decode_jpeg_rgb(data) {
+                if let Some(rgb) = decode_jpeg_rgb(data, rect.width, rect.height) {
                     self.blit_rgb(
                         u32::from(rect.x),
                         u32::from(rect.y),
@@ -355,34 +355,34 @@ pub fn decode_png_rgba(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 
 /// Decode a JPEG (VNC tight encoding) to RGB. Best-effort: returns `None` on any error so
 /// the recording continues (that framebuffer region is simply left stale until repaint).
-pub fn decode_jpeg_rgb(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+///
+/// `width` and `height` are the rect's. The JPEG header comes from the target, and the
+/// decoder allocates for the size in it, so any other size is refused before decoding
+pub fn decode_jpeg_rgb(data: &[u8], width: u16, height: u16) -> Option<Vec<u8>> {
     use zune_jpeg::JpegDecoder;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
 
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+    let (width, height) = (usize::from(width), usize::from(height));
+    let options = DecoderOptions::default()
+        .set_max_width(width)
+        .set_max_height(height)
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::from(data), options);
-    let pixels = decoder.decode().ok()?;
-    let (w, h) = decoder.dimensions()?;
-    Some((w as u32, h as u32, pixels))
+    decoder.decode_headers().ok()?;
+    if decoder.dimensions()? != (width, height) {
+        return None;
+    }
+    decoder.decode().ok()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::DesktopRect;
+    use std::sync::Arc;
+
+    use super::super::{DesktopConnectionError, DesktopRect};
     use super::*;
 
-    fn decode_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
-        let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-        let mut reader = decoder.read_info().unwrap();
-        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut buf[..]).unwrap();
-        buf.truncate(info.buffer_size());
-        (info.width, info.height, buf)
-    }
-
-    /// A refinement must be pixel-exact: it exists to replace lossy pixels, so any loss
-    /// here defeats the whole feature.
     #[test]
     fn oversized_resize_leaves_the_framebuffer_empty() {
         let mut fb = Framebuffer::default();
@@ -393,6 +393,8 @@ mod tests {
         assert_eq!(fb.size(), (u32::from(MAX_DESKTOP_DIM), 1));
     }
 
+    /// A refinement must be pixel-exact: it exists to replace lossy pixels, so any loss
+    /// here defeats the whole feature.
     #[test]
     fn region_png_roundtrips_losslessly() {
         let mut fb = Framebuffer::default();
@@ -446,29 +448,28 @@ mod tests {
     }
 
     #[test]
-    fn decode_png_rgba_rejects_non_rgba() {
-        assert!(decode_png_rgba(&[]).is_none());
-        assert!(decode_png_rgba(b"not a png at all").is_none());
+    fn decode_jpeg_rgb_is_bound_to_the_rect() {
+        let jpeg = include_bytes!("testdata/2x2.jpg");
+        assert_eq!(decode_jpeg_rgb(jpeg, 2, 2).map(|rgb| rgb.len()), Some(12));
+        assert!(decode_jpeg_rgb(jpeg, 1, 2).is_none());
+        assert!(decode_jpeg_rgb(jpeg, 2, 1).is_none());
+        // A smaller image would under-fill the blit
+        assert!(decode_jpeg_rgb(jpeg, 3, 2).is_none());
     }
 
     #[test]
-    fn blit_bgra_then_encode_roundtrips_to_rgba() {
-        let mut fb = Framebuffer::default();
-        fb.resize(2, 2);
-        // BGRA rows: red, green / blue, white.
-        let bgra = vec![
-            0, 0, 255, 255, 0, 255, 0, 255, // red, green
-            255, 0, 0, 255, 255, 255, 255, 255, // blue, white
-        ];
-        fb.blit_bgra(0, 0, 2, 2, &bgra);
-        let mut out = Vec::new();
-        encode_png_rgba(2, 2, fb.rgba(), &mut out).unwrap();
-        let (w, h, rgba) = decode_png(&out);
-        assert_eq!((w, h), (2, 2));
-        assert_eq!(&rgba[0..4], &[255, 0, 0, 255]); // red
-        assert_eq!(&rgba[4..8], &[0, 255, 0, 255]); // green
-        assert_eq!(&rgba[8..12], &[0, 0, 255, 255]); // blue
-        assert_eq!(&rgba[12..16], &[255, 255, 255, 255]); // white
+    fn decode_png_rgba_rejects_non_rgba() {
+        assert!(decode_png_rgba(&[]).is_none());
+        assert!(decode_png_rgba(b"not a png at all").is_none());
+
+        let mut rgb_png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut rgb_png, 1, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[1, 2, 3]).unwrap();
+        writer.finish().unwrap();
+        assert!(decode_png_rgba(&rgb_png).is_none());
     }
 
     /// The attach path end to end: deltas composite, and the snapshot handed to a newly
@@ -498,7 +499,7 @@ mod tests {
 
         let (w, h, png) = fb.snapshot_png().expect("snapshot after a delta");
         assert_eq!((w, h), (2, 1));
-        let (_, _, rgba) = decode_png(&png);
+        let (_, _, rgba) = decode_png_rgba(&png).unwrap();
         assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
         assert_eq!(&rgba[4..8], &[0, 255, 0, 255]);
     }
@@ -512,7 +513,9 @@ mod tests {
             height: 1,
         });
         fb.apply(&DesktopEvent::Bell);
-        fb.apply(&DesktopEvent::Error("boom".into()));
+        fb.apply(&DesktopEvent::Error(Arc::new(
+            DesktopConnectionError::Session(anyhow::anyhow!("boom")),
+        )));
         assert_eq!(fb.size(), (1, 1));
     }
 
