@@ -219,32 +219,55 @@ class Test:
         assert b"hello\r\n" in output
 
     # https://github.com/warp-tech/warpgate/issues/1375
-    def test_pty_with_x11_forwarding(
+    def test_pipelined_channel_requests_get_one_reply_each(
         self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey, shared_wg
     ):
-        # The target refuses X11, so the x11-req reply must be a failure and
-        # not a leftover pty-req success (replies carry no request id).
         user, ssh_target = setup_user_and_target(
-            processes, shared_wg, wg_c_ed25519_pubkey, "Match all\nX11Forwarding no"
+            processes, shared_wg, wg_c_ed25519_pubkey
         )
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        client.connect(
-            "localhost",
-            shared_wg.ssh_port,
-            username=f"{user.username}:{ssh_target.name}",
+        # ssh sends x11-req, pty-req and exec back to back and matches the
+        # replies by position. Without xauth, -Y sends made-up X11 auth data,
+        # so no X server is needed.
+        ssh_client = processes.start_ssh_client(
+            f"{user.username}:{ssh_target.name}@localhost",
+            "-p",
+            str(shared_wg.ssh_port),
+            "-vv",
+            "-tt",
+            "-Y",
+            "-o",
+            "XAuthLocation=/nonexistent",
+            *common_args,
+            "echo",
+            "hello",
             password="123",
-            allow_agent=False,
-            look_for_keys=False,
-            timeout=timeout,
+            stderr=subprocess.PIPE,
+            env={**os.environ, "DISPLAY": "localhost:99"},
         )
-        try:
-            channel = client.get_transport().open_session()
-            channel.get_pty()
-            with pytest.raises(paramiko.SSHException):
-                channel.request_x11()
-        finally:
-            client.close()
+
+        stdout, stderr = ssh_client.communicate(timeout=timeout)
+        assert b"hello\r\n" in stdout
+        for request in [b"X11 forwarding", b"PTY allocation", b"exec"]:
+            assert stderr.count(request + b" request accepted") == 1, stderr
+
+    def test_refused_subsystem_closes_the_channel(
+        self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey, shared_wg
+    ):
+        user, ssh_target = setup_user_and_target(
+            processes, shared_wg, wg_c_ed25519_pubkey
+        )
+        ssh_client = processes.start_ssh_client(
+            f"{user.username}:{ssh_target.name}@localhost",
+            "-p",
+            str(shared_wg.ssh_port),
+            *common_args,
+            "-s",
+            "no-such-subsystem",
+            password="123",
+        )
+
+        ssh_client.communicate(timeout=timeout)
+        assert ssh_client.returncode != 0
 
     # https://github.com/warp-tech/warpgate/issues/2777
     def test_window_change_while_connecting_reaches_the_target(

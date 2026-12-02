@@ -222,8 +222,6 @@ pub async fn resolve_approved_ssh_chain(
 pub enum RCEvent {
     State(RCState),
     Output(Uuid, Bytes),
-    Success(Uuid),
-    ChannelFailure(Uuid),
     Eof(Uuid),
     Close(Uuid),
     Error(SshClientError),
@@ -261,8 +259,6 @@ impl RCEvent {
     pub(crate) const fn channel(&self) -> Option<Uuid> {
         match self {
             Self::Output(channel, _)
-            | Self::Success(channel)
-            | Self::ChannelFailure(channel)
             | Self::Eof(channel)
             | Self::Close(channel)
             | Self::ExitStatus(channel, _)

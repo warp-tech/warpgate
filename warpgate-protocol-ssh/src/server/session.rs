@@ -1445,16 +1445,6 @@ impl ServerSession {
                     return self.fail_on_channel_writer_error(error).await;
                 }
             }
-            RCEvent::Success(channel) => {
-                if let Some((handle, id)) = self.client_channel(&channel)? {
-                    self.channel_writer.channel_success(handle, id)?;
-                }
-            }
-            RCEvent::ChannelFailure(channel) => {
-                if let Some((handle, id)) = self.client_channel(&channel)? {
-                    self.channel_writer.channel_failure(handle, id)?;
-                }
-            }
             RCEvent::Close(channel) => {
                 match self.client_channel(&channel) {
                     Ok(Some((handle, id))) => {
