@@ -218,6 +218,34 @@ class Test:
         assert ssh_target.name.encode() in output
         assert b"hello\r\n" in output
 
+    # https://github.com/warp-tech/warpgate/issues/1375
+    def test_pty_with_x11_forwarding(
+        self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey, shared_wg
+    ):
+        # The target refuses X11, so the x11-req reply must be a failure and
+        # not a leftover pty-req success (replies carry no request id).
+        user, ssh_target = setup_user_and_target(
+            processes, shared_wg, wg_c_ed25519_pubkey, "Match all\nX11Forwarding no"
+        )
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        client.connect(
+            "localhost",
+            shared_wg.ssh_port,
+            username=f"{user.username}:{ssh_target.name}",
+            password="123",
+            allow_agent=False,
+            look_for_keys=False,
+            timeout=timeout,
+        )
+        try:
+            channel = client.get_transport().open_session()
+            channel.get_pty()
+            with pytest.raises(paramiko.SSHException):
+                channel.request_x11()
+        finally:
+            client.close()
+
     # https://github.com/warp-tech/warpgate/issues/2777
     def test_window_change_while_connecting_reaches_the_target(
         self,
