@@ -26,6 +26,7 @@ VAULT="wgkv${SUFFIX}"
 SP_NAME="wg-kv-e2e-${SUFFIX}"
 SECRET_NAME="wg-ssh-password"
 OTHER_SECRET="wg-not-allowed"
+JSON_SECRET="wg-db"
 KEEP="${KEEP:-0}"
 
 SP_APP_ID=""
@@ -81,14 +82,14 @@ az group create --name "$RG" --location "$LOCATION" \
 
 echo "==> Creating key vault $VAULT"
 # RBAC rather than access policies, so roles are scoped like any other Azure
-# resource. No purge protection: the vault must be purgeable on teardown. The
+# resource. Purge protection is left off (Azure refuses an explicit false) so
+# the vault can be purged on teardown. The
 # firewall denies everything except this machine.
 az keyvault create \
     --name "$VAULT" \
     --resource-group "$RG" \
     --location "$LOCATION" \
     --enable-rbac-authorization true \
-    --enable-purge-protection false \
     --retention-days 7 \
     --default-action Deny \
     --network-acls-ips "$MY_IP/32" \
@@ -127,6 +128,8 @@ echo "==> Writing the test secrets"
 SECRET_VERSION="$(az keyvault secret set --vault-name "$VAULT" --name "$SECRET_NAME" \
     --value hunter2 --query id -o tsv | awk -F/ '{print $NF}')"
 az keyvault secret set --vault-name "$VAULT" --name "$OTHER_SECRET" --value other -o none
+az keyvault secret set --vault-name "$VAULT" --name "$JSON_SECRET" \
+    --value '{"password": "hunter2"}' -o none
 
 echo
 echo "==> Running the tests"
@@ -134,6 +137,7 @@ export WARPGATE_AZURE_TEST_KEYVAULT_URL="$VAULT_URL"
 export WARPGATE_AZURE_TEST_SECRET_NAME="$SECRET_NAME"
 export WARPGATE_AZURE_TEST_SECRET_VERSION="$SECRET_VERSION"
 export WARPGATE_AZURE_TEST_OTHER_SECRET="$OTHER_SECRET"
+export WARPGATE_AZURE_TEST_JSON_SECRET="$JSON_SECRET"
 export WARPGATE_AZURE_TEST_TENANT_ID="$TENANT_ID"
 export WARPGATE_AZURE_TEST_CLIENT_ID="$SP_APP_ID"
 export WARPGATE_AZURE_TEST_CLIENT_SECRET="$SP_SECRET"

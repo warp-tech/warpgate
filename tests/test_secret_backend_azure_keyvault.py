@@ -8,6 +8,7 @@ is what CI does.
     WARPGATE_AZURE_TEST_SECRET_NAME    a secret holding "hunter2"
     WARPGATE_AZURE_TEST_SECRET_VERSION a version of that secret
     WARPGATE_AZURE_TEST_OTHER_SECRET   a secret outside the allowed names
+    WARPGATE_AZURE_TEST_JSON_SECRET    a secret holding {"password": "hunter2"}
 
     # for the ServicePrincipal mode
     WARPGATE_AZURE_TEST_TENANT_ID
@@ -32,6 +33,7 @@ VAULT_URL = os.environ.get("WARPGATE_AZURE_TEST_KEYVAULT_URL")
 SECRET_NAME = os.environ.get("WARPGATE_AZURE_TEST_SECRET_NAME")
 SECRET_VERSION = os.environ.get("WARPGATE_AZURE_TEST_SECRET_VERSION")
 OTHER_SECRET = os.environ.get("WARPGATE_AZURE_TEST_OTHER_SECRET")
+JSON_SECRET = os.environ.get("WARPGATE_AZURE_TEST_JSON_SECRET")
 TENANT_ID = os.environ.get("WARPGATE_AZURE_TEST_TENANT_ID")
 CLIENT_ID = os.environ.get("WARPGATE_AZURE_TEST_CLIENT_ID")
 CLIENT_SECRET = os.environ.get("WARPGATE_AZURE_TEST_CLIENT_SECRET")
@@ -67,7 +69,7 @@ def _backend(mode):
         "backend_type": "azurekeyvault",
         "address": VAULT_URL,
         "auth": {"method": "Azure", "credentials": _credentials(mode)},
-        "allowed_paths": [SECRET_NAME],
+        "allowed_paths": [name for name in (SECRET_NAME, JSON_SECRET) if name],
     }
 
 
@@ -117,11 +119,19 @@ class TestSecretBackendAzureKeyVault:
                 )
                 == 204
             )
+        if JSON_SECRET:
+            assert (
+                _resolve_status(url, f"secret://{BACKEND}/{JSON_SECRET}#password")
+                == 204
+            )
 
     def test_bad_references_are_refused(self, processes: ProcessManager):
         _, url, _ = _start(processes, "ServicePrincipal")
-        # A Vault-shaped reference with a field
-        assert _resolve_status(url, f"secret://{BACKEND}/{SECRET_NAME}#password") == 400
+        # A field of a secret that is not JSON
+        assert _resolve_status(url, f"secret://{BACKEND}/{SECRET_NAME}#password") == 502
+        if JSON_SECRET:
+            # A field the JSON secret does not have
+            assert _resolve_status(url, f"secret://{BACKEND}/{JSON_SECRET}#user") == 404
         # A version that does not exist
         assert (
             _resolve_status(url, f"secret://{BACKEND}/{SECRET_NAME}/{'0' * 32}") == 404
