@@ -132,8 +132,8 @@
     let draftPath = $state('')
     let draftKey = $state('')
 
-    // Key Vault secrets are a single value: the path is `name[/version]` and
-    // there is no field.
+    // A Key Vault path is `name[/version]`, and the field is optional: it
+    // picks a member of a secret whose value is JSON.
     let keyVault = $derived(
         backends.find(b => b.name === draftBackend)?.backendType ===
             'azurekeyvault',
@@ -142,7 +142,7 @@
         composeSecretRef({
             backend: draftBackend,
             path: draftPath,
-            key: keyVault ? '' : draftKey,
+            key: draftKey,
         }),
     )
     let complete = $derived(
@@ -315,6 +315,13 @@
                     class="form-control font-monospace"
                     placeholder="db-password"
                     bind:value={draftPath}
+                >
+            </FormGroup>
+            <FormGroup floating label="Field (optional, for a JSON secret)">
+                <input
+                    class="form-control font-monospace"
+                    placeholder="password"
+                    bind:value={draftKey}
                 >
             </FormGroup>
         {:else}
