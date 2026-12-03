@@ -110,6 +110,7 @@ mod m00102_recording_node_id;
 mod m00103_ldap_object_uuid_type;
 mod m00104_ticket_origin;
 mod m00105_sso_credential_subject;
+mod m00106_desktop_recording_frame_rate;
 
 pub(crate) mod helpers;
 
@@ -224,6 +225,7 @@ impl MigratorTrait for Migrator {
             Box::new(m00103_ldap_object_uuid_type::Migration),
             Box::new(m00104_ticket_origin::Migration),
             Box::new(m00105_sso_credential_subject::Migration),
+            Box::new(m00106_desktop_recording_frame_rate::Migration),
         ]
     }
 }
@@ -351,6 +353,20 @@ pub(crate) async fn migrate_up_to(db: &DatabaseConnection, name: &str) {
         .position(|migration| migration.name() == name)
         .unwrap();
     Migrator::up(db, Some(steps.try_into().unwrap()))
+        .await
+        .unwrap();
+}
+
+/// Rolls back `name` and every migration after it, so a test does not depend on being
+/// the newest migration
+#[cfg(all(test, feature = "sqlite"))]
+pub(crate) async fn migrate_down_through(db: &DatabaseConnection, name: &str) {
+    let migrations = Migrator::migrations();
+    let position = migrations
+        .iter()
+        .position(|migration| migration.name() == name)
+        .unwrap();
+    Migrator::down(db, Some((migrations.len() - position).try_into().unwrap()))
         .await
         .unwrap();
 }

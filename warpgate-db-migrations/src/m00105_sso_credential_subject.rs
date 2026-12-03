@@ -188,7 +188,7 @@ mod tests {
         Migrator::up(&db, None).await.unwrap();
         assert_eq!(emails(&db).await, [None, Some("a@b".into())]);
 
-        Migrator::down(&db, Some(1)).await.unwrap();
+        crate::migrate_down_through(&db, "m00105_sso_credential_subject").await;
         assert_eq!(emails(&db).await, [Some(String::new()), Some("a@b".into())]);
     }
 }
