@@ -220,6 +220,11 @@ pub enum DesktopInput {
         y: u16,
         vertical: bool,
         delta: i16,
+        /// The exact rotation in RDP units (120 per notch) when the viewer reports
+        /// fractions of a notch (high-resolution wheels, touchpads). `delta` then counts
+        /// only the whole notches completed so far and may be 0. Targets that take
+        /// fine-grained rotation (RDP) use this; the others use `delta`.
+        units: Option<i16>,
     },
     /// Set the remote clipboard contents.
     Clipboard(String),

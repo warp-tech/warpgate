@@ -37,11 +37,14 @@ fn map_input(input: DesktopInput) -> Vec<X11Event> {
             .map(|keycode| X11Event::KeyEvent(ClientKeyEvent { keycode, down }))
             .into_iter()
             .collect(),
+        // A fraction of a notch: RFB only has whole scroll-button clicks.
+        DesktopInput::Wheel { delta: 0, .. } => Vec::new(),
         DesktopInput::Wheel {
             x,
             y,
             vertical,
             delta,
+            ..
         } => {
             // RFB scroll buttons: 4=up (0x08), 5=down (0x10), 6=left (0x20), 7=right (0x40).
             let button: u8 = match (vertical, delta >= 0) {
