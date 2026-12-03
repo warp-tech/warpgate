@@ -35,7 +35,7 @@ use warpgate_core::login_protection::FailedAttemptInfo;
 use warpgate_db_entities::{Parameters, SessionApprovalRequest as SAR, UserSession};
 
 use super::common::{emit_unknown_authentication_failed_event, local_logout_disabled, logout};
-use crate::api::auth_scheme::AuthedSession;
+use crate::api::auth_scheme::{AuthedSession, WebSessionUser};
 use crate::common::{
     SessionExt, authorize_session, get_auth_state_for_request,
     get_or_create_auth_state_for_request, session_id_for_request,
@@ -362,7 +362,7 @@ impl Api {
     )]
     async fn api_approve_auth(
         &self,
-        ctx: AuthedSession,
+        ctx: WebSessionUser,
         id: Path<Uuid>,
         body: Json<ApproveAuthRequest>,
     ) -> poem::Result<ApprovalActionResponse> {
