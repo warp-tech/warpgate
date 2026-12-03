@@ -29,8 +29,8 @@ use warpgate_tls::{ResolveServerCert, TlsCertificateAndPrivateKey};
 use self::bridge::{run_proxy_session, wait_for_backend_size};
 use self::hold_screen::{collect_additional_credentials, render_while, show_banner};
 use self::protocol::{
-    ClientEvent, DEFAULT_PIXEL_FORMAT, PixelFormat, pack_rgb, read_client_messages,
-    write_desktop_size, write_raw_rect, write_server_init,
+    ClientEvent, DEFAULT_PIXEL_FORMAT, PixelFormat, VIEWER_EVENT_CHANNEL_CAPACITY, pack_rgb,
+    read_client_messages, write_desktop_size, write_raw_rect, write_server_init,
 };
 use self::rfb::{
     SecurityType, server_apple_dh_auth, server_negotiate_security, server_read_client_init,
@@ -232,7 +232,7 @@ async fn negotiate_and_authorize(
     .await?;
 
     let (viewer_rd, mut viewer_wr) = tokio::io::split(viewer);
-    let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = mpsc::channel(VIEWER_EVENT_CHANNEL_CAPACITY);
     let (stop_tx, stop_rx) = oneshot::channel();
     let reader = tokio::spawn(read_client_messages(viewer_rd, events_tx, stop_rx));
 
@@ -342,7 +342,7 @@ async fn negotiate_and_authorize(
 /// identical either way, so recorded and unrecorded sessions share one code path.
 struct ProxySession {
     viewer_wr: tokio::io::WriteHalf<Box<dyn ViewerStream>>,
-    viewer_events: mpsc::UnboundedReceiver<ClientEvent>,
+    viewer_events: mpsc::Receiver<ClientEvent>,
     reader: tokio::task::JoinHandle<Result<tokio::io::ReadHalf<Box<dyn ViewerStream>>>>,
     stop_tx: oneshot::Sender<()>,
     render: RenderState,
