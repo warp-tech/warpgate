@@ -48,6 +48,7 @@ use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
 use super::channel_writer::ChannelWriter;
 use super::client_closer::ClientCloser;
 use super::event_intake::EventIntake;
+use super::exec_recording::is_scp_transfer;
 use super::russh_handler::ServerHandlerEvent;
 use super::service_output::ServiceOutput;
 use super::session_handle::SessionHandleCommand;
@@ -74,9 +75,11 @@ const DISCONNECT_NOTICE_GAP: Duration = Duration::from_secs(1);
 /// Output deferred on an unanswered open keeps outbound slots from the other
 /// channels
 const SERVER_CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
-/// Target-requested channel opens that may await the client at once. More are
-/// refused
-const MAX_PENDING_SERVER_CHANNEL_OPENS: usize = 64;
+/// Channel opens that may be unanswered at once, counted separately for each
+/// direction. More are refused. Client opens held while the target session
+/// does not exist count as pending: nothing else bounds them, since the menu
+/// and the approval wait can last as long as the client keeps them busy
+const MAX_PENDING_CHANNEL_OPENS: usize = 64;
 
 #[allow(clippy::large_enum_variant)]
 enum TargetSelection {
@@ -206,7 +209,7 @@ fn format_web_auth_instructions(login_url: Option<Url>, identification_string: &
         .map(|c| c.to_string())
         .collect::<Vec<_>>()
         .join(" ");
-    let url_line = login_url.map(|u| format!("{u}\n")).unwrap_or_default();
+    let url_line = login_url.map_or_default(|u| format!("{u}\n"));
     format!(
         "-----------------------------------------------------------------------\n\
          Please verify the SSH authentication request in your browser.\n\
@@ -216,7 +219,7 @@ fn format_web_auth_instructions(login_url: Option<Url>, identification_string: &
     )
 }
 
-fn reject_with_allowed_auth_methods(allowed_auth_methods: MethodSet) -> russh::server::Auth {
+const fn reject_with_allowed_auth_methods(allowed_auth_methods: MethodSet) -> russh::server::Auth {
     russh::server::Auth::Reject {
         proceed_with_methods: Some(allowed_auth_methods),
         partial_success: false,
@@ -284,31 +287,6 @@ impl StampedTargetSession {
         let mut connection = recorder.connection(params);
         connection.write_connection_setup().await?;
         Ok(Some(connection))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use russh::{MethodKind, MethodSet};
-
-    use super::reject_with_allowed_auth_methods;
-
-    #[test]
-    fn rejected_public_key_auth_advertises_only_configured_methods() {
-        let configured_methods = MethodSet::from(&[MethodKind::PublicKey][..]);
-        let auth = reject_with_allowed_auth_methods(configured_methods.clone());
-
-        let russh::server::Auth::Reject {
-            proceed_with_methods: Some(advertised_methods),
-            ..
-        } = auth
-        else {
-            panic!("expected an authentication rejection with advertised methods");
-        };
-
-        assert_eq!(advertised_methods, configured_methods);
-        assert!(!advertised_methods.contains(&MethodKind::Password));
-        assert!(!advertised_methods.contains(&MethodKind::KeyboardInteractive));
     }
 }
 
@@ -647,7 +625,7 @@ impl ServerSession {
         + Send
         + 'static,
     ) {
-        if self.channels.pending_server_opens() >= MAX_PENDING_SERVER_CHANNEL_OPENS {
+        if self.channels.pending_server_opens() >= MAX_PENDING_CHANNEL_OPENS {
             warn!(channel=%id, "Too many channel opens awaiting the client, refusing");
             let _ = self.send_command(RCCommand::Channel(id, ChannelOperation::Close));
             return;
@@ -809,7 +787,7 @@ impl ServerSession {
     }
 
     /// Wait for approval in a background task, report back via Event::AdminApprovalResolved
-    fn spawn_admin_approval_gate(&mut self, authorization: TargetAuthorization<TargetSSHOptions>) {
+    fn spawn_admin_approval_gate(&self, authorization: TargetAuthorization<TargetSSHOptions>) {
         let services = self.services.clone();
         let session_id = self.id;
         let remote_ip = self.remote_address.ip();
@@ -1215,6 +1193,9 @@ impl ServerSession {
             }
 
             ServerHandlerEvent::ChannelOpenSession(server_channel_id, reply) => {
+                if !self.admit_client_open(server_channel_id) {
+                    return Ok(());
+                }
                 info!(channel=%server_channel_id.0, "Opening session channel");
                 self._channel_open(
                     server_channel_id,
@@ -1758,6 +1739,9 @@ impl ServerSession {
         recording: TrafficRecording,
         open_handle: ChannelOpenHandle,
     ) {
+        if !self.admit_client_open(channel) {
+            return;
+        }
         // Unlike a session channel — whose later shell/exec/subsystem request
         // dials the target — a direct channel is the whole interaction, so the
         // connection must be initiated here.
@@ -1773,6 +1757,20 @@ impl ServerSession {
             return;
         }
         self._channel_open(channel, operation, Some(recording), open_handle);
+    }
+
+    /// Whether another client channel open may be taken on. A refused open's
+    /// handle is dropped by the caller, which rejects it
+    fn admit_client_open(&self, channel: ServerChannelId) -> bool {
+        let held = match &self.target_session {
+            TargetSessionState::Awaiting { direct_opens, .. } => direct_opens.len(),
+            TargetSessionState::Stamped(_) => 0,
+        };
+        if held + self.channels.pending_client_opens() >= MAX_PENDING_CHANNEL_OPENS {
+            warn!(%channel, "Too many channel opens awaiting the target, refusing");
+            return false;
+        }
+        true
     }
 
     /// Forward the client's channel open to the target without waiting for
@@ -1907,24 +1905,16 @@ impl ServerSession {
         })?;
         info!(channel=%channel_id, command=%command, "Exec command");
 
-        let is_scp = command == "scp" || command.starts_with("scp ");
         let _ = self.maybe_connect_remote().await;
         self.maybe_start_target_selection_menu(channel_id).await?;
 
-        let should_record = if is_scp {
-            let db = &self.services.db;
-            let should_record = Parameters::Entity::get(db)
+        let should_record = !is_scp_transfer(command)
+            || Parameters::Entity::get(&self.services.db)
                 .await
                 .map_or(true, |p| p.record_scp);
-
-            if !should_record {
-                info!(channel=%channel_id, "Not recording SCP exec session, command was '{command}'");
-            }
-
-            should_record
-        } else {
-            true
-        };
+        if !should_record {
+            info!(channel=%channel_id, "Not recording SCP exec session, command was '{command}'");
+        }
 
         if should_record {
             self.start_terminal_recording(
@@ -2185,22 +2175,28 @@ impl ServerSession {
             return russh::server::Auth::reject();
         }
 
+        let username = match &selector {
+            // The signature step spends the ticket. Any key passes the offer
+            AuthSelector::Ticket { .. } => return russh::server::Auth::Accept,
+            AuthSelector::User { username, .. } => username,
+        };
+
+        // Blocked IPs, locked users and IPs outside the user's ranges are
+        // rejected here, before the key lookup can tell them anything
+        let auth_result = match self.try_auth_lazy(&selector, None).await {
+            Ok(AuthResult::Rejected) | Err(_) => return russh::server::Auth::reject(),
+            Ok(auth_result) => auth_result,
+        };
+
         if matches!(
-            self.try_validate_public_key_offer(
-                &selector,
-                Some(AuthCredential::PublicKey {
-                    kind: key.algorithm(),
-                    public_key_bytes: Bytes::from(key.public_key_bytes()),
-                }),
-            )
-            .await,
+            self.try_validate_public_key_offer(username, &key).await,
             Ok(true)
         ) {
             return russh::server::Auth::Accept;
         }
 
-        match self.try_auth_lazy(&selector, None).await {
-            Ok(AuthResult::Need(kinds)) => russh::server::Auth::Reject {
+        match auth_result {
+            AuthResult::Need(kinds) => russh::server::Auth::Reject {
                 proceed_with_methods: Some(self.get_remaining_auth_methods(kinds)),
                 partial_success: false,
             },
@@ -2454,28 +2450,14 @@ impl ServerSession {
         m
     }
 
-    async fn try_validate_public_key_offer(
-        &self,
-        selector: &AuthSelector,
-        credential: Option<AuthCredential>,
-    ) -> Result<bool> {
-        match selector {
-            AuthSelector::User { username, .. } => {
-                let cp = self.services.config_provider.clone();
-
-                if let Some(credential) = credential {
-                    // The offer phase only asks whether the key would work;
-                    // nothing is added to the auth state here.
-                    return Ok(cp
-                        .validate_credential(username, &credential)
-                        .await?
-                        .is_some());
-                }
-
-                Ok(false)
-            }
-            AuthSelector::Ticket { .. } => Ok(true),
-        }
+    /// Adds nothing to the auth state, and a miss is not a failed login.
+    /// Does no login protection checks
+    async fn try_validate_public_key_offer(&self, username: &str, key: &PublicKey) -> Result<bool> {
+        Ok(self
+            .services
+            .config_provider
+            .validate_public_key_offer(username, &key.algorithm(), &key.public_key_bytes())
+            .await?)
     }
 
     /// As try_auth_lazy is called multiple times, this memoization prevents

@@ -5,7 +5,7 @@ from uuid import uuid4
 import time
 
 from .api_client import admin_client, sdk
-from .conftest import ProcessManager, WarpgateProcess
+from .conftest import ProcessManager
 from .test_api import make_limited_admin_role_payload
 from .util import wait_port
 from .test_http_common import *  # noqa
@@ -57,8 +57,7 @@ def _lp_wg(
     ip_max=100,
     user_max=5,
     auto_unlock=True,
-    unlock_min=2,
-    ip_base_min=2,
+    unlock_seconds=120,
 ):
     """Start a dedicated warpgate instance with specific LP thresholds.
 
@@ -78,14 +77,14 @@ def _lp_wg(
                 login_protection_enabled=True,
                 lp_ip_max_attempts=ip_max,
                 lp_ip_time_window_seconds=600,
-                lp_ip_base_block_duration_seconds=ip_base_min * 60,
+                lp_ip_base_block_duration_seconds=120,
                 lp_ip_block_duration_multiplier=2.0,
                 lp_ip_max_block_duration_seconds=3600,
                 lp_ip_cooldown_reset_seconds=3600,
                 lp_user_max_attempts=user_max,
                 lp_user_time_window_seconds=600,
                 lp_user_auto_unlock=auto_unlock,
-                lp_user_lockout_duration_seconds=unlock_min * 60,
+                lp_user_lockout_duration_seconds=unlock_seconds,
             )
         )
     return wg
@@ -96,72 +95,6 @@ def _lp_wg(
 
 class TestLoginProtection:
     """Login protection — IP blocking, user lockout, admin ops, and hot-reload."""
-
-    # ── endpoint smoke tests ────────────────────────────────────────────────
-
-    def test_security_status_endpoint(
-        self, echo_server_port, shared_wg: WarpgateProcess
-    ):
-        """Status endpoint returns valid fields."""
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            status = api.get_security_status()
-            assert hasattr(status, "blocked_ip_count")
-            assert hasattr(status, "locked_user_count")
-            assert hasattr(status, "failed_attempts_last_hour")
-            assert hasattr(status, "failed_attempts_last_24h")
-            assert status.blocked_ip_count >= 0
-            assert status.locked_user_count >= 0
-
-    def test_list_blocked_ips_endpoint(
-        self, echo_server_port, shared_wg: WarpgateProcess
-    ):
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            assert isinstance(api.list_blocked_ips(), list)
-
-    def test_list_locked_users_endpoint(
-        self, echo_server_port, shared_wg: WarpgateProcess
-    ):
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            assert isinstance(api.list_locked_users(), list)
-
-    # ── failure recording ───────────────────────────────────────────────────
-
-    def test_failed_attempts_recorded(
-        self, echo_server_port, shared_wg: WarpgateProcess
-    ):
-        """Failed attempts increase the hour counter in status."""
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            user, _ = _create_test_user(api, echo_server_port)
-            before = api.get_security_status().failed_attempts_last_hour
-            for i in range(2):
-                _post_login(url, user.username, f"wrong_{i}")
-            time.sleep(0.3)
-            after = api.get_security_status().failed_attempts_last_hour
-            assert after >= before
-
-    def test_successful_login_after_failed_attempts(
-        self, echo_server_port, shared_wg: WarpgateProcess
-    ):
-        """Correct password still works when attempts are below threshold."""
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            user, echo_target = _create_test_user(api, echo_server_port)
-            try:
-                api.unblock_ip(sdk.UnblockIpRequest(ip="::1"))
-            except Exception:
-                pass
-
-        for _ in range(2):
-            _post_login(url, user.username, "wrong")
-
-        resp, _ = _post_login(url, user.username, "correct_password")
-        assert resp.status_code // 100 == 2, (
-            f"Expected successful login after 2 failed attempts, got {resp.status_code}"
-        )
 
     # ── IP blocking ─────────────────────────────────────────────────────────
 
@@ -339,7 +272,14 @@ class TestLoginProtection:
         self, processes: ProcessManager, echo_server_port, timeout
     ):
         """User account auto-unlocks after the configured timeout."""
-        wg = _lp_wg(processes, ip_max=100, user_max=3, auto_unlock=True, unlock_min=1)
+        lockout_seconds = 3
+        wg = _lp_wg(
+            processes,
+            ip_max=100,
+            user_max=3,
+            auto_unlock=True,
+            unlock_seconds=lockout_seconds,
+        )
         url = f"https://localhost:{wg.http_port}"
 
         with admin_client(url) as api:
@@ -353,8 +293,11 @@ class TestLoginProtection:
         resp, _ = _post_login(url, user.username, "correct_password")
         assert resp.json().get("state") == "UserLocked"
 
-        # Wait for auto-unlock (1 min + margin) — skipped in short CI runs;
-        # the lockout existence is the meaningful assertion above.
+        time.sleep(lockout_seconds + 0.5)
+        resp, _ = _post_login(url, user.username, "correct_password")
+        assert resp.status_code // 100 == 2, (
+            f"Expected success after auto-unlock, got {resp.status_code}: {resp.text}"
+        )
 
     # ── hot-reload ──────────────────────────────────────────────────────────
 

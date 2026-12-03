@@ -35,13 +35,15 @@ members = [
 # Vendored forks (path deps / patches). They are excluded from the workspace so
 # Cranky's deny lints don't apply to their upstream code. Each carries a PATCHES.md
 # describing the fork and a warpgate.patch reproducing it. ironrdp-server is a git snapshot
-# (no release builds against the current crate generation); the other two IronRDP crates
-# add the credential-less CredSSP mode interactive-logon targets need. vnc-rs adds an
-# end-of-update event
+# (no release builds against the current crate generation); ironrdp-async/-connector add the
+# credential-less CredSSP mode interactive-logon targets need; ironrdp-svc/-dvc bound client
+# channel message sizes. vnc-rs adds an end-of-update event
 exclude = [
     "vendor/ironrdp-async",
     "vendor/ironrdp-connector",
+    "vendor/ironrdp-dvc",
     "vendor/ironrdp-server",
+    "vendor/ironrdp-svc",
     "vendor/vnc-rs",
 ]
 default-members = ["warpgate"]
@@ -50,7 +52,9 @@ resolver = "2"
 [patch.crates-io]
 ironrdp-async = { path = "vendor/ironrdp-async" }
 ironrdp-connector = { path = "vendor/ironrdp-connector" }
+ironrdp-dvc = { path = "vendor/ironrdp-dvc" }
 ironrdp-server = { path = "vendor/ironrdp-server" }
+ironrdp-svc = { path = "vendor/ironrdp-svc" }
 picky = { path = "vendor/picky" }
 sspi = { path = "vendor/sspi" }
 vnc-rs = { path = "vendor/vnc-rs" }

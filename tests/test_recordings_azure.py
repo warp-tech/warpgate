@@ -228,10 +228,13 @@ def _record_a_session(processes, wg, pubkey, timeout):
     raise AssertionError("no completed terminal recording appeared")
 
 
-@pytest.mark.parametrize("mode", ["ServicePrincipal", "DeveloperTools"])
+credential_modes = pytest.mark.parametrize("mode", ["ServicePrincipal", "DeveloperTools"])
+
+
 class TestAzureCredentialModes:
     """Each credential mode, across the operations the backend exposes."""
 
+    @credential_modes
     def test_connection_test_succeeds(self, processes: ProcessManager, mode):
         if _credentials(mode) is None:
             pytest.skip(f"{mode} is not configured in the environment")
@@ -243,6 +246,7 @@ class TestAzureCredentialModes:
         result = _test_connection(url, _storage_config(mode, "connection-test"))
         assert result["success"], result.get("error")
 
+    @credential_modes
     def test_recording_round_trip_streamed(
         self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey, mode
     ):
@@ -251,7 +255,7 @@ class TestAzureCredentialModes:
             pytest.skip(f"{mode} is not configured in the environment")
 
         prefix = f"streamed-{uuid4().hex[:8]}"
-        wg = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        wg = processes.start_wg()
         wait_port(wg.http_port, recv=False)
         url = f"https://localhost:{wg.http_port}"
         _configure(url, _storage_config(mode, prefix, serve_through_warpgate=True))
@@ -271,16 +275,16 @@ class TestAzureCredentialModes:
         assert marker.encode() in _terminal_output(response.text)
 
     def test_recording_round_trip_via_sas_redirect(
-        self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey, mode
+        self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey
     ):
-        """With streaming off, playback redirects to a user-delegation SAS URL."""
-        if mode != "ServicePrincipal":
-            pytest.skip("SAS minting does not depend on the credential mode")
+        """With streaming off, playback redirects to a user-delegation SAS URL.
+        SAS minting does not depend on the credential mode, so one suffices."""
+        mode = "ServicePrincipal"
         if _credentials(mode) is None:
             pytest.skip(f"{mode} is not configured in the environment")
 
         prefix = f"sas-{uuid4().hex[:8]}"
-        wg = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        wg = processes.start_wg()
         wait_port(wg.http_port, recv=False)
         url = f"https://localhost:{wg.http_port}"
         _configure(url, _storage_config(mode, prefix, serve_through_warpgate=False))
@@ -318,7 +322,7 @@ class TestAzureBlockUpload:
             pytest.skip("ServicePrincipal is not configured in the environment")
 
         prefix = f"multiblock-{uuid4().hex[:8]}"
-        wg = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        wg = processes.start_wg()
         wait_port(wg.http_port, recv=False)
         url = f"https://localhost:{wg.http_port}"
         _configure(
@@ -418,7 +422,7 @@ class TestAzureLiveView:
             pytest.skip("ServicePrincipal is not configured in the environment")
 
         prefix = f"live-{uuid4().hex[:8]}"
-        wg = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        wg = processes.start_wg()
         wait_port(wg.http_port, recv=False)
         url = f"https://localhost:{wg.http_port}"
         _configure(
@@ -488,7 +492,7 @@ class TestAzureDrainOnShutdown:
             pytest.skip("ServicePrincipal is not configured in the environment")
 
         prefix = f"drain-{uuid4().hex[:8]}"
-        wg = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        wg = processes.start_wg()
         wait_port(wg.http_port, recv=False)
         url = f"https://localhost:{wg.http_port}"
         _configure(

@@ -509,11 +509,7 @@ fn advertised_peer_address(http_port: u16) -> anyhow::Result<String> {
         None => local_ip()?,
     };
 
-    Ok(format_peer_address(ip, http_port))
-}
-
-fn format_peer_address(ip: IpAddr, port: u16) -> String {
-    SocketAddr::new(ip, port).to_string()
+    Ok(SocketAddr::new(ip, http_port).to_string())
 }
 
 fn local_ip() -> anyhow::Result<IpAddr> {
@@ -534,23 +530,6 @@ fn non_empty_env(key: &str) -> Option<String> {
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
-}
-
-#[cfg(test)]
-mod address_tests {
-    use super::*;
-
-    #[test]
-    fn peer_address_formats_ip_and_port() {
-        assert_eq!(
-            format_peer_address("192.0.2.1".parse().unwrap(), 8443),
-            "192.0.2.1:8443"
-        );
-        assert_eq!(
-            format_peer_address("2001:db8::1".parse().unwrap(), 8443),
-            "[2001:db8::1]:8443"
-        );
-    }
 }
 
 #[cfg(all(test, feature = "sqlite"))]

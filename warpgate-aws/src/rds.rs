@@ -15,10 +15,10 @@ pub async fn generate_rds_auth_token(
     let region_name = parse_rds_region(host).ok_or_else(|| AwsError::RegionUnknown(host.into()))?;
 
     let region = aws_sdk_sts::config::Region::new(region_name.clone());
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .region(region)
-        .load()
-        .await;
+    let config = crate::load_config(
+        aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region),
+    )
+    .await;
 
     let generator = AuthTokenGenerator::new(
         aws_sdk_rds::auth_token::Config::builder()

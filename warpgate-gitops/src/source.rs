@@ -103,9 +103,7 @@ fn account(username: Option<&str>, password: Option<Secret<String>>) -> Option<A
     }
     Some(Account {
         username: username.unwrap_or(TOKEN_USERNAME).to_owned(),
-        password: password
-            .map(|password| password.expose_secret().clone())
-            .unwrap_or_default(),
+        password: password.map_or_default(|password| password.expose_secret().clone()),
         oauth_refresh_token: None,
     })
 }

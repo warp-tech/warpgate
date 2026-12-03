@@ -1,7 +1,12 @@
 <script lang="ts">
     import { faBook } from '@fortawesome/free-solid-svg-icons'
     import { Alert, Button, FormGroup, Input } from '@sveltestrap/sveltestrap'
-    import { api, type GitopsSource, type ParameterUpdate } from 'admin/lib/api'
+    import {
+        api,
+        type DryRun,
+        type GitopsSource,
+        type ParameterUpdate,
+    } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
     import PermissionGate from 'admin/lib/PermissionGate.svelte'
     import AsyncButton from 'common/AsyncButton.svelte'
@@ -15,6 +20,7 @@
     import { reloadServerInfo } from 'gateway/lib/store'
     import Fa from 'svelte-fa'
     import { link } from 'svelte-spa-router'
+    import GitopsSourceCheck from './GitopsSourceCheck.svelte'
 
     let source: GitopsSource | undefined = $state()
     let intervalSeconds: number | undefined = $state()
@@ -29,6 +35,14 @@
     let webhookSecret: string | null | undefined = $state()
     // Clear was clicked: an emptied input stays null rather than reverting to "keep"
     let webhookCleared = $state(false)
+    // A generated secret is shown, so it can be copied to the git host
+    let webhookGenerated = $state(false)
+    let webhookActive = $derived(
+        webhookSecret ? true : webhookSecretSet && !webhookCleared,
+    )
+
+    // What a sync of the saved source would do, checked after each save
+    let check: Promise<DryRun> | undefined = $state()
 
     let formEl: HTMLFormElement | undefined = $state()
     let formValid = $state(true)
@@ -102,16 +116,36 @@
                 webhookSecretSet = webhookSecret !== null
                 webhookSecret = undefined
                 webhookCleared = false
+                webhookGenerated = false
             }
             // Reloads the redacted source, so a saved password shows as stored
             await load()
             await reloadServerInfo()
+            // Not awaited: a fetch can take minutes
+            check = source
+                ? api.dryRunGitops({ syncGitopsRequest: {} })
+                : undefined
         } catch (err) {
             error = await stringifyError(err)
         }
     }
 
+    function generateWebhookSecret(): void {
+        webhookSecret = Array.from(
+            crypto.getRandomValues(new Uint8Array(24)),
+            byte => byte.toString(16).padStart(2, '0'),
+        ).join('')
+        webhookGenerated = true
+    }
+
     async function exportUnmanaged(): Promise<void> {
+        if (
+            !confirm(
+                'The export contains the credentials of every unmanaged target and SSH client key in plain text. Download it?',
+            )
+        ) {
+            return
+        }
         error = undefined
         try {
             downloadBlob(
@@ -234,6 +268,10 @@
                     {/if}
                 {/if}
 
+                {#if check}
+                    <GitopsSourceCheck {check} />
+                {/if}
+
                 <a
                     href="https://warpgate.null.page/gitops/?utm_source=app&utm_content=gitops"
                     target="_blank"
@@ -311,7 +349,7 @@
                             class="flex-grow-1"
                         >
                             <input
-                                type="password"
+                                type={webhookGenerated ? 'text' : 'password'}
                                 class="form-control"
                                 autocomplete="off"
                                 minlength="16"
@@ -320,12 +358,22 @@
                                     ? '********'
                                     : ' '}
                                 value={webhookSecret ?? ''}
-                                oninput={e =>
-                                    (webhookSecret =
+                                oninput={e => {
+                                    webhookGenerated = false
+                                    webhookSecret =
                                         e.currentTarget.value ||
-                                        (webhookCleared ? null : undefined))}
+                                        (webhookCleared ? null : undefined)
+                                }}
                             >
                         </FormGroup>
+                        <Button
+                            type="button"
+                            color="link"
+                            class="ms-2 mb-3"
+                            onclick={generateWebhookSecret}
+                        >
+                            Generate
+                        </Button>
                         {#if webhookSecretSet && !webhookCleared}
                             <Button
                                 type="button"
@@ -340,6 +388,9 @@
                             </Button>
                         {/if}
                     </div>
+                    {#if webhookGenerated}
+                        <HelpText>Copy the secret before saving</HelpText>
+                    {/if}
                     <HelpText>
                         Supports GitHub, Gitea, Forgejo, GitLab and Bitbucket.
                         For Azure DevOps, use Basic authentication with any

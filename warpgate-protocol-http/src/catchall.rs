@@ -211,7 +211,7 @@ async fn get_target_for_request(
                 target,
                 *ticket_id,
                 crate::common::PROTOCOL_NAME,
-            )?)
+            ))
             .map(|authorization| RequestTarget {
                 authorization,
                 remember: false,

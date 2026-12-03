@@ -18,11 +18,6 @@ from .conftest import ProcessManager, WarpgateProcess
 from .util import read_until, wait_port, alloc_port
 
 
-@pytest.fixture(scope="session")
-def ssh_port(processes, wg_c_ed25519_pubkey):
-    yield processes.start_ssh_server(trusted_keys=[wg_c_ed25519_pubkey.read_text()])
-
-
 common_args = [
     "-i",
     "/dev/null",
@@ -329,6 +324,7 @@ class Test:
         self,
         processes: ProcessManager,
         wg_c_ed25519_pubkey,
+        timeout,
         shared_wg: WarpgateProcess,
     ):
         user, ssh_target = setup_user_and_target(
@@ -346,6 +342,7 @@ class Test:
             password="123",
         )
 
+        ssh_client.communicate(timeout=timeout)
         assert ssh_client.returncode != 0
 
     # A ControlMaster closes a mux session on EOF without waiting for

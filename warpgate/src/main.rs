@@ -252,9 +252,16 @@ async fn _main() -> Result<()> {
             .await
             .map(|_| ())
         }
-        Commands::Setup(args) => crate::commands::setup::command(&params, args, None).await,
+        Commands::Setup(args) => {
+            Box::pin(crate::commands::setup::command(&params, args, None)).await
+        }
         Commands::UnattendedSetup(args) => {
-            crate::commands::setup::command(&params, &args.common, Some(args)).await
+            Box::pin(crate::commands::setup::command(
+                &params,
+                &args.common,
+                Some(args),
+            ))
+            .await
         }
         Commands::InternalInstallFiles {
             substitute_env,

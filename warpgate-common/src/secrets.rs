@@ -206,7 +206,7 @@ impl FromStr for SecretRef {
             return Err(invalid());
         }
 
-        Ok(SecretRef {
+        Ok(Self {
             backend: backend.to_string(),
             mount: mount.to_string(),
             path: path.to_string(),
@@ -507,7 +507,7 @@ impl poem_openapi::types::Type for MaybeSecretRef {
 impl ParseFromJSON for MaybeSecretRef {
     fn parse_from_json(value: Option<serde_json::Value>) -> poem_openapi::types::ParseResult<Self> {
         let s = String::parse_from_json(value).map_err(|e| ParseError::custom(e.into_message()))?;
-        MaybeSecretRef::from_str(&s).map_err(|e| ParseError::custom(e.to_string()))
+        Self::from_str(&s).map_err(|e| ParseError::custom(e.to_string()))
     }
 }
 

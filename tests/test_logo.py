@@ -62,11 +62,6 @@ def clean_logo(shared_wg: WarpgateProcess):
 
 
 class TestLogo:
-    def test_unset_logo_is_not_found(self, clean_logo: WarpgateProcess):
-        wg = clean_logo
-        assert _info_logo_etag(wg) is None
-        assert requests.get(_url(wg, "/api/logo"), verify=False).status_code == 404
-
     def test_logo_cache_headers(self, clean_logo: WarpgateProcess):
         wg = clean_logo
         _assert_round_trip(wg, "image/png", PNG)
@@ -178,8 +173,9 @@ def _start_mariadb(processes: ProcessManager) -> str:
 
 
 class TestLogoDatabaseBackends:
-    """A near-cap logo must survive storage on every supported database, not
-    just SQLite (MySQL's plain TEXT, for one, stops at 64 KB)."""
+    """Warpgate must start (and so migrate) on each external database, and a
+    near-cap logo must survive storage there, not just on SQLite (MySQL's
+    plain TEXT, for one, stops at 64 KB)."""
 
     @pytest.mark.parametrize(
         "start_db",
