@@ -282,9 +282,7 @@ pub fn check_document(doc: &Document) -> (Option<Resource>, Vec<Diagnostic>) {
         let problem = match &key.spec.private_key {
             MaybeSecretRef::Inline(pem) => pem
                 .reveal()
-                .ok()
-                .and_then(|pem| public_key_of_pem(pem.expose_secret()).ok())
-                .is_none()
+                .is_ok_and(|pem| public_key_of_pem(pem.expose_secret()).is_err())
                 .then_some(
                     "not a private key in OpenSSH or PKCS#8 PEM format without a passphrase",
                 ),
@@ -437,7 +435,17 @@ fn get<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::without_value;
+    use super::{check_files, without_value};
+
+    #[test]
+    fn a_key_literal_that_does_not_decrypt_here_is_left_to_the_plan() {
+        let foreign = format!("wgenc:v1:deadbeef:{}", "A".repeat(40));
+        let file = format!(
+            "apiVersion: warpgate/v1\nkind: SshClientKey\nmetadata:\n  name: deploy\nspec:\n  private_key: {foreign}\n"
+        );
+        let files = [("keys.yaml".into(), file)];
+        assert!(check_files(&files).is_ok());
+    }
 
     #[test]
     fn invalid_type_messages_lose_the_value_and_nothing_else() {

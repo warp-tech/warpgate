@@ -4,7 +4,9 @@ use poem_openapi::types::{ParseError, ParseFromJSON, ParseResult};
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::ActiveValue::NotSet;
 use sea_orm::sea_query::Expr;
-use sea_orm::{ConnectionTrait, EntityTrait, IntoActiveModel, Set};
+use sea_orm::{
+    ActiveModelTrait, ConnectionTrait, EntityTrait, IdenStatic, IntoActiveModel, Iterable, Set,
+};
 use serde::Serialize;
 use serde_json::Value;
 use warpgate_aws::S3Storage;
@@ -482,7 +484,9 @@ impl Api {
         admin: AdminContext,
         body: Json<ParameterUpdate>,
     ) -> Result<UpdateParametersResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin
+            .require(AdminPermission::GitopsManage)
+            .or(admin.require(AdminPermission::ConfigEdit))?;
 
         let services = admin.services();
         let db = &services.db;
@@ -597,6 +601,17 @@ impl Api {
         parameters.gitops_sync_on_startup = body.gitops_sync_on_startup.map_or(NotSet, Set);
         parameters.gitops_webhook_secret = gitops_webhook_secret;
         parameters.gitops_prune = body.gitops_prune.map_or(NotSet, Set);
+
+        // A `gitops_*` parameter decides what a sync applies or when it runs
+        for column in Parameters::Column::iter() {
+            if parameters.get(column).is_set() {
+                admin.require(if column.as_str().starts_with("gitops_") {
+                    AdminPermission::GitopsManage
+                } else {
+                    AdminPermission::ConfigEdit
+                })?;
+            }
+        }
 
         let updated = Parameters::Entity::update(parameters).exec(db).await?;
         audit::updated(db, admin.changed_by(), &Audit(&current), &Audit(&updated)).await;

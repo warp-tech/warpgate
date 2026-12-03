@@ -6,7 +6,7 @@ use sea_orm::{
 };
 use uuid::Uuid;
 use warpgate_common::{
-    ProviderId, RoleId, RowId, SSHTargetAuth, SecretResolver, SshClientKeyId,
+    ProviderId, RoleId, RowId, SSHTargetAuth, SecretResolver, SshClientKeyId, StoredSecrets,
     Target as TargetConfig, TargetGroupId, TargetId, TargetOptions, WarpgateError,
 };
 use warpgate_db_entities::{
@@ -26,8 +26,7 @@ use super::targets::{self, Names, RoleAssignmentChange, TargetDataRequest};
 use super::{Actor, AdmittedSessions, OwnedEntity, ResourceError, set_owner};
 
 /// The rows a plan is computed against, with references by name. Inline
-/// credentials come back decrypted so they compare with a file's literals:
-/// the result must not be logged.
+/// credentials come back as stored
 pub async fn load_current<C: ConnectionTrait>(db: &C) -> Result<Current, WarpgateError> {
     let groups = TargetGroup::Entity::find().all(db).await?;
     let roles = Role::Entity::find().all(db).await?;
@@ -55,7 +54,7 @@ pub async fn load_current<C: ConnectionTrait>(db: &C) -> Result<Current, Warpgat
         .map(|model| {
             let target = TargetConfig::try_from(model)?;
             let roles = target_roles.remove(&target.id).unwrap_or_default();
-            targets::row(target, roles, &names)
+            Ok(targets::row(target, roles, &names))
         })
         .collect::<Result<_, WarpgateError>>()?;
 
@@ -63,10 +62,7 @@ pub async fn load_current<C: ConnectionTrait>(db: &C) -> Result<Current, Warpgat
         groups: groups.into_iter().map(target_groups::row).collect(),
         roles: roles.into_iter().map(roles::row).collect(),
         targets,
-        ssh_client_keys: keys
-            .into_iter()
-            .map(ssh_client_keys::row)
-            .collect::<Result<_, _>>()?,
+        ssh_client_keys: keys.into_iter().map(ssh_client_keys::row).collect(),
     })
 }
 
@@ -419,6 +415,10 @@ impl<C: ConnectionTrait> Write<'_, C> {
             client_key,
         } = &spec.references;
         let mut options = spec.options.clone();
+
+        // could be encrypted with a retired key
+        options.reencrypt_all().map_err(WarpgateError::from)?;
+
         if let TargetOptions::Ssh(ssh) = &mut options {
             ssh.jump_host = jump_host
                 .as_deref()

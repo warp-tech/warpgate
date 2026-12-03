@@ -13,7 +13,7 @@ use warpgate_db_entities::SshClientKey;
 use warpgate_resources::{Comparable, ComparableValues, ResourceKind, Row, SshClientKeySpec};
 
 use super::audit::{Audited, Subject, Unaudited};
-use super::{Actor, OwnedEntity, ResourceError, check_name, name_taken, reveal_inline};
+use super::{Actor, OwnedEntity, ResourceError, check_name, name_taken};
 
 impl OwnedEntity for SshClientKey::Entity {
     type Id = SshClientKeyId;
@@ -93,10 +93,8 @@ impl KeyMaterial {
     }
 }
 
-/// An inline key comes back decrypted, so the result must not be logged
-pub(super) fn row(mut key: SshClientKey::Model) -> Result<Row<SshClientKeySpec>, WarpgateError> {
-    reveal_inline(&mut key.secret_key)?;
-    Ok(Row {
+pub(super) fn row(key: SshClientKey::Model) -> Row<SshClientKeySpec> {
+    Row {
         id: key.id.uuid(),
         name: key.label,
         provider: key.provider,
@@ -104,7 +102,7 @@ pub(super) fn row(mut key: SshClientKey::Model) -> Result<Row<SshClientKeySpec>,
             private_key: key.secret_key,
             is_default: key.is_default,
         },
-    })
+    }
 }
 
 impl Audited for SshClientKey::Model {
@@ -120,7 +118,7 @@ impl Audited for SshClientKey::Model {
         &self,
         _db: &C,
     ) -> Result<ComparableValues, WarpgateError> {
-        Ok(row(self.clone())?.live.compared())
+        Ok(row(self.clone()).live.compared()?)
     }
 }
 

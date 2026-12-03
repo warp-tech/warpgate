@@ -283,6 +283,14 @@ impl MaybeSecretRef {
         }
     }
 
+    /// Decrypts an inline value in place
+    pub fn reveal_inline(&mut self) -> Result<(), EncryptionError> {
+        if let Self::Inline(secret) = self {
+            *secret = StoredSecret::new(secret.reveal()?);
+        }
+        Ok(())
+    }
+
     /// An already stored value. Unlike [`Self::from_str`], a malformed
     /// reference is kept as [MaybeSecretRef::Malformed]
     pub fn from_stored(s: String) -> Self {

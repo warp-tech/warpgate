@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use uuid::Uuid;
+use warpgate_common::encryption::EncryptionError;
 use warpgate_common::{ProviderId, TargetOptions};
 use warpgate_db_entities::ProviderSync::{PlanAction, PlannedChange, PlannedField, SyncPlan};
 use warpgate_resources::{
@@ -187,7 +188,8 @@ struct LiveRow<'a> {
     id: Uuid,
     name: &'a str,
     provider: Option<ProviderId>,
-    compared: ComparableValues,
+    /// The error is why the resource can't be planned
+    compared: Result<ComparableValues, String>,
 }
 
 pub fn plan(provider: ProviderId, desired: &[Resource], current: &Current, prune: Prune) -> Plan {
@@ -230,18 +232,19 @@ pub fn plan(provider: ProviderId, desired: &[Resource], current: &Current, prune
         if let Some(row) = row {
             matched.insert(row.id);
         }
-        if let Resource::Target(target) = resource
-            && let Some(reason) = unresolved_reference(&target.spec, &references, &ssh_targets)
-        {
-            changes.push(Change::Blocked {
-                kind,
-                name: name.clone(),
-                id: row.map(|row| row.id),
-                reason,
-            });
-            continue;
-        }
-        let Some(row) = row else {
+        let (wanted, live) = match compare(resource, row, &references, &ssh_targets) {
+            Ok(compared) => compared,
+            Err(reason) => {
+                changes.push(Change::Blocked {
+                    kind,
+                    name: name.clone(),
+                    id: row.map(|row| row.id),
+                    reason,
+                });
+                continue;
+            }
+        };
+        let Some((row, live)) = row.zip(live) else {
             changes.push(Change::Create(resource.clone()));
             continue;
         };
@@ -260,8 +263,7 @@ pub fn plan(provider: ProviderId, desired: &[Resource], current: &Current, prune
             }
         };
 
-        let wanted = compare_resource(resource, &references);
-        if protocol(&wanted) != protocol(&row.compared) {
+        if protocol(&wanted) != protocol(live) {
             changes.push(Change::Blocked {
                 kind,
                 name: name.clone(),
@@ -272,7 +274,7 @@ pub fn plan(provider: ProviderId, desired: &[Resource], current: &Current, prune
             continue;
         }
 
-        let fields = row.compared.changes_to(&wanted);
+        let fields = live.changes_to(&wanted);
         changes.push(match (adopting, fields.is_empty()) {
             (true, _) => Change::Adopt {
                 id: row.id,
@@ -352,7 +354,9 @@ fn live_rows<S: Comparable>(rows: &[Row<S>]) -> Vec<LiveRow<'_>> {
             id: row.id,
             name: &row.name,
             provider: row.provider,
-            compared: row.compared(),
+            compared: row
+                .compared()
+                .map_err(|error| format!("its stored credential is unreadable: {error}")),
         })
         .collect()
 }
@@ -507,23 +511,38 @@ fn references_of(spec: &TargetSpec) -> impl Iterator<Item = (ResourceKind, &Stri
         )
 }
 
-/// Why a target's references can't be resolved, if they can't
-// ponytail: a jump host loop through server-side targets isn't detected here;
-// validate catches loops within the files
-fn unresolved_reference(
+/// Raw comparison values for a planned resource and its managed instance
+fn compare<'r>(
+    resource: &Resource,
+    row: Option<&'r LiveRow<'_>>,
+    references: &References,
+    ssh_targets: &HashSet<String>,
+) -> Result<(ComparableValues, Option<&'r ComparableValues>), String> {
+    let wanted = compare_resource(resource, references).map_err(|error| error.to_string())?;
+    let live = row
+        .map(|row| row.compared.as_ref())
+        .transpose()
+        .map_err(String::clone)?;
+    if let Resource::Target(target) = resource {
+        check_references(&target.spec, references, ssh_targets)?;
+    }
+    Ok((wanted, live))
+}
+
+fn check_references(
     spec: &TargetSpec,
     references: &References,
     ssh_targets: &HashSet<String>,
-) -> Option<String> {
+) -> Result<(), String> {
     for (kind, name) in references_of(spec) {
         if references.resolve(kind, name).is_none() {
-            return Some(format!("unknown {kind:?} `{name}`"));
+            return Err(format!("unknown {kind:?} `{name}`"));
         }
         if kind == ResourceKind::Target && !ssh_targets.contains(&name.to_lowercase()) {
-            return Some(format!("jump host `{name}` is not an SSH target"));
+            return Err(format!("jump host `{name}` is not an SSH target"));
         }
     }
-    None
+    Ok(())
 }
 
 /// A target's protocol is the only key of its options. `None` for the other
@@ -532,7 +551,10 @@ fn protocol(values: &ComparableValues) -> Option<&String> {
     values.pointer("/spec/options")?.as_object()?.keys().next()
 }
 
-fn compare_resource(resource: &Resource, references: &References) -> ComparableValues {
+fn compare_resource(
+    resource: &Resource,
+    references: &References,
+) -> Result<ComparableValues, EncryptionError> {
     let compared = match resource {
         Resource::Target(m) => compare_target(&m.spec, |kind, name| {
             references
@@ -543,8 +565,8 @@ fn compare_resource(resource: &Resource, references: &References) -> ComparableV
         Resource::TargetGroup(m) => m.spec.compared(),
         Resource::Role(m) => m.spec.compared(),
         Resource::SshClientKey(m) => m.spec.compared(),
-    };
-    compared.named(&resource.metadata().name)
+    }?;
+    Ok(compared.named(&resource.metadata().name))
 }
 
 /// The row that a client key resource renames. It is this provider's row
@@ -559,14 +581,17 @@ fn renamed_client_key<'r, 'a>(
     let Resource::SshClientKey(manifest) = resource else {
         return None;
     };
-    let key = key_identity(&manifest.spec);
-    if key.is_null() {
-        return None;
-    }
+    // A key that can't be decrypted is blocked when it is compared
+    let key = key_identity(&manifest.spec)
+        .ok()
+        .filter(|key| !key.is_null())?;
     rows.iter().find(|row| {
         row.provider == Some(provider)
             && !taken(row.id)
-            && row.compared.pointer("/spec/private_key") == Some(&key)
+            && row
+                .compared
+                .as_ref()
+                .is_ok_and(|live| live.pointer("/spec/private_key") == Some(&key))
     })
 }
 
@@ -1292,5 +1317,78 @@ mod tests {
             Prune::Off,
         );
         assert_eq!(summary(&beside), ["create SshClientKey deploy-prod"]);
+    }
+
+    #[test]
+    fn a_credential_encrypted_for_another_key_blocks_its_resource() {
+        // Well-formed, encrypted with a key no test environment has
+        let foreign = format!("wgenc:v1:deadbeef:{}", "A".repeat(40));
+        let db = manifest(
+            "Target",
+            "db",
+            json!({"options": {"ssh": {
+                "host": "h",
+                "auth": {"kind": "password", "password": foreign},
+            }}}),
+        );
+        let blocked = plan(
+            GITOPS,
+            &[client_key("deploy", &foreign), db],
+            &Current::default(),
+            Prune::Off,
+        );
+        assert_eq!(
+            summary(&blocked),
+            ["blocked SshClientKey deploy", "blocked Target db"]
+        );
+        let errors = format_errors(&blocked);
+        assert_eq!(
+            errors.matches("encrypted with key deadbeef").count(),
+            2,
+            "{errors}"
+        );
+        assert!(!errors.contains("AAAA"), "{errors}");
+    }
+
+    #[test]
+    fn a_row_with_an_unreadable_credential_blocks_only_its_resource() {
+        let foreign = format!("wgenc:v1:deadbeef:{}", "A".repeat(40));
+        let db = |password: &str| {
+            manifest(
+                "Target",
+                "db",
+                json!({"options": {"ssh": {
+                    "host": "h",
+                    "auth": {"kind": "password", "password": password},
+                }}}),
+            )
+        };
+        let live = current(&[
+            (&db(&foreign), Some(GITOPS)),
+            (&ssh("web", 22, &[]), Some(GITOPS)),
+        ]);
+
+        let blocked = plan(
+            GITOPS,
+            &[db("hunter2"), ssh("web", 2222, &[])],
+            &live,
+            Prune::Off,
+        );
+        assert_eq!(
+            summary(&blocked),
+            ["blocked Target db", "update Target web"]
+        );
+        let errors = format_errors(&blocked);
+        assert!(
+            errors.contains("its stored credential is unreadable"),
+            "{errors}"
+        );
+
+        // A row missing from the files is pruned like any other orphan
+        let pruned = plan(GITOPS, &[ssh("web", 22, &[])], &live, Prune::On);
+        assert_eq!(
+            summary(&pruned),
+            ["delete Target db", "unchanged Target web"]
+        );
     }
 }

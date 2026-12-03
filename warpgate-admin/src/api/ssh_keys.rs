@@ -179,7 +179,7 @@ impl Api {
         admin: AdminContext,
         body: Json<ImportSshClientKeyRequest>,
     ) -> Result<CreateSSHClientKeyResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SshKeysCreate)?;
 
         let key = match russh::keys::decode_secret_key(&body.secret_key, None) {
             Ok(key) => key,
@@ -203,7 +203,7 @@ impl Api {
         admin: AdminContext,
         body: Json<GenerateSSHClientKeyRequest>,
     ) -> Result<CreateSSHClientKeyResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SshKeysCreate)?;
 
         let Json(GenerateSSHClientKeyRequest { label, kind }) = body;
         let key = PrivateKey::random(&mut get_crypto_rng(), kind.into())
@@ -222,7 +222,7 @@ impl Api {
         admin: AdminContext,
         body: Json<ImportSshClientKeyReferenceRequest>,
     ) -> Result<CreateSSHClientKeyResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SshKeysCreate)?;
 
         let reference = SecretRef::from_str(&body.reference)?;
         let services = admin.services();
@@ -256,7 +256,7 @@ impl Api {
         id: Path<SshClientKeyId>,
         body: Json<UpdateSSHClientKeyRequest>,
     ) -> Result<UpdateSSHClientKeyResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SshKeysEdit)?;
 
         let data = SshClientKeyDataRequest {
             label: body.label.clone(),
@@ -310,7 +310,7 @@ impl Api {
         admin: AdminContext,
         id: Path<SshClientKeyId>,
     ) -> Result<DeleteSSHClientKeyResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SshKeysDelete)?;
 
         match ssh_client_keys::delete(&admin.services().db, Actor::Admin, id.0).await {
             Ok(key) => {
