@@ -29,8 +29,6 @@ enum ChannelWriteOperation {
     ),
     Eof(Handle, ChannelId),
     Close(Handle, ChannelId),
-    Success(Handle, ChannelId),
-    Failure(Handle, ChannelId),
     ExitStatus(Handle, ChannelId, u32),
     ExitSignal(Handle, ChannelId, russh::Sig, bool, String, String),
     Flush(oneshot::Sender<()>),
@@ -66,12 +64,6 @@ impl ChannelWriter {
                     }
                     ChannelWriteOperation::Close(handle, channel) => {
                         let _ = handle.close(channel).await;
-                    }
-                    ChannelWriteOperation::Success(handle, channel) => {
-                        let _ = handle.channel_success(channel).await;
-                    }
-                    ChannelWriteOperation::Failure(handle, channel) => {
-                        let _ = handle.channel_failure(channel).await;
                     }
                     ChannelWriteOperation::ExitStatus(handle, channel, status) => {
                         let _ = handle.exit_status_request(channel, status).await;
@@ -154,14 +146,6 @@ impl ChannelWriter {
 
     pub fn close(&self, handle: Handle, channel: ChannelId) -> Result<()> {
         self.enqueue(ChannelWriteOperation::Close(handle, channel))
-    }
-
-    pub fn channel_success(&self, handle: Handle, channel: ChannelId) -> Result<()> {
-        self.enqueue(ChannelWriteOperation::Success(handle, channel))
-    }
-
-    pub fn channel_failure(&self, handle: Handle, channel: ChannelId) -> Result<()> {
-        self.enqueue(ChannelWriteOperation::Failure(handle, channel))
     }
 
     pub fn exit_status(&self, handle: Handle, channel: ChannelId, status: u32) -> Result<()> {

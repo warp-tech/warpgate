@@ -5,7 +5,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bytes::Bytes;
 use futures::{Future, FutureExt};
 use russh::keys::{PublicKey, PublicKeyBase64};
@@ -1228,13 +1228,6 @@ impl ServerSession {
                     channel_id,
                     ChannelOperation::RequestPty(request),
                 ))?;
-                let handle = self
-                    .session_handle
-                    .clone()
-                    .context("Invalid session state")?;
-                let _ = self
-                    .channel_writer
-                    .channel_success(handle, server_channel_id.0);
                 if let Some(channel_state) = self.channels.get_mut(&channel_id) {
                     channel_state.mark_pty();
                 }
@@ -1258,14 +1251,6 @@ impl ServerSession {
                 self.maybe_start_command_detector(channel_id);
 
                 info!(%channel_id, "Opening shell");
-
-                let handle = self
-                    .session_handle
-                    .clone()
-                    .context("Invalid session state")?;
-                let _ = self
-                    .channel_writer
-                    .channel_success(handle, server_channel_id.0);
 
                 let _ = reply.send(true);
             }
@@ -1458,16 +1443,6 @@ impl ServerSession {
                     && let Err(error) = self.channel_writer.write(handle, id, data, slot)
                 {
                     return self.fail_on_channel_writer_error(error).await;
-                }
-            }
-            RCEvent::Success(channel) => {
-                if let Some((handle, id)) = self.client_channel(&channel)? {
-                    self.channel_writer.channel_success(handle, id)?;
-                }
-            }
-            RCEvent::ChannelFailure(channel) => {
-                if let Some((handle, id)) = self.client_channel(&channel)? {
-                    self.channel_writer.channel_failure(handle, id)?;
                 }
             }
             RCEvent::Close(channel) => {

@@ -50,7 +50,7 @@ impl SessionChannel {
                         }
                         Some(ChannelOperation::RequestPty(request)) => {
                             self.client_channel.request_pty(
-                                true,
+                                false,
                                 &request.term,
                                 request.col_width,
                                 request.row_height,
@@ -74,10 +74,10 @@ impl SessionChannel {
                             self.client_channel.set_env(false, name, value).await?;
                         },
                         Some(ChannelOperation::RequestExec(command)) => {
-                            self.client_channel.exec(false, command).await?;
+                            self.client_channel.exec(true, command).await?;
                         },
                         Some(ChannelOperation::RequestSubsystem(name)) => {
-                            self.client_channel.request_subsystem(false, &name).await?;
+                            self.client_channel.request_subsystem(true, &name).await?;
                         },
                         Some(ChannelOperation::Eof) => {
                             self.client_channel.eof().await?;
@@ -88,7 +88,7 @@ impl SessionChannel {
                         Some(ChannelOperation::OpenShell | ChannelOperation::OpenDirectTCPIP { .. } | ChannelOperation::OpenDirectStreamlocal { .. } | ChannelOperation::OpenX11 { .. }) => unreachable!(),
                         Some(ChannelOperation::RequestX11(request)) => {
                             self.client_channel.request_x11(
-                                true,
+                                false,
                                 request.single_conection,
                                 request.x11_auth_protocol,
                                 request.x11_auth_cookie,
@@ -96,9 +96,7 @@ impl SessionChannel {
                             ).await?;
                         },
                         Some(ChannelOperation::AgentForward) => {
-                            self.client_channel.agent_forward(
-                                true,
-                            ).await?;
+                            self.client_channel.agent_forward(false).await?;
                         }
                         Some(ChannelOperation::Close)
                         | None => break,
@@ -117,11 +115,12 @@ impl SessionChannel {
                         Some(russh::ChannelMsg::Close) => {
                             break;
                         },
-                        Some(russh::ChannelMsg::Success) => {
-                            self.events_tx.send(RCEvent::Success(self.channel_id)).await.map_err(|_| SshClientError::MpscError)?;
-                        },
+                        // The client gets its replies from the russh handler, and
+                        // only shell/exec/subsystem ask the target for one, so this
+                        // is the target refusing to start the session.
                         Some(russh::ChannelMsg::Failure) => {
-                            self.events_tx.send(RCEvent::ChannelFailure(self.channel_id)).await.map_err(|_| SshClientError::MpscError)?;
+                            warn!(channel=%self.channel_id, "Target refused to start the session");
+                            break;
                         },
                         Some(russh::ChannelMsg::Eof) => {
                             self.events_tx.send(RCEvent::Eof(self.channel_id)).await.map_err(|_| SshClientError::MpscError)?;
@@ -136,7 +135,7 @@ impl SessionChannel {
                                 channel: self.channel_id, core_dumped, error_message, lang_tag, signal_name
                             }).await.map_err(|_| SshClientError::MpscError)?;
                         },
-                        Some(russh::ChannelMsg::WindowAdjusted { .. } | russh::ChannelMsg::XonXoff { .. }) => { }
+                        Some(russh::ChannelMsg::Success | russh::ChannelMsg::WindowAdjusted { .. } | russh::ChannelMsg::XonXoff { .. }) => { }
                         Some(russh::ChannelMsg::ExtendedData { data, ext }) => {
                             let data: &[u8] = &data;
                             self.events_tx.send(RCEvent::ExtendedData {
