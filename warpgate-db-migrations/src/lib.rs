@@ -357,6 +357,20 @@ pub(crate) async fn migrate_up_to(db: &DatabaseConnection, name: &str) {
         .unwrap();
 }
 
+/// Rolls back `name` and every migration after it, so a test does not depend on being
+/// the newest migration
+#[cfg(all(test, feature = "sqlite"))]
+pub(crate) async fn migrate_down_through(db: &DatabaseConnection, name: &str) {
+    let migrations = Migrator::migrations();
+    let position = migrations
+        .iter()
+        .position(|migration| migration.name() == name)
+        .unwrap();
+    Migrator::down(db, Some((migrations.len() - position).try_into().unwrap()))
+        .await
+        .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use sea_orm::SqlxSqliteConnector;
