@@ -560,6 +560,7 @@ impl DesktopRecorder {
                 y,
                 vertical,
                 delta,
+                ..
             } => DesktopRecordingItem::WheelInput {
                 time,
                 x: *x,

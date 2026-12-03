@@ -87,6 +87,7 @@ impl From<ClientMessage> for Option<DesktopInput> {
                 y,
                 vertical,
                 delta,
+                units: None,
             },
             ClientMessage::Clipboard { mut text } => {
                 truncate_clipboard_contents_in_place(&mut text, MAX_CLIPBOARD_BYTES);
