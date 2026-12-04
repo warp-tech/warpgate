@@ -160,8 +160,7 @@ impl Api {
         &self,
         admin: AdminContext,
     ) -> Result<GetSSHOwnKeysResponse, WarpgateError> {
-        let keys = SshClientKey::Entity::find_ordered()
-            .all(&admin.services().db)
+        let keys = SshClientKey::Entity::list_for_display(&admin.services().db)
             .await?
             .into_iter()
             .map(Into::into)

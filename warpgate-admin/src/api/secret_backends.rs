@@ -6,14 +6,14 @@ use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi, Union};
 use sea_orm::{
-    ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, ModelTrait, QueryOrder, Set,
+    ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, ModelTrait, Set,
 };
 use serde::Serialize;
 use uuid::Uuid;
 use warpgate_common::secrets::validate_backend_name;
 use warpgate_common::{
     AdminPermission, BackendType, SecretError, SecretRef, SecretResolver as _, StoredSecret,
-    StoredSecrets, VaultAuthConfig, WarpgateError,
+    StoredSecrets, VaultAuthConfig, WarpgateError, natural_cmp,
 };
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
 use warpgate_db_entities::{SecretBackend, SshClientKey, Target};
@@ -381,14 +381,13 @@ impl Api {
     ) -> Result<GetSecretBackendsResponse, WarpgateError> {
         admin.require(AdminPermission::ConfigEdit)?;
 
-        let backends = SecretBackend::Entity::find()
-            .order_by_asc(SecretBackend::Column::Name)
+        let mut backends = SecretBackend::Entity::find()
             .all(&admin.services().db)
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect();
-        Ok(GetSecretBackendsResponse::Ok(Json(backends)))
+            .await?;
+        backends.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+        Ok(GetSecretBackendsResponse::Ok(Json(
+            backends.into_iter().map(Into::into).collect(),
+        )))
     }
 
     #[oai(
@@ -400,14 +399,13 @@ impl Api {
         &self,
         admin: AdminContext,
     ) -> Result<GetSecretBackendsSummaryResponse, WarpgateError> {
-        let backends = SecretBackend::Entity::find()
-            .order_by_asc(SecretBackend::Column::Name)
+        let mut backends = SecretBackend::Entity::find()
             .all(&admin.services().db)
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect();
-        Ok(GetSecretBackendsSummaryResponse::Ok(Json(backends)))
+            .await?;
+        backends.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+        Ok(GetSecretBackendsSummaryResponse::Ok(Json(
+            backends.into_iter().map(Into::into).collect(),
+        )))
     }
 
     #[oai(

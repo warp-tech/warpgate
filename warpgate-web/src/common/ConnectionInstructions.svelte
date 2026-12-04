@@ -28,6 +28,7 @@
         protocolHost,
         protocolPortString,
     } from 'common/protocols'
+    import { naturalCompare } from 'common/sort'
     import {
         api,
         type ExistingCertificateCredential,
@@ -116,14 +117,17 @@
         k8sOidcConfigs = []
         selectedOidcProvider = undefined
         try {
-            k8sOidcConfigs = await api.getSsoKubernetesConfigs()
+            const configs = await api.getSsoKubernetesConfigs()
+            const defaultProvider = configs[0]
+            k8sOidcConfigs = configs.sort((a, b) =>
+                naturalCompare(a.label, b.label),
+            )
+            if (defaultProvider) {
+                selectedOidcProvider = defaultProvider.name
+                kubeconfigMode = 'oidc'
+            }
         } catch {
             k8sOidcConfigs = []
-        }
-        const first = k8sOidcConfigs[0]
-        if (first) {
-            selectedOidcProvider = first.name
-            kubeconfigMode = 'oidc'
         }
     }
 

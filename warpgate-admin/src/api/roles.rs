@@ -1,11 +1,11 @@
 use poem_openapi::param::{Path, Query};
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, OpenApi};
-use sea_orm::{EntityTrait, ModelTrait, QueryFilter, QueryOrder};
+use sea_orm::{EntityTrait, ModelTrait, QueryFilter};
 use tracing::warn;
 use warpgate_common::{
     AdminPermission, Role as RoleConfig, RoleId, Target as TargetConfig, User as UserConfig,
-    WarpgateError,
+    WarpgateError, natural_cmp,
 };
 use warpgate_common_http::errors::invalid_field;
 use warpgate_core::resources::roles::{self as store, RoleDataRequest};
@@ -43,13 +43,14 @@ impl ListApi {
         // listing roles is allowed for any administrator
         let db = &admin.services().db;
 
-        let mut roles = Role::Entity::find().order_by_asc(Role::Column::Name);
+        let mut roles = Role::Entity::find();
 
         if let Some(ref search) = *search {
             roles = roles.filter(case_insensitive_search(search, [Role::Column::Name]));
         }
 
-        let roles = roles.all(db).await?;
+        let mut roles = roles.all(db).await?;
+        roles.sort_by(|a, b| natural_cmp(&a.name, &b.name));
 
         Ok(GetRolesResponse::Ok(Json(
             roles.into_iter().map(Into::into).collect(),

@@ -3,11 +3,10 @@ use poem_openapi::payload::Json;
 use poem_openapi::types::ToJSON;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, ModelTrait, QueryFilter,
-    QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, ModelTrait, QueryFilter, Set,
 };
 use uuid::Uuid;
-use warpgate_common::{AdminPermission, Secret, UserId, WarpgateError};
+use warpgate_common::{AdminPermission, Secret, UserId, WarpgateError, natural_cmp};
 use warpgate_common_http::errors::bad_request;
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
 use warpgate_db_entities::{LdapServer, Parameters};
@@ -330,13 +329,14 @@ impl ListApi {
 
         let db = &admin.services().db;
 
-        let mut query = LdapServer::Entity::find().order_by_asc(LdapServer::Column::Name);
+        let mut query = LdapServer::Entity::find();
 
         if let Some(ref search) = *search {
             query = query.filter(case_insensitive_search(search, [LdapServer::Column::Name]));
         }
 
-        let servers = query.all(db).await.map_err(WarpgateError::from)?;
+        let mut servers = query.all(db).await.map_err(WarpgateError::from)?;
+        servers.sort_by(|a, b| natural_cmp(&a.name, &b.name));
 
         Ok(GetLdapServersResponse::Ok(Json(
             servers.into_iter().map(Into::into).collect(),
@@ -734,8 +734,8 @@ impl QueryApi {
                 ))));
             }
         };
-        let mut users = users.into_iter().map(Into::into).collect::<Vec<_>>();
-        users.sort_by_key(|u: &LdapUserResponse| u.username.clone());
+        let mut users: Vec<LdapUserResponse> = users.into_iter().map(Into::into).collect();
+        users.sort_by(|a, b| natural_cmp(&a.username, &b.username));
         Ok(GetLdapUsersResponse::Ok(Json(users)))
     }
 }

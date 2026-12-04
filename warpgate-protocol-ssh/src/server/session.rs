@@ -1138,7 +1138,7 @@ impl ServerSession {
             .authorized_target_ids(user_info.id)
             .await?;
 
-        let mut authorized_targets = self
+        let authorized_targets = self
             .services
             .config_provider
             .list_targets()
@@ -1155,8 +1155,6 @@ impl ServerSession {
                 _ => None,
             })
             .collect::<Vec<_>>();
-
-        authorized_targets.sort_by(|(left, _), (right, _)| left.name.cmp(&right.name));
 
         let (terminal_width, terminal_height) = self
             .channels
