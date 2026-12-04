@@ -2,6 +2,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use warpgate_common::ProviderId;
+use warpgate_gitops::plan::{Current, Prune, format_plan, plan};
 use warpgate_gitops::validate::check_files;
 use warpgate_gitops::{format_json, format_text, read_files};
 
@@ -60,6 +62,46 @@ fn valid_fixtures() {
     let files = read_files(&["tests/fixtures/valid".into()]).unwrap();
     assert!(!files.is_empty());
     assert!(check_files(&files).unwrap().notes.is_empty());
+}
+
+#[test]
+fn plan_display_sorts_names_naturally_within_each_kind() {
+    let files = [
+        ("Role", "role10"),
+        ("Role", "role2"),
+        ("TargetGroup", "servers"),
+    ]
+    .map(|(kind, name)| {
+        (
+            PathBuf::from(format!("{name}.yaml")),
+            format!(
+                "apiVersion: warpgate/v1\nkind: {kind}\nmetadata: {{ name: {name} }}\nspec: {{}}\n"
+            ),
+        )
+    });
+    let checked = check_files(&files).unwrap();
+    let plan = plan(
+        ProviderId::GITOPS,
+        &checked.resources,
+        &Current::default(),
+        Prune::Off,
+    );
+
+    assert_eq!(
+        format_plan(&plan).lines().take(3).collect::<Vec<_>>(),
+        [
+            "create TargetGroup servers",
+            "create Role role2",
+            "create Role role10"
+        ]
+    );
+    assert_eq!(
+        plan.changes
+            .iter()
+            .map(|change| change.name())
+            .collect::<Vec<_>>(),
+        ["servers", "role10", "role2"]
+    );
 }
 
 /// Every entry in `tests/fixtures/notes` is expected to be valid, with its notes

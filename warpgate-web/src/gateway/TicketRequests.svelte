@@ -20,6 +20,7 @@
     import InfoBox from 'common/InfoBox.svelte'
     import Loadable from 'common/Loadable.svelte'
     import RelativeDate from 'common/RelativeDate.svelte'
+    import { naturalCompare } from 'common/sort'
     import { statusColor, statusIcon } from 'common/ticketRequestStatus'
     import {
         type ActivatedTicketTargetInfo,
@@ -148,10 +149,11 @@
         ])
         requests = r
         tickets = t
-        ticketRequestTargets = trt
+        const defaultTarget = trt[0]
+        ticketRequestTargets = trt.sort((a, b) => naturalCompare(a.name, b.name))
         // Never override an explicit selection
-        if (ticketRequestTargets[0] && !selectedTarget) {
-            selectedTarget = ticketRequestTargets[0].name
+        if (defaultTarget && !selectedTarget) {
+            selectedTarget = defaultTarget.name
         }
     }
 
