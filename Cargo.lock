@@ -5750,6 +5750,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ml-dsa"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f6d49c3f3f0e10e18ca975ffda66f8da0ec36521c1d911adcbc521bf0743f5c"
+dependencies = [
+ "crypto-common 0.2.2",
+ "ctutils",
+ "hybrid-array",
+ "module-lattice",
+ "pkcs8 0.11.0",
+ "shake",
+ "signature 3.0.0",
+ "zeroize",
+]
+
+[[package]]
 name = "ml-kem"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5762,6 +5778,7 @@ dependencies = [
  "rand_core 0.10.1",
  "sha3",
  "shake",
+ "zeroize",
 ]
 
 [[package]]
@@ -5773,6 +5790,7 @@ dependencies = [
  "ctutils",
  "hybrid-array",
  "num-traits",
+ "zeroize",
 ]
 
 [[package]]
@@ -7948,9 +7966,9 @@ dependencies = [
 
 [[package]]
 name = "russh"
-version = "0.65.4"
+version = "0.66.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "569d8c45e20c123af2fc5ecb4803fde0a98572449ba4c24ed97741d7b02fedf7"
+checksum = "05a1adeb032888903134d04e957178e8a961aa1978d9d964133712097e339563"
 dependencies = [
  "aes 0.9.4",
  "aws-lc-rs",
@@ -8005,6 +8023,7 @@ dependencies = [
  "sha2 0.11.1",
  "sha3",
  "signature 3.0.0",
+ "sntrup-kem",
  "spki 0.8.1",
  "ssh-encoding",
  "ssh-key",
@@ -8018,9 +8037,9 @@ dependencies = [
 
 [[package]]
 name = "russh-cryptovec"
-version = "0.62.0"
+version = "0.66.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3aec6cb630dbe85d72ffd7bcd95f07e1bd69f9f270ee8adfa1afe443a6331438"
+checksum = "2268368917138c15d6f4105abe15662d9cf4faf02cafa72c0690ddea7e9f0351"
 dependencies = [
  "log",
  "nix 0.31.4",
@@ -8030,14 +8049,14 @@ dependencies = [
 
 [[package]]
 name = "russh-util"
-version = "0.52.0"
+version = "0.66.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "668424a5dde0bcb45b55ba7de8476b93831b4aa2fa6947e145f3b053e22c60b6"
+checksum = "39f57502a1b07a682f5591d8b3d89cccbd88c7d0984cc777d5f12295cad55603"
 dependencies = [
- "chrono",
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-time",
 ]
 
 [[package]]
@@ -9019,6 +9038,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sntrup-kem"
+version = "0.1.0-rc.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86b48594a12d974c3918201c617b839e60a0a493fbc19a137047972b3fca5ff0"
+dependencies = [
+ "ctutils",
+ "hex",
+ "rand 0.10.4",
+ "rand_chacha 0.10.0",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9077,6 +9111,9 @@ name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "sqlx"
@@ -9278,9 +9315,9 @@ dependencies = [
 
 [[package]]
 name = "ssh-cipher"
-version = "0.3.0"
+version = "0.4.0-rc.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d801accda99469cde6d73da741422610fdf6508a72d9a69d1b55cb241c720597"
+checksum = "10ea83b52338eaa0a55ee94b6bbb09d37c578f2d81879b4e9a80f759e11d415e"
 dependencies = [
  "aead 0.6.1",
  "aes 0.9.4",
@@ -9296,9 +9333,9 @@ dependencies = [
 
 [[package]]
 name = "ssh-encoding"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b54d0ed0498daf3f78d82e00e28c8eec9d75a067c4cfbcc7a0f7d0f4077749e"
+checksum = "eba1ca56f98e11d505435cff13941addebb68aa2a324e74cb17101897bc4db6e"
 dependencies = [
  "base64ct",
  "bytes",
@@ -9311,9 +9348,9 @@ dependencies = [
 
 [[package]]
 name = "ssh-key"
-version = "0.7.0-rc.12"
+version = "0.7.0-rc.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0701b552e6bd8f13a6e07bde25307c32d7daad80a79b65832d110c0416e7b638"
+checksum = "2ab2552014ed24ac5428e40ff546eb8eab78bd5107899295de1811fde40823da"
 dependencies = [
  "argon2",
  "bcrypt-pbkdf",
@@ -9322,6 +9359,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "hmac 0.13.0",
+ "ml-dsa",
  "p256",
  "p384",
  "p521",
@@ -9561,7 +9599,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

@@ -1476,6 +1476,7 @@ mod delivery {
             "beta",
             Box::new(RequireWebApproval),
             None,
+            None,
         );
 
         assert!(decide(&db, session_id, "alpha").await);
@@ -1548,6 +1549,7 @@ mod delivery {
             Protocol::Ssh,
             "a-target",
             Box::new(RequireWebApproval),
+            None,
             None,
         );
 
@@ -1627,6 +1629,7 @@ mod delivery {
             "a-target",
             Box::new(RequireWebApproval),
             remembered_ip(),
+            None,
         );
         remember_approval_for(&db, &state_arc).await;
 
@@ -1665,6 +1668,7 @@ mod delivery {
             "a-target",
             Box::new(RequireWebApproval),
             remembered_ip(),
+            None,
         );
         remember_approval_for(&db, &earlier).await;
 
@@ -1680,6 +1684,7 @@ mod delivery {
             "a-target",
             Box::new(RequireWebApproval),
             remembered_ip(),
+            None,
         );
 
         let outcome =

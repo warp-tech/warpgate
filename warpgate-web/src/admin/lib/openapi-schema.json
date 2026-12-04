@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-2-g75ba8fc32-modified"
+    "version": "v0.31.1-7-g398fcb069-modified"
   },
   "servers": [
     {
@@ -7428,6 +7428,23 @@
           "lp_user_exempt_admins": {
             "type": "boolean"
           },
+          "lp_preauth_max_connections": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 100000.0,
+            "minimum": 1.0
+          },
+          "lp_preauth_max_connections_per_source": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 100000.0,
+            "minimum": 1.0
+          },
+          "lp_preauth_timeout_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1.0
+          },
           "banner": {
             "type": "string"
           },
@@ -7525,6 +7542,9 @@
           "lp_user_auto_unlock",
           "lp_user_lockout_duration_seconds",
           "lp_user_exempt_admins",
+          "lp_preauth_max_connections",
+          "lp_preauth_max_connections_per_source",
+          "lp_preauth_timeout_seconds",
           "banner",
           "web_clients_enabled",
           "analytics_consent",
@@ -7658,6 +7678,18 @@
           },
           "lp_user_exempt_admins": {
             "type": "boolean"
+          },
+          "lp_preauth_max_connections": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "lp_preauth_max_connections_per_source": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "lp_preauth_timeout_seconds": {
+            "type": "integer",
+            "format": "int32"
           },
           "banner": {
             "type": "string"

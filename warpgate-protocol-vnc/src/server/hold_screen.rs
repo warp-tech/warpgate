@@ -96,7 +96,6 @@ pub(super) async fn collect_additional_credentials<W>(
     render: &mut RenderState,
     services: &Services,
     state_id: UserSessionId,
-    username: &str,
     remote_ip: IpAddr,
 ) -> Result<AuthorizedIdentity>
 where
@@ -107,7 +106,6 @@ where
         services,
         state_id,
         crate::PROTOCOL_NAME,
-        username,
         remote_ip,
         &mut hold.input,
         &mut hold.painter,

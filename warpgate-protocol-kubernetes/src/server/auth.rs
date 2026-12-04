@@ -19,7 +19,6 @@ use warpgate_common::{
 use warpgate_common_http::authorization_token;
 use warpgate_common_http::logging::get_client_ip_addr;
 use warpgate_core::logging::AuditEvent;
-use warpgate_core::login_protection::FailedAttemptInfo;
 use warpgate_core::{
     AuthorizedIdentity, ConfigProvider, Services, TargetAuthorization, ValidatedTicket,
     authorize_for_target, validate_ticket, vet_credential_bearer, wait_for_auth_completion,
@@ -158,14 +157,9 @@ pub async fn authenticate_kubernetes_user(
         // protection and is audited; a request with no credential at all is a
         // plain unauthenticated probe and is neither recorded nor audited.
         if let (Some(ip), Some(kind)) = (client_ip, credential_kind) {
-            let _ = services
+            services
                 .login_protection
-                .record_failed_attempt(FailedAttemptInfo {
-                    username: String::new(),
-                    remote_ip: ip,
-                    protocol: crate::PROTOCOL_NAME,
-                    credential_type: kind.to_string(),
-                })
+                .note_failed_login(ip, "", crate::PROTOCOL_NAME, kind)
                 .await;
             emit_authentication_failed(client_ip, kind, "no matching credential");
         }

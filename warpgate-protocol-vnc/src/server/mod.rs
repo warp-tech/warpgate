@@ -6,16 +6,14 @@ mod session_handle;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use rustls::ServerConfig;
 use rustls::server::NoClientAuth;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, timeout_at};
 use tokio_rustls::TlsAcceptor;
 use tracing::{Instrument, debug, error, info, info_span, warn};
 use warpgate_common::helpers::net::accept_loop;
@@ -62,7 +60,8 @@ pub async fn bind_server(
             "VNC connection",
             listener,
             proxy_protocol,
-            move |stream, remote_address| {
+            services.login_protection.clone(),
+            move |stream, remote_address, pre_auth| {
                 let tls_config = tls_config.clone();
                 let services = services.clone();
                 async move {
@@ -76,6 +75,7 @@ pub async fn bind_server(
                             handle: Box::new(session_handle),
                         },
                         stream,
+                        pre_auth,
                     )
                     .await
                     .context("registering session")?;
@@ -111,10 +111,6 @@ pub async fn bind_server(
     .boxed())
 }
 
-/// A timeout for the case where the client stalls after
-/// we announce security types (e.g. macOS Screen Sharing)
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
-
 /// Sanity bound
 const MAX_STRING_LEN: usize = 4096;
 
@@ -129,29 +125,19 @@ async fn handle_connection(
     tls_config: Arc<ServerConfig>,
     remote_address: SocketAddr,
 ) -> Result<()> {
-    // Bound the whole handshake + auth phase with a single timeout, so a viewer that
-    // can't speak our auth (or stalls) is dropped with an error instead of hanging.
-    // The relay afterwards is intentionally untimed.
-    let Some(session) = timeout_at(
-        Instant::now() + HANDSHAKE_TIMEOUT,
-        negotiate_and_authorize(
-            stream,
-            &services,
-            &server_handle,
-            tls_config,
-            remote_address,
-        ),
+    let Some(session) = negotiate_and_authorize(
+        stream,
+        &services,
+        &server_handle,
+        tls_config,
+        remote_address,
     )
-    .await
-    .map_err(|_| {
-        anyhow!("VNC handshake timed out; the viewer may not support our authentication")
-    })??
+    .await?
     else {
         // `None` = authentication was rejected (failure result already sent), quit
         return Ok(());
     };
 
-    // The proxy loop afterwards is intentionally untimed.
     debug!("starting proxy session");
     run_proxy_session(*session).await?;
 
@@ -247,7 +233,6 @@ async fn negotiate_and_authorize(
                 &mut render,
                 services,
                 interactive.state_id,
-                &interactive.username,
                 interactive.remote_ip,
             )
             .await?;

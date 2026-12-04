@@ -364,6 +364,18 @@ impl Services {
             .exec(&self.db)
             .await?;
 
+        let session = self
+            .state
+            .lock()
+            .await
+            .user_sessions
+            .get(session_id)
+            .cloned();
+        let pre_auth = match session {
+            Some(session) => session.lock().await.pre_auth().cloned(),
+            None => None,
+        };
+
         Ok(self.auth_state_store.lock().await.create(
             session_id,
             &user,
@@ -371,6 +383,7 @@ impl Services {
             target_name,
             policy,
             remote_ip,
+            pre_auth,
         ))
     }
 

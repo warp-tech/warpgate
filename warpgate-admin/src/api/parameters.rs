@@ -152,6 +152,9 @@ struct ParameterValues {
     pub lp_user_auto_unlock: bool,
     pub lp_user_lockout_duration_seconds: i32,
     pub lp_user_exempt_admins: bool,
+    pub lp_preauth_max_connections: i32,
+    pub lp_preauth_max_connections_per_source: i32,
+    pub lp_preauth_timeout_seconds: i32,
     pub banner: String,
     pub web_clients_enabled: bool,
     pub logo_etag: Option<String>,
@@ -215,6 +218,9 @@ impl ParameterValues {
             lp_user_auto_unlock: parameters.lp_user_auto_unlock,
             lp_user_lockout_duration_seconds: parameters.lp_user_lockout_duration_seconds,
             lp_user_exempt_admins: parameters.lp_user_exempt_admins,
+            lp_preauth_max_connections: parameters.lp_preauth_max_connections,
+            lp_preauth_max_connections_per_source: parameters.lp_preauth_max_connections_per_source,
+            lp_preauth_timeout_seconds: parameters.lp_preauth_timeout_seconds,
             banner: parameters.banner.clone(),
             logo_etag: parameters.logo_etag(),
             web_clients_enabled: parameters.web_clients_enabled,
@@ -338,6 +344,12 @@ struct ParameterUpdate {
     #[oai(validator(minimum(value = "1")))]
     pub lp_user_lockout_duration_seconds: Option<i32>,
     pub lp_user_exempt_admins: Option<bool>,
+    #[oai(validator(minimum(value = "1"), maximum(value = "100000")))]
+    pub lp_preauth_max_connections: Option<i32>,
+    #[oai(validator(minimum(value = "1"), maximum(value = "100000")))]
+    pub lp_preauth_max_connections_per_source: Option<i32>,
+    #[oai(validator(minimum(value = "1")))]
+    pub lp_preauth_timeout_seconds: Option<i32>,
     pub banner: Option<String>,
     pub web_clients_enabled: Option<bool>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
@@ -581,6 +593,11 @@ impl Api {
         parameters.lp_user_lockout_duration_seconds =
             body.lp_user_lockout_duration_seconds.map_or(NotSet, Set);
         parameters.lp_user_exempt_admins = body.lp_user_exempt_admins.map_or(NotSet, Set);
+        parameters.lp_preauth_max_connections = body.lp_preauth_max_connections.map_or(NotSet, Set);
+        parameters.lp_preauth_max_connections_per_source = body
+            .lp_preauth_max_connections_per_source
+            .map_or(NotSet, Set);
+        parameters.lp_preauth_timeout_seconds = body.lp_preauth_timeout_seconds.map_or(NotSet, Set);
         parameters.banner = body.banner.clone().map_or(NotSet, Set);
         parameters.web_clients_enabled = body.web_clients_enabled.map_or(NotSet, Set);
         parameters.web_auth_max_age_seconds = body.web_auth_max_age_seconds.map_or(NotSet, Set);
@@ -1055,6 +1072,8 @@ mod tests {
             json!({ "ticket_max_duration_seconds": 0 }),
             json!({ "lp_ip_max_attempts": -5 }),
             json!({ "lp_ip_block_duration_multiplier": 0.5 }),
+            json!({ "lp_preauth_max_connections_per_source": 0 }),
+            json!({ "lp_preauth_timeout_seconds": -1 }),
         ] {
             assert!(
                 ParameterUpdate::parse_from_json(Some(body.clone())).is_err(),

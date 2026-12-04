@@ -111,6 +111,7 @@ mod m00103_ldap_object_uuid_type;
 mod m00104_ticket_origin;
 mod m00105_sso_credential_subject;
 mod m00106_gitops_and_ssh_key_permissions;
+mod m00107_preauth_limits;
 
 pub(crate) mod helpers;
 
@@ -226,6 +227,7 @@ impl MigratorTrait for Migrator {
             Box::new(m00104_ticket_origin::Migration),
             Box::new(m00105_sso_credential_subject::Migration),
             Box::new(m00106_gitops_and_ssh_key_permissions::Migration),
+            Box::new(m00107_preauth_limits::Migration),
         ]
     }
 }

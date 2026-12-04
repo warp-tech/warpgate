@@ -30,8 +30,7 @@ use warpgate_common::{
 };
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::approvals::{GatedConnection, admit_target_session};
-use warpgate_core::auth::submit_credential;
-use warpgate_core::login_protection::FailedAttemptInfo;
+use warpgate_core::auth::{submit_credential, unless_refused};
 use warpgate_core::recordings::{DesktopRecorder, DesktopRecordingMetadata};
 use warpgate_core::{
     AdmittedTarget, AuthorizedIdentity, Services, TargetAuthorization, WarpgateServerHandle,
@@ -42,7 +41,6 @@ use warpgate_desktop_ui::AuthPrompt;
 /// A session awaiting its interactive second factor after a valid password.
 pub struct InteractiveAuth {
     pub state_id: UserSessionId,
-    pub username: String,
     pub target_name: String,
     pub remote_ip: IpAddr,
 }
@@ -85,27 +83,6 @@ pub async fn authenticate<O: TargetOptionsVariant>(
         } => {
             let remote_ip = remote_address.ip();
 
-            // Brute-force protection: reject blocked IPs / locked users before evaluating
-            // credentials. Fail closed (propagate lookup errors).
-            if services
-                .login_protection
-                .check_ip_blocked(&remote_ip)
-                .await?
-                .is_some()
-            {
-                warn!(ip = %remote_ip, protocol = %O::PROTOCOL, "Desktop auth attempt from blocked IP");
-                return Ok(DesktopAuthOutcome::Failed);
-            }
-            if services
-                .login_protection
-                .check_user_locked(&username)
-                .await?
-                .is_some()
-            {
-                warn!(username = %username, protocol = %O::PROTOCOL, "Desktop auth attempt for locked user");
-                return Ok(DesktopAuthOutcome::Failed);
-            }
-
             let session_id = server_handle.lock().await.user_session_id();
 
             let state_arc = services
@@ -122,7 +99,10 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                     Some(remote_address.ip()),
                     Some("password"),
                 )
-                .await?;
+                .await;
+            let Some(state_arc) = unless_refused(state_arc)? else {
+                return Ok(DesktopAuthOutcome::Failed);
+            };
 
             // Password is mandatory; we don't serve an anonymous session.
             {
@@ -133,17 +113,8 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                     services.config_provider.as_ref(),
                     &services.login_protection,
                 )
-                .await?;
-                if !outcome.is_valid() {
-                    let _ = services
-                        .login_protection
-                        .record_failed_attempt(FailedAttemptInfo {
-                            username: username.clone(),
-                            remote_ip,
-                            protocol: O::PROTOCOL,
-                            credential_type: "password".to_string(),
-                        })
-                        .await;
+                .await;
+                if !unless_refused(outcome)?.is_some_and(|outcome| outcome.is_valid()) {
                     return Ok(DesktopAuthOutcome::Failed);
                 }
             }
@@ -185,7 +156,6 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                 {
                     Ok(DesktopAuthOutcome::NeedsInteractive(InteractiveAuth {
                         state_id: session_id,
-                        username,
                         target_name,
                         remote_ip,
                     }))

@@ -1,6 +1,5 @@
 mod channel_registry;
 mod channel_writer;
-mod client_closer;
 mod event_intake;
 mod exec_recording;
 mod russh_handler;
@@ -23,14 +22,14 @@ pub use session::ServerSession;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::unbounded_channel;
+use tokio_util::task::AbortOnDropHandle;
 use tracing::*;
 use warpgate_common::ListenEndpoint;
-use warpgate_common::helpers::net::accept_loop;
+use warpgate_common::helpers::net::{PreAuth, accept_loop};
 use warpgate_core::{Services, State, UserSessionStateInit};
 use warpgate_db_entities::Parameters;
 
 use crate::keys::load_host_keys;
-use crate::server::client_closer::ClientCloser;
 use crate::server::session_handle::SSHSessionHandle;
 
 #[derive(Clone)]
@@ -56,11 +55,19 @@ pub async fn bind_server(
             "SSH connection",
             listener,
             proxy_protocol,
-            move |stream, remote_address| {
+            services.login_protection.clone(),
+            move |stream, remote_address, pre_auth| {
                 let russh_config_init = russh_config_init.clone();
                 let services = services.clone();
                 async move {
-                    _handle_connection(services, russh_config_init, stream, remote_address).await
+                    _handle_connection(
+                        services,
+                        russh_config_init,
+                        stream,
+                        remote_address,
+                        pre_auth,
+                    )
+                    .await
                 }
             },
         )
@@ -75,10 +82,9 @@ async fn _handle_connection(
     russh_config_init: Arc<RusshConfigInit>,
     stream: TcpStream,
     remote_address: SocketAddr,
+    pre_auth: PreAuth,
 ) -> Result<()> {
     let (session_handle, session_handle_rx) = SSHSessionHandle::new();
-
-    let client_closer = ClientCloser::default();
 
     let (server_handle, wrapped_stream) = State::register_user_session_with_stream(
         &services.state,
@@ -88,12 +94,10 @@ async fn _handle_connection(
             handle: Box::new(session_handle),
         },
         stream,
+        pre_auth,
     )
     .await
     .context("registering session")?;
-    // The guard is outermost. Closing must also release a write that the
-    // rate limiter is delaying
-    let wrapped_stream = client_closer.guard(wrapped_stream);
 
     let id = server_handle.lock().await.user_session_id();
 
@@ -109,23 +113,6 @@ async fn _handle_connection(
     };
 
     let handler = ServerHandler { event_tx, banner };
-
-    let session = match ServerSession::start(
-        remote_address,
-        &services,
-        server_handle,
-        session_handle_rx,
-        event_rx,
-        client_closer,
-    )
-    .await
-    {
-        Ok(session) => session,
-        Err(error) => {
-            error!(%error, "Error setting up session");
-            return Err(error);
-        }
-    };
 
     let russh_config = {
         let config = services.config.lock().await;
@@ -165,13 +152,40 @@ async fn _handle_connection(
 
     let russh_config = Arc::new(russh_config);
 
-    tokio::task::Builder::new()
-        .name(&format!("SSH {id} session"))
-        .spawn(session)?;
+    // The protocol task owns the client socket. The session ends the
+    // connection by dropping this handle
+    let protocol_task = AbortOnDropHandle::new(
+        tokio::task::Builder::new()
+            .name(&format!("SSH {id} protocol"))
+            .spawn(_run_stream(russh_config, wrapped_stream, handler))?,
+    );
 
-    tokio::task::Builder::new()
-        .name(&format!("SSH {id} protocol"))
-        .spawn(_run_stream(russh_config, wrapped_stream, handler))?;
+    let session = match ServerSession::start(
+        remote_address,
+        &services,
+        server_handle,
+        session_handle_rx,
+        event_rx,
+        protocol_task,
+    )
+    .await
+    {
+        Ok(session) => session,
+        Err(error) => {
+            error!(%error, "Error setting up session");
+            return Err(error);
+        }
+    };
+
+    // The listener drops this future to close a connection that didn't
+    // authenticate in time. That aborts the session task, which drops the
+    // protocol task's handle
+    let session = AbortOnDropHandle::new(
+        tokio::task::Builder::new()
+            .name(&format!("SSH {id} session"))
+            .spawn(session)?,
+    );
+    let _ = session.await;
 
     Ok(())
 }
@@ -185,7 +199,7 @@ where
     R: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let ret = async move {
-        let session = russh::server::run_stream(config, socket, handler).await?;
+        let (_, session) = russh::server::start_stream(config, socket, handler).await?;
         session.await?;
         Ok(())
     }

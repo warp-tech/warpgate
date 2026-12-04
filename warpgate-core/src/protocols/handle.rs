@@ -103,6 +103,12 @@ impl WarpgateServerHandle {
     ) -> Result<(), WarpgateError> {
         use sea_orm::ActiveValue::Set;
 
+        // Only a completed authentication gives a session an identity. A ticket
+        // login has no auth state and ends its unauthenticated phase here
+        if let Some(pre_auth) = state.pre_auth() {
+            pre_auth.credential_accepted();
+        }
+
         if state.user_info.as_ref() == Some(&user_info) {
             return Ok(());
         }

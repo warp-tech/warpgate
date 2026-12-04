@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.1-4-g27802d82e-modified"
+    "version": "v0.31.1-7-gca09d87d3-modified"
   },
   "servers": [
     {

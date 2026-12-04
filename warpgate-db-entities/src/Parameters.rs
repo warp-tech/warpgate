@@ -330,6 +330,10 @@ pub struct Model {
     pub lp_user_auto_unlock: bool,
     pub lp_user_lockout_duration_seconds: i32,
     pub lp_user_exempt_admins: bool,
+    /// Per listener, on each node
+    pub lp_preauth_max_connections: i32,
+    pub lp_preauth_max_connections_per_source: i32,
+    pub lp_preauth_timeout_seconds: i32,
     #[sea_orm(column_type = "Text")]
     pub banner: String,
     pub web_clients_enabled: bool,
@@ -581,6 +585,9 @@ mod tests {
             lp_user_auto_unlock: false,
             lp_user_lockout_duration_seconds: 0,
             lp_user_exempt_admins: false,
+            lp_preauth_max_connections: 0,
+            lp_preauth_max_connections_per_source: 0,
+            lp_preauth_timeout_seconds: 0,
             banner: "".into(),
             web_clients_enabled: true,
             analytics_consent: AnalyticsConsent::Undecided,

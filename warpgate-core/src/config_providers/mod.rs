@@ -788,6 +788,7 @@ mod tests {
             String::new(),
             Box::new(FixedPolicy(satisfied)),
             tx,
+            None,
         )
     }
 

@@ -11,6 +11,8 @@ use tokio::task::JoinHandle;
 use tokio_stream::wrappers::WatchStream;
 use tracing::{debug, error, info, warn};
 use warpgate_common::encryption::validate_encryption_config;
+#[cfg(unix)]
+use warpgate_common::helpers::net::raise_open_files_limit;
 use warpgate_common::version::warpgate_version;
 use warpgate_common::{GlobalParams, WarpgateConfig};
 use warpgate_core::db::cleanup_db;
@@ -61,6 +63,9 @@ async fn spawn_supervisor(
 pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<()> {
     let version = warpgate_version();
     info!(%version, "Warpgate");
+
+    #[cfg(unix)]
+    raise_open_files_limit();
 
     // An empty token would match a request with an empty X-Warpgate-Token header.
     let admin_token = enable_admin_token.then(|| {

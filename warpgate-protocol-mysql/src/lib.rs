@@ -63,7 +63,8 @@ impl ProtocolServer for MySQLProtocolServer {
                 "MySQL connection",
                 listener,
                 proxy_protocol,
-                move |stream, remote_address| {
+                services.login_protection.clone(),
+                move |stream, remote_address, pre_auth| {
                     let tls_config = tls_config.clone();
                     let services = services.clone();
                     async move {
@@ -78,6 +79,7 @@ impl ProtocolServer for MySQLProtocolServer {
                                     handle: Box::new(session_handle),
                                 },
                                 stream,
+                                pre_auth,
                             )
                             .await
                             .context("registering session")?;

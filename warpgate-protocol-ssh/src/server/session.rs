@@ -15,6 +15,7 @@ use termcolor::Color;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Mutex, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 use tracing::*;
 use url::Url;
 use uuid::Uuid;
@@ -30,14 +31,13 @@ use warpgate_common::{
 };
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::approvals::{GateOutcome, GatedConnection};
-use warpgate_core::auth::submit_credential;
-use warpgate_core::login_protection::FailedAttemptInfo;
+use warpgate_core::auth::{rate_limited_credential_type, submit_credential, unless_refused};
 use warpgate_core::recordings::{
     ConnectionRecorder, SessionRecordings, TerminalRecorder, TrafficConnectionParams,
     TrafficRecorder,
 };
 use warpgate_core::{
-    AdmittedTarget, ApprovedTarget, AuthorizedIdentity, ConfigProvider, Services,
+    AdmittedTarget, ApprovedTarget, AuthorizedIdentity, ConfigProvider, Services, TIMEOUT,
     TargetAuthorization, TargetSessionStart, WarpgateServerHandle, authorize_and_spend_ticket,
     authorize_for_target, authorize_for_target_by_name,
 };
@@ -46,7 +46,6 @@ use warpgate_db_entities::Parameters::SshHostKeyVerificationMode;
 
 use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
 use super::channel_writer::ChannelWriter;
-use super::client_closer::ClientCloser;
 use super::event_intake::EventIntake;
 use super::exec_recording::is_scp_transfer;
 use super::russh_handler::ServerHandlerEvent;
@@ -187,9 +186,10 @@ pub struct ServerSession {
     allowed_auth_methods: MethodSet,
     /// Track the state of a client snooping around pre-auth
     probe: ProbeState,
-    /// Closes the client connection at teardown. Without it the connection
-    /// would last until russh's inactivity timer. `None` once used
-    client_closer: Option<ClientCloser>,
+    /// The russh task, which owns the client socket. Dropping the handle
+    /// closes the connection. Without it the connection would last until
+    /// russh's inactivity timer. `None` once teardown has taken it
+    protocol_task: Option<AbortOnDropHandle<Result<()>>>,
 }
 
 fn session_debug_tag(id: &UserSessionId, remote_address: &SocketAddr) -> String {
@@ -303,7 +303,7 @@ impl ServerSession {
         server_handle: Arc<Mutex<WarpgateServerHandle>>,
         mut session_handle_rx: UnboundedReceiver<SessionHandleCommand>,
         mut handler_event_rx: UnboundedReceiver<ServerHandlerEvent>,
-        client_closer: ClientCloser,
+        protocol_task: AbortOnDropHandle<Result<()>>,
     ) -> Result<impl Future<Output = Result<()>> + use<>> {
         let id = server_handle.lock().await.user_session_id();
 
@@ -349,7 +349,7 @@ impl ServerSession {
             cached_successful_ticket_auth: None,
             allowed_auth_methods: get_allowed_auth_methods(services).await?,
             probe: ProbeState::NoAttempt,
-            client_closer: Some(client_closer),
+            protocol_task: Some(protocol_task),
         };
 
         let mut so_rx = this.service_output.subscribe();
@@ -452,7 +452,6 @@ impl ServerSession {
                 }
             };
             debug!("No more events");
-            this.settle_failed_probe().await;
             result?;
             Ok::<_, anyhow::Error>(())
         })
@@ -494,6 +493,12 @@ impl ServerSession {
             && cached_target == target_name
             && username_eq_ci(&state.lock().await.user_info().username, username)
         {
+            // A new state is vetted at creation. A reused state is vetted again,
+            // because the block or lock may be newer than the state
+            self.services
+                .login_protection
+                .ensure_login_allowed(Some(self.remote_address.ip()), username)
+                .await?;
             return Ok(state.clone());
         }
 
@@ -513,28 +518,16 @@ impl ServerSession {
         Ok(state)
     }
 
-    /// SSH counts only password/OTP guesses toward rate-limiting — public-key
-    /// offers legitimately fail as clients try each agent key in turn, so they
-    /// aren't counted as brute-force attempts.
-    const fn rate_limited_credential_type(credential: &AuthCredential) -> Option<&'static str> {
-        match credential {
-            AuthCredential::Password(_) => Some("password"),
-            AuthCredential::Otp(_) => Some("otp"),
-            _ => None,
-        }
-    }
-
     async fn record_failed_login_attempt(&mut self, username: &str, credential_type: &str) {
         self.probe = ProbeState::Settled;
-        let _ = self
-            .services
+        self.services
             .login_protection
-            .record_failed_attempt(FailedAttemptInfo {
-                username: username.to_string(),
-                remote_ip: self.remote_address.ip(),
-                protocol: crate::PROTOCOL_NAME,
-                credential_type: credential_type.to_string(),
-            })
+            .note_failed_login(
+                self.remote_address.ip(),
+                username,
+                crate::PROTOCOL_NAME,
+                credential_type,
+            )
             .await;
     }
 
@@ -546,18 +539,6 @@ impl ServerSession {
                 username: username.clone(),
                 method,
             };
-        }
-    }
-
-    /// At session end, record a failure if session only did
-    /// unsuccessful probes
-    async fn settle_failed_probe(&mut self) {
-        if self.user_info.is_some() {
-            return;
-        }
-        if let ProbeState::Probe { username, method } = &self.probe {
-            let (username, method) = (username.clone(), *method);
-            self.record_failed_login_attempt(&username, method).await;
         }
     }
 
@@ -2333,8 +2314,11 @@ impl ServerSession {
                 }
 
                 if kinds.contains(&CredentialKind::WebUserApproval) {
-                    let identification_string =
-                        auth_state.lock().await.identification_string().to_owned();
+                    let identification_string = {
+                        let auth_state = auth_state.lock().await;
+                        auth_state.awaiting_web_approval(*TIMEOUT);
+                        auth_state.identification_string().to_owned()
+                    };
 
                     let ext_url =
                         construct_external_url(None, &*self.services.config.lock().await, None)
@@ -2473,61 +2457,37 @@ impl ServerSession {
     ) -> Result<AuthResult> {
         let remote_ip = self.remote_address.ip();
 
-        // Login protection applies to every auth path, tickets included:
-        // reject attempts from blocked IPs before evaluating anything.
-        if self
-            .services
-            .login_protection
-            .check_ip_blocked(&remote_ip)
-            .await?
-            .is_some()
-        {
-            warn!(ip = %remote_ip, "SSH auth from blocked IP");
-            return Ok(AuthResult::Rejected);
-        }
-
         match selector {
             AuthSelector::User {
                 username,
                 target_name,
             } => {
-                if self
-                    .services
-                    .login_protection
-                    .check_user_locked(username)
-                    .await?
-                    .is_some()
-                {
-                    warn!(username = %username, "SSH auth for locked user");
-                    return Ok(AuthResult::Rejected);
-                }
-
+                let credential_type = credential.as_ref().and_then(rate_limited_credential_type);
                 let state_arc = self
-                    .get_auth_state(
-                        username,
-                        target_name,
-                        credential
-                            .as_ref()
-                            .and_then(Self::rate_limited_credential_type),
-                    )
-                    .await?;
+                    .get_auth_state(username, target_name, credential_type)
+                    .await;
+                let Some(state_arc) = unless_refused(state_arc)? else {
+                    self.probe = ProbeState::Settled;
+                    return Ok(AuthResult::Rejected);
+                };
                 let mut state = state_arc.lock().await;
 
                 if let Some(credential) = credential {
-                    let credential_type = Self::rate_limited_credential_type(&credential);
                     let outcome = submit_credential(
                         &mut state,
                         credential,
                         self.services.config_provider.as_ref(),
                         &self.services.login_protection,
                     )
-                    .await?;
-
-                    if outcome.is_valid() {
+                    .await;
+                    let Some(outcome) = unless_refused(outcome)? else {
                         self.probe = ProbeState::Settled;
-                    } else if let Some(credential_type) = credential_type {
-                        self.record_failed_login_attempt(username, credential_type)
-                            .await;
+                        return Ok(AuthResult::Rejected);
+                    };
+
+                    // A wrong key is not a login attempt. Clients try each of their keys
+                    if outcome.is_valid() || credential_type.is_some() {
+                        self.probe = ProbeState::Settled;
                     }
                 }
 
@@ -2758,7 +2718,7 @@ impl ServerSession {
             .await
             .is_ok();
 
-        if let Some(closer) = self.client_closer.take() {
+        if let Some(protocol_task) = self.protocol_task.take() {
             // A flush only proves the messages reached russh's queue, so a
             // client that is reading gets a moment to receive them; one that
             // is not gets nothing more and is cut immediately. Spawned rather
@@ -2789,7 +2749,7 @@ impl ServerSession {
                     .await;
                 }
                 tokio::time::sleep(delay.saturating_sub(DISCONNECT_NOTICE_GAP)).await;
-                closer.close();
+                drop(protocol_task);
             });
         }
 
@@ -2800,6 +2760,21 @@ impl ServerSession {
 impl Drop for ServerSession {
     fn drop(&mut self) {
         let _ = self.rc_abort_tx.send(());
+        // A session that only probed counts as one failed login. Recorded
+        // here because the listener ends an unauthenticated session by
+        // dropping it
+        if self.user_info.is_none()
+            && let ProbeState::Probe { username, method } =
+                std::mem::replace(&mut self.probe, ProbeState::Settled)
+        {
+            let login_protection = self.services.login_protection.clone();
+            let remote_ip = self.remote_address.ip();
+            tokio::spawn(async move {
+                login_protection
+                    .note_failed_login(remote_ip, &username, crate::PROTOCOL_NAME, method)
+                    .await;
+            });
+        }
         info!("Closed session");
         debug!("Dropped");
     }

@@ -13,6 +13,7 @@ use tokio::sync::{Mutex, broadcast};
 use tracing::error;
 use uuid::Uuid;
 use warpgate_common::auth::AuthStateUserInfo;
+use warpgate_common::helpers::net::PreAuth;
 use warpgate_common::{NodeId, Protocol, Target, UserId, UserSessionId, WarpgateError};
 use warpgate_db_entities::{SessionApprovalRequest, TargetSession, UserSession};
 
@@ -53,7 +54,7 @@ impl State {
         protocol: Protocol,
         state: UserSessionStateInit,
     ) -> Result<Arc<Mutex<WarpgateServerHandle>>, WarpgateError> {
-        Self::register_user_session_in(this, protocol, false, state).await
+        Self::register_user_session_in(this, protocol, false, state, None).await
     }
 
     /// Registers a session bound to this node: it is kept alive by this
@@ -64,7 +65,7 @@ impl State {
         protocol: Protocol,
         state: UserSessionStateInit,
     ) -> Result<Arc<Mutex<WarpgateServerHandle>>, WarpgateError> {
-        Self::register_user_session_in(this, protocol, true, state).await
+        Self::register_user_session_in(this, protocol, true, state, None).await
     }
 
     async fn register_user_session_in(
@@ -72,6 +73,7 @@ impl State {
         protocol: Protocol,
         node_owned: bool,
         state: UserSessionStateInit,
+        pre_auth: Option<PreAuth>,
     ) -> Result<Arc<Mutex<WarpgateServerHandle>>, WarpgateError> {
         let mut self_ = this.lock().await;
         let id = UserSessionId(Uuid::new_v4());
@@ -86,6 +88,7 @@ impl State {
         let state = Arc::new(Mutex::new(UserSessionState::new(
             state,
             self_.change_sender.clone(),
+            pre_auth,
         )));
 
         {
@@ -117,6 +120,9 @@ impl State {
     /// session rate limiters in one step, so a raw-TCP protocol cannot serve
     /// an unlimited stream by forgetting the wrap.
     ///
+    /// `pre_auth` is the connection's unauthenticated phase. It ends when the
+    /// session accepts a credential or gets an identity.
+    ///
     /// The session is necessarily connection-bound: it is this socket, and it
     /// ends with it — which is also every raw-TCP protocol's default.
     pub async fn register_user_session_with_stream<S>(
@@ -124,6 +130,7 @@ impl State {
         protocol: Protocol,
         state: UserSessionStateInit,
         stream: S,
+        pre_auth: PreAuth,
     ) -> Result<
         (
             Arc<Mutex<WarpgateServerHandle>>,
@@ -134,7 +141,8 @@ impl State {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send,
     {
-        let handle = Self::register_node_local_user_session(this, protocol, state).await?;
+        let handle =
+            Self::register_user_session_in(this, protocol, true, state, Some(pre_auth)).await?;
         let wrapped = handle.lock().await.wrap_stream(stream).await?;
         Ok((handle, wrapped))
     }
@@ -153,6 +161,7 @@ impl State {
         let state = Arc::new(Mutex::new(UserSessionState::new(
             state,
             self_.change_sender.clone(),
+            None,
         )));
         self_.install_user_session(this, id, state, protocol, false)
     }
@@ -291,6 +300,9 @@ pub struct UserSessionState {
     pub target: Option<Target>,
     change_sender: broadcast::Sender<()>,
     pub rate_limiter_handles: Vec<RateLimiterStackHandle>,
+    /// The connection's unauthenticated phase. `None` for sessions that are not
+    /// a single connection
+    pre_auth: Option<PreAuth>,
 }
 
 // not Condition because it matches both against DB and active session list
@@ -335,7 +347,11 @@ pub struct UserSessionStateInit {
 }
 
 impl UserSessionState {
-    fn new(init: UserSessionStateInit, change_sender: broadcast::Sender<()>) -> Self {
+    fn new(
+        init: UserSessionStateInit,
+        change_sender: broadcast::Sender<()>,
+        pre_auth: Option<PreAuth>,
+    ) -> Self {
         Self {
             remote_address: init.remote_address,
             user_info: None,
@@ -343,7 +359,12 @@ impl UserSessionState {
             target: None,
             change_sender,
             rate_limiter_handles: vec![],
+            pre_auth,
         }
+    }
+
+    pub(crate) const fn pre_auth(&self) -> Option<&PreAuth> {
+        self.pre_auth.as_ref()
     }
 
     pub fn emit_change(&self) {
