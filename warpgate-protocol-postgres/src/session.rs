@@ -2,9 +2,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
 use pgwire::error::ErrorInfo;
-use pgwire::messages::startup::SecretKey;
+use pgwire::messages::cancel::CancelRequest;
 use pgwire::messages::{
     DecodeContext, PgWireBackendMessage, PgWireFrontendMessage, ProtocolVersion,
 };
@@ -25,6 +24,7 @@ use warpgate_core::{
 };
 use warpgate_tls::ServerTlsStream;
 
+use crate::cancel::{CancelKeyGuard, CancelRegistry, CancelTarget};
 use crate::client::{ConnectionOptions, PostgresClient};
 use crate::error::PostgresError;
 use crate::stream::{
@@ -42,10 +42,13 @@ pub struct PostgresSession<S: AsyncRead + AsyncWrite + Send + Unpin> {
     services: Services,
     remote_address: SocketAddr,
     decode_context: DecodeContext,
-    /// (key sent to the client, target's key). Set when the client and the
-    /// target use different cancel key formats. The target can repeat
-    /// `BackendKeyData` without limit, so only the latest pair is kept
-    cancel_key_remap: Option<(SecretKey, SecretKey)>,
+    cancel_registry: CancelRegistry,
+    /// Target used for cancel requests once the session is connected
+    cancel_target_options: Option<TargetPostgresOptions>,
+    /// Cancel key issued to the client, unregistered when the session ends.
+    /// The target can repeat `BackendKeyData` without limit, so only the
+    /// latest key is kept
+    cancel_key: Option<CancelKeyGuard>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Send + Unpin> DbAuthTransport for PostgresSession<S> {
@@ -162,6 +165,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
         stream: S,
         tls_config: ServerConfig,
         remote_address: SocketAddr,
+        cancel_registry: CancelRegistry,
     ) -> Self {
         let id = server_handle.lock().await.user_session_id();
 
@@ -175,7 +179,9 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
             id,
             remote_address,
             decode_context: DecodeContext::new(pgwire::messages::ProtocolVersion::PROTOCOL3_2),
-            cancel_key_remap: None,
+            cancel_registry,
+            cancel_target_options: None,
+            cancel_key: None,
         }
     }
 
@@ -224,6 +230,11 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
                     tls_established = true;
                     debug!("TLS setup complete");
                 }
+                PgWireStartupOrSslRequest::CancelRequest(request) => {
+                    Self::forward_cancel_request(self.cancel_registry.clone(), request).await;
+                    // The server never answers a cancel request, it just closes
+                    return Ok(());
+                }
                 PgWireStartupOrSslRequest::Startup(startup) => {
                     if !tls_established {
                         self.send_error_response(
@@ -267,6 +278,22 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
 
         self.run_authorization(startup, &username.unwrap_or_else(|| "".into()))
             .await
+    }
+
+    /// Cancel requests carry no credentials, only the key the client got in
+    /// BackendKeyData, so unknown keys are dropped silently like Postgres does.
+    async fn forward_cancel_request(registry: CancelRegistry, request: CancelRequest) {
+        let Some(target) = registry.lookup(request.pid, &request.secret_key) else {
+            debug!("Ignoring cancel request with an unknown key");
+            return;
+        };
+        info!(pid = target.pid, "Forwarding cancel request to target");
+        if let Err(error) =
+            PostgresClient::send_cancel_request(&target.options, target.pid, target.secret_key)
+                .await
+        {
+            warn!(%error, "Failed to forward cancel request to target");
+        }
     }
 
     pub async fn run_authorization(
@@ -385,6 +412,8 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
             }
         };
 
+        self.cancel_target_options = Some(options.clone());
+
         let mut last_activity = std::time::Instant::now();
         let check_interval = Duration::from_secs(5); // Check idle timeout every 5 seconds
         // A running query sends nothing until it completes, so a session is
@@ -422,13 +451,12 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
             tokio::select! {
                 c_to_s = time::timeout(select_timeout, self.stream.recv::<PgWireGenericFrontendMessage>(&self.decode_context)) => {
                     match c_to_s {
-                        Ok(Ok(Some(mut msg))) => {
+                        Ok(Ok(Some(msg))) => {
                             last_activity = std::time::Instant::now(); // Update activity on client message
                             if starts_query(&msg.0) {
                                 query_in_progress = true;
                             }
                             Self::maybe_log_client_msg(&msg.0);
-                            msg = self.maybe_transform_client_msg(msg);
                             client.send(msg).await?;
                         }
                         Ok(Ok(None)) => {
@@ -470,40 +498,26 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
         Ok(())
     }
 
-    /// Needed to downgrade cancel key handling from 3.2 to 3.0 protocol
-    fn maybe_transform_client_msg(
-        &self,
-        mut msg: PgWireGenericFrontendMessage,
-    ) -> PgWireGenericFrontendMessage {
-        if let PgWireFrontendMessage::CancelRequest(cancel_request) = &mut msg.0
-            && let Some((issued, original)) = &self.cancel_key_remap
-            && cancel_request.secret_key == *issued
-        {
-            cancel_request.secret_key = original.clone();
-        }
-        msg
-    }
-
+    /// Replaces the target's cancel key with one issued by Warpgate, in the
+    /// format of the client's protocol version, so that cancel requests can
+    /// be routed back to this target.
     fn maybe_transform_server_msg(
         &mut self,
         mut msg: PgWireGenericBackendMessage,
     ) -> PgWireGenericBackendMessage {
-        if let PgWireBackendMessage::BackendKeyData(key_data) = &mut msg.0 {
-            let client_version = self.decode_context.protocol_version;
-            let issued = match &key_data.secret_key {
-                // Protocol 3.0 only has 32-bit keys
-                SecretKey::Bytes(_) if client_version == ProtocolVersion::PROTOCOL3_0 => {
-                    Some(SecretKey::I32(rand::random::<i32>()))
-                }
-                SecretKey::I32(_) if client_version == ProtocolVersion::PROTOCOL3_2 => Some(
-                    SecretKey::Bytes(Bytes::from_owner(rand::random::<[u8; 32]>())),
-                ),
-                _ => None,
-            };
-            if let Some(issued) = issued {
-                let original = std::mem::replace(&mut key_data.secret_key, issued.clone());
-                self.cancel_key_remap = Some((issued, original));
-            }
+        if let PgWireBackendMessage::BackendKeyData(key_data) = &mut msg.0
+            && let Some(options) = self.cancel_target_options.clone()
+        {
+            let guard = self.cancel_registry.issue(
+                self.decode_context.protocol_version,
+                CancelTarget {
+                    options,
+                    pid: key_data.pid,
+                    secret_key: key_data.secret_key.clone(),
+                },
+            );
+            key_data.secret_key = guard.secret_key.clone();
+            self.cancel_key = Some(guard);
         }
         msg
     }
