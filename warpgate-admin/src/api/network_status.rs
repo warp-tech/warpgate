@@ -2,7 +2,7 @@ use poem::Request;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use warpgate_common::http_headers::X_FORWARDED_FOR;
-use warpgate_common::{AdminPermission, WarpgateError};
+use warpgate_common::{AdminPermission, WarpgateError, natural_cmp};
 use warpgate_common_http::logging::{get_client_ip, raw_remote_ip};
 use warpgate_core::ListenerStatus;
 
@@ -53,7 +53,7 @@ impl Api {
             .values()
             .cloned()
             .collect();
-        listeners.sort_by(|a, b| a.name.cmp(&b.name));
+        listeners.sort_by(|a, b| natural_cmp(&a.name, &b.name));
         Ok(GetListenerStatesResponse::Ok(Json(listeners)))
     }
 

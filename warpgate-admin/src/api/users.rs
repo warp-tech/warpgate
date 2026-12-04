@@ -1,15 +1,13 @@
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, Set,
-};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, Set};
 use time::OffsetDateTime;
 use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::{
     AdminPermission, AdminRole as AdminRoleConfig, RoleId, User as UserConfig, UserId,
-    UserRequireCredentialsPolicy, WarpgateError,
+    UserRequireCredentialsPolicy, WarpgateError, natural_cmp,
 };
 use warpgate_common_http::errors::{bad_request, invalid_field};
 use warpgate_core::SessionsFilter;
@@ -63,13 +61,14 @@ impl ListApi {
     ) -> Result<GetUsersResponse, WarpgateError> {
         let db = &admin.services().db;
 
-        let mut users = User::Entity::find().order_by_asc(User::Column::Username);
+        let mut users = User::Entity::find();
 
         if let Some(ref search) = *search {
             users = users.filter(case_insensitive_search(search, [User::Column::Username]));
         }
 
-        let users = users.all(db).await.map_err(WarpgateError::from)?;
+        let mut users = users.all(db).await.map_err(WarpgateError::from)?;
+        users.sort_by(|a, b| natural_cmp(&a.username, &b.username));
 
         let users: Vec<UserConfig> = users
             .into_iter()

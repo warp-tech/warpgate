@@ -12,7 +12,6 @@
     import { handleReauthError } from 'common/reauth'
     import { TargetKind } from 'gateway/lib/api'
     import { link } from 'svelte-spa-router'
-    import { firstBy } from 'thenby'
 
     let error: string | null = $state(null)
     let targets: Target[] | undefined = $state()
@@ -29,8 +28,6 @@
             api.getTargets(),
             api.getUsers(),
         ])
-        targets.sort(firstBy('name'))
-        users.sort(firstBy('username'))
     }
 
     load().catch(async e => {

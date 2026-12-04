@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use uuid::Uuid;
-use warpgate_common::{ProviderId, TargetOptions};
+use warpgate_common::{ProviderId, TargetOptions, natural_cmp};
 use warpgate_db_entities::ProviderSync::{PlanAction, PlannedChange, PlannedField, SyncPlan};
 use warpgate_resources::{
     Comparable, ComparableValues, FieldChange, ResourceKind, RoleSpec, Row, SshClientKeySpec,
@@ -578,10 +578,17 @@ fn collision_reason(owner: Option<ProviderId>) -> String {
 }
 
 pub fn format_plan(plan: &Plan) -> String {
+    let mut changes: Vec<_> = plan.changes.iter().collect();
+    changes.sort_by(|a, b| {
+        apply_order(a.kind())
+            .cmp(&apply_order(b.kind()))
+            .then_with(|| natural_cmp(a.name(), b.name()))
+    });
+
     let mut out = String::new();
     let mut pruned = Vec::new();
     // writing to a String cannot fail
-    for change in &plan.changes {
+    for change in changes {
         let (kind, name) = (change.kind(), change.name());
         match change {
             Change::Create(_) => {

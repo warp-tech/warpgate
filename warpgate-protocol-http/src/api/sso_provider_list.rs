@@ -13,7 +13,7 @@ use url::form_urlencoded;
 use uuid::Uuid;
 use warpgate_admin::api::admin_permission_set;
 use warpgate_common::auth::{AuthCredential, SsoIdentity, SsoIdentityError};
-use warpgate_common::{AdminPermission, WarpgateError};
+use warpgate_common::{AdminPermission, WarpgateError, natural_cmp};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_common_http::logging::get_client_ip_addr;
@@ -169,7 +169,7 @@ impl Api {
             .store
             .sso_providers
             .clone();
-        providers.sort_by(|a, b| a.label().cmp(b.label()));
+        providers.sort_by(|a, b| natural_cmp(a.label(), b.label()));
         Ok(GetSsoProvidersResponse::Ok(Json(
             providers
                 .into_iter()
@@ -485,6 +485,7 @@ impl Api {
             .store
             .sso_providers
             .clone();
+        // The connection instructions use the first config as the initial provider.
         providers.sort_by(|a, b| a.label().cmp(b.label()));
         let configs = providers
             .iter()

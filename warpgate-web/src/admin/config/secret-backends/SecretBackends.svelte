@@ -14,7 +14,6 @@
     import { invalidateSecretBackends } from 'common/SecretRefInput.svelte'
     import { from, map, type Observable } from 'rxjs'
     import { SvelteMap } from 'svelte/reactivity'
-    import firstBy from 'thenby'
     import SecretBackendModal from './SecretBackendModal.svelte'
 
     let error: string | undefined = $state()
@@ -29,11 +28,10 @@
                 for (const b of items) {
                     checkHealth(b)
                 }
-                const sorted = items.sort(firstBy(x => x.name))
                 return {
-                    items: sorted,
+                    items,
                     offset: 0,
-                    total: sorted.length,
+                    total: items.length,
                 }
             }),
         )

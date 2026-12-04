@@ -1,9 +1,9 @@
 use poem_openapi::param::{Path, Query};
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
-use sea_orm::{ActiveModelTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, Set};
+use sea_orm::{ActiveModelTrait, EntityTrait, ModelTrait, QueryFilter, Set};
 use uuid::Uuid;
-use warpgate_common::{AdminPermission, AdminRole as AdminRoleConfig, WarpgateError};
+use warpgate_common::{AdminPermission, AdminRole as AdminRoleConfig, WarpgateError, natural_cmp};
 use warpgate_common_http::errors::invalid_field;
 use warpgate_core::resources::audit;
 use warpgate_db_entities::{AdminRole, User};
@@ -113,13 +113,14 @@ impl ListApi {
     ) -> Result<GetAdminRolesResponse, WarpgateError> {
         // Obtaining `AdminContext` already proved admin access (the old `None` check).
         let db = &admin.services().db;
-        let mut roles = AdminRole::Entity::find().order_by_asc(AdminRole::Column::Name);
+        let mut roles = AdminRole::Entity::find();
 
         if let Some(ref search) = *search {
             roles = roles.filter(case_insensitive_search(search, [AdminRole::Column::Name]));
         }
 
-        let roles = roles.all(db).await?;
+        let mut roles = roles.all(db).await?;
+        roles.sort_by(|a, b| natural_cmp(&a.name, &b.name));
         Ok(GetAdminRolesResponse::Ok(Json(
             roles.into_iter().map(Into::into).collect(),
         )))

@@ -5,7 +5,7 @@ use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::EntityTrait;
 use serde::Serialize;
-use warpgate_common::{Target as TargetConfig, TargetOptions, WarpgateError};
+use warpgate_common::{Target as TargetConfig, TargetOptions, WarpgateError, natural_cmp};
 use warpgate_common_http::{RequestAuthorization, SessionAuthorization};
 use warpgate_core::ConfigProvider;
 use warpgate_db_entities::Target::fuzzy_filter_targets;
@@ -60,7 +60,8 @@ impl Api {
         let group_map: HashMap<warpgate_common::TargetGroupId, &TargetGroup::Model> =
             groups.iter().map(|g| (g.id, g)).collect();
 
-        let all_targets: Vec<TargetConfig> = services.config_provider.list_targets().await?;
+        let mut all_targets: Vec<TargetConfig> = services.config_provider.list_targets().await?;
+        all_targets.sort_by(|a, b| natural_cmp(&a.name, &b.name));
 
         let mut targets =
             fuzzy_filter_targets(&all_targets, &groups, search.as_deref().unwrap_or_default());
