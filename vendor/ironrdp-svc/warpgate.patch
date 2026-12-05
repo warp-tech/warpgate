@@ -1,0 +1,159 @@
+diff -ru ironrdp-svc-0.10.0/src/lib.rs base/ironrdp-svc/src/lib.rs
+--- ironrdp-svc-0.10.0/src/lib.rs	2026-11-30 22:26:06.430070657 +0100
++++ base/ironrdp-svc/src/lib.rs	2026-11-30 22:28:23.301122073 +0100
+@@ -337,6 +337,8 @@
+     chunked_pdu: Vec<u8>,
+     /// Declared total length of the current chunk sequence.
+     expected_length: Option<usize>,
++    /// Bounds both the declared length and the bytes kept for one message, compressed or not.
++    max_message_size: Option<usize>,
+ }
+ 
+ impl ChunkProcessor {
+@@ -344,6 +346,7 @@
+         Self {
+             chunked_pdu: Vec::new(),
+             expected_length: None,
++            max_message_size: None,
+         }
+     }
+ 
+@@ -379,6 +382,20 @@
+         let first = header.flags.contains(ChannelControlFlags::FLAG_FIRST);
+         let last = header.flags.contains(ChannelControlFlags::FLAG_LAST);
+ 
++        // The declared length is the client's word, and PACKET_COMPRESSED skips the
++        // declared-length comparisons below, so the kept bytes are bounded on their own.
++        if let Some(max_message_size) = self.max_message_size {
++            let kept = self.chunked_pdu.len().saturating_add(chunk.len());
++            if expected_length > max_message_size || kept > max_message_size {
++                self.clear_sequence();
++                return Err(ironrdp_core::invalid_field_err!(
++                    "length",
++                    "channel message exceeds the maximum message size",
++                    in: cursor
++                ));
++            }
++        }
++
+         if !first && !last && self.expected_length.is_none() {
+             if !header.flags.contains(ChannelControlFlags::PACKET_COMPRESSED) && chunk.len() != expected_length {
+                 return Err(ironrdp_core::invalid_field_err!(
+@@ -572,6 +589,7 @@
+     to_channel_key: BTreeMap<StaticChannelId, StaticChannelKey>,
+     next_dynamic_key: u64,
+     maximum_chunk_size: usize,
++    max_message_size: Option<usize>,
+ }
+ 
+ impl StaticChannelSet {
+@@ -583,9 +601,26 @@
+             to_channel_key: BTreeMap::new(),
+             next_dynamic_key: 0,
+             maximum_chunk_size: CHANNEL_CHUNK_LENGTH,
++            max_message_size: None,
+         }
+     }
+ 
++    /// Bounds the messages of each static channel, in the channels already in this set and
++    /// those inserted later. A message over the limit, declared or received, makes
++    /// [`StaticVirtualChannel::process`] fail.
++    pub fn set_max_message_size(&mut self, max_message_size: usize) {
++        self.max_message_size = Some(max_message_size);
++        for channel in self.channels.values_mut() {
++            channel.chunk_processor.max_message_size = self.max_message_size;
++        }
++    }
++
++    fn new_channel<T: SvcProcessor + 'static>(&self, val: T) -> StaticVirtualChannel {
++        let mut channel = StaticVirtualChannel::new(val);
++        channel.chunk_processor.max_message_size = self.max_message_size;
++        channel
++    }
++
+     /// Inserts a [`StaticVirtualChannel`] into this [`StaticChannelSet`].
+     ///
+     /// If a static virtual channel of this type already exists, it is returned. A new channel is
+@@ -596,7 +631,7 @@
+             return None;
+         }
+ 
+-        self.channels.insert(key, StaticVirtualChannel::new(val))
++        self.channels.insert(key, self.new_channel(val))
+     }
+ 
+     /// Inserts a runtime-defined static virtual channel.
+@@ -611,7 +646,7 @@
+         let next_dynamic_key = self.next_dynamic_key.checked_add(1)?;
+         let key = StaticChannelKey::Dynamic(self.next_dynamic_key);
+         self.next_dynamic_key = next_dynamic_key;
+-        let replaced = self.channels.insert(key, StaticVirtualChannel::new(val));
++        let replaced = self.channels.insert(key, self.new_channel(val));
+         debug_assert!(replaced.is_none());
+         Some(key)
+     }
+@@ -945,3 +980,64 @@
+         Self::FIXED_PART_SIZE
+     }
+ }
++
++#[cfg(test)]
++mod max_message_size_tests {
++    use super::*;
++
++    #[derive(Debug)]
++    struct TestSvc;
++
++    impl_as_any!(TestSvc);
++
++    impl SvcProcessor for TestSvc {
++        fn channel_name(&self) -> ChannelName {
++            ChannelName::from_static(b"test\0\0\0\0")
++        }
++
++        fn process(&mut self, _payload: &[u8]) -> PduResult<Vec<SvcMessage>> {
++            Ok(Vec::new())
++        }
++    }
++
++    fn chunk(declared: u32, flags: ChannelControlFlags, len: usize) -> Vec<u8> {
++        let mut v = Vec::new();
++        v.extend_from_slice(&declared.to_le_bytes());
++        v.extend_from_slice(&flags.bits().to_le_bytes());
++        v.resize(8 + len, 0);
++        v
++    }
++
++    fn bounded_channel(max: usize) -> StaticChannelSet {
++        let mut set = StaticChannelSet::new();
++        set.insert(TestSvc);
++        set.set_max_message_size(max);
++        set
++    }
++
++    fn process(set: &mut StaticChannelSet, payload: &[u8]) -> PduResult<Vec<SvcMessage>> {
++        set.get_by_type_mut::<TestSvc>().unwrap().process(payload)
++    }
++
++    #[test]
++    fn message_within_limit_is_reassembled() {
++        let mut set = bounded_channel(1024);
++        assert!(process(&mut set, &chunk(1024, ChannelControlFlags::FLAG_FIRST, 512)).is_ok());
++        assert!(process(&mut set, &chunk(1024, ChannelControlFlags::FLAG_LAST, 512)).is_ok());
++    }
++
++    #[test]
++    fn oversized_declared_length_is_rejected() {
++        let mut set = bounded_channel(1024);
++        assert!(process(&mut set, &chunk(u32::MAX, ChannelControlFlags::FLAG_FIRST, 16)).is_err());
++    }
++
++    #[test]
++    fn compressed_chunks_cannot_grow_past_the_limit() {
++        let mut set = bounded_channel(1024);
++        let flags = ChannelControlFlags::PACKET_COMPRESSED;
++        assert!(process(&mut set, &chunk(16, flags | ChannelControlFlags::FLAG_FIRST, 512)).is_ok());
++        assert!(process(&mut set, &chunk(16, flags, 512)).is_ok());
++        assert!(process(&mut set, &chunk(16, flags, 512)).is_err());
++    }
++}

@@ -115,12 +115,9 @@ impl Api {
         body: Json<UnblockIpRequest>,
     ) -> Result<UnblockIpResponse, WarpgateError> {
         admin.require(AdminPermission::ConfigEdit)?;
-        let ip_addr: IpAddr = match body.ip.parse() {
-            Ok(addr) => addr,
-            Err(_) => {
-                warn!("Rejecting request: `{}` is not a valid IP address", body.ip);
-                return Ok(UnblockIpResponse::InvalidIp);
-            }
+        let Ok(ip_addr) = body.ip.parse::<IpAddr>() else {
+            warn!("Rejecting request: `{}` is not a valid IP address", body.ip);
+            return Ok(UnblockIpResponse::InvalidIp);
         };
         admin
             .services()

@@ -867,6 +867,12 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="get_gitops_sync_plan",
+        permission="config_edit",
+        call=lambda api, r: api.get_gitops_sync_plan_with_http_info(str(uuid4())),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
         id="update_parameters",
         permission="config_edit",
         call=lambda api, r: api.update_parameters_with_http_info(
@@ -1513,6 +1519,13 @@ spec:
     recorded = admin_client.get_gitops_history().items[0]
     assert (recorded.triggered_by, recorded.status) == ("Cli", "Applied")
     assert recorded.stats.create == 4
+    plan = admin_client.get_gitops_sync_plan(recorded.id)
+    assert sorted((c.kind, c.action) for c in plan) == [
+        ("Role", "create"),
+        ("SshClientKey", "create"),
+        ("Target", "create"),
+        ("TargetGroup", "create"),
+    ]
     audited = _audited(admin_client, 6, sync_id=str(recorded.id))
     assert sorted((e["_type"], e.get("kind", "")) for e in audited) == [
         ("ProviderSynced1", ""),
@@ -1559,6 +1572,10 @@ spec:
     applied = _config(pg_wg, "apply", "--yes", str(files))
     assert applied.returncode == 0, applied.stdout + applied.stderr
     assert admin_client.get_target(target.id).options.actual_instance.port == 2222
+    update = admin_client.get_gitops_history().items[0]
+    assert [(c.kind, c.id) for c in admin_client.get_gitops_sync_plan(update.id)] == [
+        ("Target", target.id)
+    ]
 
     # Released rows are the admin's again, and the files now collide with them
     released = [
@@ -1844,7 +1861,8 @@ def test_update_target_rejects_empty_name(admin_client: sdk.DefaultApi):
 def _logged_in_full_admin(url: str, admin_client: sdk.DefaultApi):
     """Logs in as a new full admin. A request with the admin token has no user
     in its audit entries.
-    Returns the admin and a `call(method, path, json)` helper for its session"""
+    Returns the admin and a `call(method, path, json, url)` helper for its
+    session, sending to the login node unless given another `url`"""
     full_admin = {
         k: True if isinstance(v, bool) else v
         for k, v in make_limited_admin_role_payload().items()
@@ -1860,7 +1878,7 @@ def _logged_in_full_admin(url: str, admin_client: sdk.DefaultApi):
     )
     assert login.ok, login.text
 
-    def call(method, path, json=None):
+    def call(method, path, json=None, url=url):
         resp = session.request(method, f"{url}/@warpgate{path}", json=json)
         resp.raise_for_status()
         return resp.json() if resp.content else None
@@ -1884,6 +1902,35 @@ def _wait_for_audit_entries(
         },
         lambda found: expected <= found.keys(),
     )
+
+
+def test_admin_changes_through_a_node_without_the_session_are_attributed(
+    processes: ProcessManager, pg_wg: WarpgateProcess, admin_client: sdk.DefaultApi
+):
+    # Node B never served this browser session and holds no live entry for it,
+    # as node A doesn't after an idle vacuum or a restart
+    node_b = processes.start_wg(share_with=pg_wg)
+    wait_port(node_b.http_port, for_process=node_b.process, recv=False)
+    actor, call = _logged_in_full_admin(f"https://localhost:{pg_wg.http_port}", admin_client)
+
+    tag = uuid4().hex
+    names = {f"audit-role-a-{tag}", f"audit-role-b-{tag}"}
+    call("POST", "/admin/api/roles", {"name": f"audit-role-a-{tag}"})
+    call(
+        "POST",
+        "/admin/api/roles",
+        {"name": f"audit-role-b-{tag}"},
+        url=f"https://localhost:{node_b.http_port}",
+    )
+
+    entries = _wait_for_audit_entries(
+        admin_client, tag, names, key=lambda values: values.get("name")
+    )
+    assert entries.keys() == names
+    assert {e.username for e in entries.values()} == {actor.username}
+    session_ids = {e.session_id for e in entries.values()}
+    assert len(session_ids) == 1 and None not in session_ids
+    assert all(e.values.get("client_ip") not in (None, "<unknown>") for e in entries.values())
 
 
 def test_admin_changes_to_roles_and_targets_are_audited(

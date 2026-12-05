@@ -254,7 +254,7 @@ impl Storage {
             }
             RecordingsStorageConfig::Azure(azure) => {
                 local_root.push(azure.scratch_path.as_deref().unwrap_or(SCRATCH_SUBDIR));
-                Backend::Remote(RemoteStorage::Azure(AzureBlobStorage::new(&azure).await?))
+                Backend::Remote(RemoteStorage::Azure(AzureBlobStorage::new(&azure)?))
             }
         };
 

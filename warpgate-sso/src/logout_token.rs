@@ -92,11 +92,12 @@ fn decoding_key(
     Ok(DecodingKey::from_jwk(&jwk)?)
 }
 
+#[allow(clippy::needless_pass_by_value)] // map_err callback
 fn jwk_error(error: serde_json::Error) -> SsoError {
     SsoError::Verification(format!("unusable provider signing key: {error}"))
 }
 
-pub(crate) fn verify(
+pub fn verify(
     config: &SsoInternalProviderConfig,
     metadata: &ProviderMetadataWithLogout,
     token: &str,

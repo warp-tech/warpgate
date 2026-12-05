@@ -91,6 +91,9 @@ pub struct PlannedField {
 pub struct PlannedChange {
     pub kind: String,
     pub name: String,
+    /// The resource's row, when it had one at planning time
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
     pub action: PlanAction,
     /// For an update or adoption
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -231,6 +234,7 @@ mod tests {
                     .map(|action| PlannedChange {
                         kind: "Role".into(),
                         name: "dba".into(),
+                        id: None,
                         action: *action,
                         fields: vec![],
                         reason: None,

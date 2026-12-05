@@ -7,7 +7,7 @@ replicaCount: 1
 image:
   repository: ghcr.io/warp-tech/warpgate
   pullPolicy: IfNotPresent
-  tag: "0.31.0-beta.3"
+  tag: "0.31.1"
 
 # References to Kubernetes secrets for pulling images (if using a private registry)
 imagePullSecrets: []
@@ -48,8 +48,7 @@ securityContext: {}
 # Readiness probe for the Warpgate container. When empty, the chart runs
 # `warpgate healthcheck`, which sends an HTTPS request to the http listener.
 # A value here replaces the default probe completely (it is not merged with it).
-# Example: a plain TCP check, e.g. when http.proxy_protocol is enabled and the
-# healthcheck command can't send a PROXY header:
+# Example: a plain TCP check:
 readinessProbe: {}
   # tcpSocket:
   #   port: http
@@ -182,6 +181,10 @@ setup:
   pgsql: 55432
   kubernetes: 0
   # kubernetes: 6443
+  rdp: 0
+  # rdp: 3389
+  vnc: 0
+  # vnc: 5900
 
   # Resources for init container (runs setup)
   resources: {}
@@ -203,6 +206,10 @@ service:
     pgsql: 55432
     kubernetes: 0
     # kubernetes: 6443
+    rdp: 0
+    # rdp: 3389
+    vnc: 0
+    # vnc: 5900
 
 # Ingress configuration
 ingress:

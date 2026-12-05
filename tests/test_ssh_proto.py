@@ -18,11 +18,6 @@ from .conftest import ProcessManager, WarpgateProcess
 from .util import read_until, wait_port, alloc_port
 
 
-@pytest.fixture(scope="session")
-def ssh_port(processes, wg_c_ed25519_pubkey):
-    yield processes.start_ssh_server(trusted_keys=[wg_c_ed25519_pubkey.read_text()])
-
-
 common_args = [
     "-i",
     "/dev/null",
@@ -223,6 +218,57 @@ class Test:
         assert ssh_target.name.encode() in output
         assert b"hello\r\n" in output
 
+    # https://github.com/warp-tech/warpgate/issues/1375
+    def test_pipelined_channel_requests_get_one_reply_each(
+        self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey, shared_wg
+    ):
+        user, ssh_target = setup_user_and_target(
+            processes, shared_wg, wg_c_ed25519_pubkey
+        )
+        # ssh sends x11-req, pty-req and exec back to back and matches the
+        # replies by position. Without xauth, -Y sends made-up X11 auth data,
+        # so no X server is needed.
+        ssh_client = processes.start_ssh_client(
+            f"{user.username}:{ssh_target.name}@localhost",
+            "-p",
+            str(shared_wg.ssh_port),
+            "-vv",
+            "-tt",
+            "-Y",
+            "-o",
+            "XAuthLocation=/nonexistent",
+            *common_args,
+            "echo",
+            "hello",
+            password="123",
+            stderr=subprocess.PIPE,
+            env={**os.environ, "DISPLAY": "localhost:99"},
+        )
+
+        stdout, stderr = ssh_client.communicate(timeout=timeout)
+        assert b"hello\r\n" in stdout
+        for request in [b"X11 forwarding", b"PTY allocation", b"exec"]:
+            assert stderr.count(request + b" request accepted") == 1, stderr
+
+    def test_refused_subsystem_closes_the_channel(
+        self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey, shared_wg
+    ):
+        user, ssh_target = setup_user_and_target(
+            processes, shared_wg, wg_c_ed25519_pubkey
+        )
+        ssh_client = processes.start_ssh_client(
+            f"{user.username}:{ssh_target.name}@localhost",
+            "-p",
+            str(shared_wg.ssh_port),
+            *common_args,
+            "-s",
+            "no-such-subsystem",
+            password="123",
+        )
+
+        ssh_client.communicate(timeout=timeout)
+        assert ssh_client.returncode != 0
+
     # https://github.com/warp-tech/warpgate/issues/2777
     def test_window_change_while_connecting_reaches_the_target(
         self,
@@ -329,6 +375,7 @@ class Test:
         self,
         processes: ProcessManager,
         wg_c_ed25519_pubkey,
+        timeout,
         shared_wg: WarpgateProcess,
     ):
         user, ssh_target = setup_user_and_target(
@@ -346,6 +393,7 @@ class Test:
             password="123",
         )
 
+        ssh_client.communicate(timeout=timeout)
         assert ssh_client.returncode != 0
 
     # A ControlMaster closes a mux session on EOF without waiting for

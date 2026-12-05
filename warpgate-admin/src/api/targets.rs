@@ -5,7 +5,7 @@ use sea_orm::{ColumnTrait, EntityTrait, ExprTrait, QueryFilter, QueryOrder};
 use tracing::warn;
 use warpgate_common::{
     AdminPermission, Role as RoleConfig, RoleId, StoredSecrets, Target as TargetConfig,
-    TargetGroupId, TargetId, TargetOptions, TargetSSHOptions, WarpgateError,
+    TargetGroupId, TargetId, TargetOptions, WarpgateError,
 };
 use warpgate_common_http::errors::invalid_field;
 use warpgate_core::resources::targets::{self as store, TargetDataRequest};
@@ -16,7 +16,7 @@ use warpgate_db_entities::{KnownHost, Role, Target, TargetGroup};
 use super::AdminContext;
 use super::common::audited;
 
-pub(crate) fn maybe_redacted_target(
+pub fn maybe_redacted_target(
     admin: &AdminContext,
     model: Target::Model,
 ) -> Result<TargetConfig, WarpgateError> {
@@ -264,12 +264,9 @@ impl DetailApi {
 
         let target: TargetConfig = target.try_into()?;
 
-        let options: TargetSSHOptions = match target.options {
-            TargetOptions::Ssh(x) => x,
-            _ => {
-                warn!("Rejecting request: known SSH host keys are only kept for SSH targets");
-                return Ok(TargetKnownSshHostKeysResponse::InvalidType);
-            }
+        let TargetOptions::Ssh(options) = target.options else {
+            warn!("Rejecting request: known SSH host keys are only kept for SSH targets");
+            return Ok(TargetKnownSshHostKeysResponse::InvalidType);
         };
 
         let known_hosts = KnownHost::Entity::find()

@@ -134,7 +134,7 @@ where
         [
             t.name.as_str(),
             t.description.as_str(),
-            group.map(|g| g.name.as_str()).unwrap_or_default(),
+            group.map_or_default(|g| g.name.as_str()),
         ]
     })
     .iter()

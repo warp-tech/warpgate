@@ -808,7 +808,7 @@ async fn serialize_auth_state_inner(
 #[handler]
 pub fn api_get_web_auth_requests_stream(
     ws: WebSocket,
-    ctx: Data<&AuthenticatedRequestContext>,
+    Data(ctx): Data<&AuthenticatedRequestContext>,
 ) -> anyhow::Result<impl IntoResponse> {
     let user_id = match &ctx.auth {
         RequestAuthorization::Session(SessionAuthorization::User { user_id, .. }) => *user_id,
