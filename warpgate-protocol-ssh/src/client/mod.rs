@@ -1094,8 +1094,13 @@ impl Connector {
 
                 let (valid_after, valid_before) =
                     (certificate.valid_after(), certificate.valid_before());
+                let best_hash = session.best_supported_rsa_hash().await?.flatten();
                 let response = session
-                    .authenticate_openssh_cert(username.to_string(), key, certificate)
+                    .authenticate_openssh_cert(
+                        username.to_string(),
+                        PrivateKeyWithHashAlg::new(key, best_hash),
+                        certificate,
+                    )
                     .await?;
                 // Not `_handle_auth_result`: its keyboard-interactive fallback
                 // would let a permissive PAM stack accept empty answers after
