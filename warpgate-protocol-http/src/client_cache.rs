@@ -36,6 +36,14 @@ pub fn build_client(options: &TargetHTTPOptions) -> Result<reqwest::Client> {
 
     if !options.tls.verify {
         client = client.danger_accept_invalid_certs(true);
+    } else if let Some(ca) = &options.tls.ca {
+        let certificates = reqwest::Certificate::from_pem_bundle(ca.as_bytes())
+            .context("Could not parse HTTP target CA bundle")?;
+        anyhow::ensure!(
+            !certificates.is_empty(),
+            "HTTP target CA bundle contains no certificates"
+        );
+        client = client.tls_certs_merge(certificates);
     }
 
     client.build().context("Could not build HTTP target client")
@@ -96,3 +104,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "client_cache_ca_tests.rs"]
+mod ca_tests;

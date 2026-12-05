@@ -140,6 +140,7 @@ pub struct TargetHTTPOptions {
 pub struct Tls {
     pub mode: TlsMode,
     pub verify: bool,
+    pub ca: Option<String>,
 }
 
 impl Default for Tls {
@@ -149,6 +150,7 @@ impl Default for Tls {
             // A target that says nothing about certificate checking is not
             // asking for it to be off.
             verify: true,
+            ca: None,
         }
     }
 }
@@ -812,6 +814,7 @@ mod tests {
             kubernetes(r#"{"tls":{}}"#),
         ] {
             assert!(tls.verify);
+            assert_eq!(tls.ca, None);
             assert_eq!(tls, Tls::default());
         }
     }

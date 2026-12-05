@@ -509,11 +509,7 @@ pub async fn create_authenticated_client(
         "Creating authenticated Kubernetes client"
     );
 
-    let mut client_builder = upstream_client_builder(&k8s_options.cluster_url);
-
-    if !k8s_options.tls.verify {
-        client_builder = client_builder.danger_accept_invalid_certs(true);
-    }
+    let mut client_builder = tls_upstream_client_builder(k8s_options)?;
 
     match &k8s_options.auth {
         warpgate_common::KubernetesTargetAuth::Token(auth) => {
@@ -568,6 +564,24 @@ pub async fn create_authenticated_client(
     }
 
     Ok(client_builder)
+}
+
+fn tls_upstream_client_builder(
+    options: &TargetKubernetesOptions,
+) -> anyhow::Result<reqwest::ClientBuilder> {
+    let mut builder = upstream_client_builder(&options.cluster_url);
+    if !options.tls.verify {
+        builder = builder.danger_accept_invalid_certs(true);
+    } else if let Some(ca) = &options.tls.ca {
+        let certificates = reqwest::Certificate::from_pem_bundle(ca.as_bytes())
+            .context("Could not parse Kubernetes target CA bundle")?;
+        anyhow::ensure!(
+            !certificates.is_empty(),
+            "Kubernetes target CA bundle contains no certificates"
+        );
+        builder = builder.tls_certs_merge(certificates);
+    }
+    Ok(builder)
 }
 
 /// Retry policy for requests to the Kubernetes API server.
@@ -748,6 +762,135 @@ mod tests {
     fn client_builder() -> reqwest::ClientBuilder {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         reqwest::Client::builder()
+    }
+
+    fn tls_options(ca: Option<&str>, verify: bool) -> warpgate_common::TargetKubernetesOptions {
+        serde_json::from_value(serde_json::json!({
+            "cluster_url": "https://localhost",
+            "tls": { "ca": ca, "verify": verify }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn upstream_ca_parsing_respects_verification() {
+        for ca in [
+            "not a PEM certificate",
+            "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----",
+        ] {
+            assert!(super::tls_upstream_client_builder(&tls_options(Some(ca), true)).is_err());
+            assert!(super::tls_upstream_client_builder(&tls_options(Some(ca), false)).is_ok());
+        }
+        assert!(super::tls_upstream_client_builder(&tls_options(None, true)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn upstream_ca_bundle_and_client_identity() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let server_cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let client_cert = rcgen::generate_simple_self_signed(vec!["client".into()]).unwrap();
+        let mut unrelated_params = rcgen::CertificateParams::new(vec!["unrelated".into()]).unwrap();
+        unrelated_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Unrelated CA");
+        let unrelated_key = rcgen::KeyPair::generate().unwrap();
+        let unrelated_pem = unrelated_params.self_signed(&unrelated_key).unwrap().pem();
+        let bundle = format!("{}\n{}", unrelated_pem, server_cert.cert.pem());
+        let identity = reqwest::Identity::from_pem(
+            format!(
+                "{}\n{}",
+                client_cert.cert.pem(),
+                client_cert.signing_key.serialize_pem()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        // Client authentication trusts a different certificate than the server CA.
+        let mut client_roots = rustls::RootCertStore::empty();
+        client_roots.add(client_cert.cert.der().clone()).unwrap();
+        let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(client_roots))
+            .build()
+            .unwrap();
+        let config = rustls::ServerConfig::builder()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![server_cert.cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(
+                    server_cert.signing_key.serialize_der(),
+                )
+                .into(),
+            )
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut stream) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    let mut request = vec![];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let mut byte = [0];
+                        if stream.read_exact(&mut byte).await.is_err() {
+                            return;
+                        }
+                        request.push(byte[0]);
+                        assert!(request.len() < 8192);
+                    }
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .await;
+                });
+            }
+        });
+        // Abort the listener even if an assertion fails.
+        struct AbortOnDrop(tokio::task::JoinHandle<()>);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let _server = AbortOnDrop(task);
+        for (ca, verify, host, expected_error) in [
+            (Some(bundle.as_str()), true, "localhost", None),
+            (None, true, "localhost", Some("UnknownIssuer")),
+            (
+                Some(unrelated_pem.as_str()),
+                true,
+                "localhost",
+                Some("UnknownIssuer"),
+            ),
+            (
+                Some(bundle.as_str()),
+                true,
+                "127.0.0.1",
+                Some("NotValidForName"),
+            ),
+            (Some("invalid PEM"), false, "127.0.0.1", None),
+        ] {
+            let client = super::tls_upstream_client_builder(&tls_options(ca, verify))
+                .unwrap()
+                .identity(identity.clone())
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+            let response = client
+                .get(format!("https://{host}:{}/", address.port()))
+                .send()
+                .await;
+            if let Some(expected) = expected_error {
+                let error = response.unwrap_err();
+                assert!(format!("{error:?}").contains(expected), "{error:?}");
+            } else {
+                assert_eq!(response.unwrap().text().await.unwrap(), "ok");
+            }
+        }
     }
 
     /// Accepts connections and either closes them straight away or holds them

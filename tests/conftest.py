@@ -419,7 +419,7 @@ class ProcessManager:
         )
         return port
 
-    def start_mysql_server(self, *mysqld_args):
+    def start_mysql_server(self, *mysqld_args, extra_docker_args=()):
         port = alloc_port()
         self.start(
             [
@@ -428,6 +428,7 @@ class ProcessManager:
                 "--rm",
                 "-p",
                 f"{port}:3306",
+                *extra_docker_args,
                 "warpgate-e2e-mysql-server",
                 *mysqld_args,
             ]
@@ -471,7 +472,7 @@ class ProcessManager:
         )
         return port
 
-    def start_postgres_server(self, host_auth_method=None):
+    def start_postgres_server(self, host_auth_method=None, *, ssl_dir=None):
         port = alloc_port()
         container_name = f"warpgate-e2e-postgres-server-{uuid.uuid4()}"
         env = (
@@ -479,6 +480,19 @@ class ProcessManager:
             if host_auth_method
             else []
         )
+        ssl_args, command = [], []
+        if ssl_dir is not None:
+            ssl_args = ["-v", f"{ssl_dir}:/certs:ro", "--entrypoint", "/bin/sh"]
+            command = [
+                "-c",
+                "mkdir -p /tmp/postgres-certs && "
+                "cp /certs/server.pem /certs/server.key /tmp/postgres-certs/ && "
+                "chown postgres:postgres /tmp/postgres-certs/server.* && "
+                "chmod 0600 /tmp/postgres-certs/server.key && "
+                "exec docker-entrypoint.sh postgres -c ssl=on "
+                "-c ssl_cert_file=/tmp/postgres-certs/server.pem "
+                "-c ssl_key_file=/tmp/postgres-certs/server.key",
+            ]
         self.start(
             [
                 "docker",
@@ -489,7 +503,9 @@ class ProcessManager:
                 "-p",
                 f"{port}:5432",
                 *env,
+                *ssl_args,
                 "warpgate-e2e-postgres-server",
+                *command,
             ]
         )
 
