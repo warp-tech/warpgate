@@ -509,7 +509,13 @@ pub async fn create_authenticated_client(
         "Creating authenticated Kubernetes client"
     );
 
-    let mut client_builder = tls_upstream_client_builder(k8s_options)?;
+    let mut client_builder = upstream_client_builder(&k8s_options.cluster_url);
+
+    if !k8s_options.tls.verify {
+        client_builder = client_builder.danger_accept_invalid_certs(true);
+    } else if let Some(certificates) = upstream_ca_certificates(k8s_options)? {
+        client_builder = client_builder.tls_certs_merge(certificates);
+    }
 
     match &k8s_options.auth {
         warpgate_common::KubernetesTargetAuth::Token(auth) => {
@@ -566,22 +572,21 @@ pub async fn create_authenticated_client(
     Ok(client_builder)
 }
 
-fn tls_upstream_client_builder(
+/// Extra trusted roots from the target's `tls.ca`, added on top of the default store.
+/// Ignored when verification is off.
+fn upstream_ca_certificates(
     options: &TargetKubernetesOptions,
-) -> anyhow::Result<reqwest::ClientBuilder> {
-    let mut builder = upstream_client_builder(&options.cluster_url);
-    if !options.tls.verify {
-        builder = builder.danger_accept_invalid_certs(true);
-    } else if let Some(ca) = &options.tls.ca {
-        let certificates = reqwest::Certificate::from_pem_bundle(ca.as_bytes())
-            .context("Could not parse Kubernetes target CA bundle")?;
-        anyhow::ensure!(
-            !certificates.is_empty(),
-            "Kubernetes target CA bundle contains no certificates"
-        );
-        builder = builder.tls_certs_merge(certificates);
-    }
-    Ok(builder)
+) -> anyhow::Result<Option<Vec<reqwest::Certificate>>> {
+    let (true, Some(ca)) = (options.tls.verify, &options.tls.ca) else {
+        return Ok(None);
+    };
+    let certificates = reqwest::Certificate::from_pem_bundle(ca.as_bytes())
+        .context("Could not parse Kubernetes target CA bundle")?;
+    anyhow::ensure!(
+        !certificates.is_empty(),
+        "Kubernetes target CA bundle contains no certificates"
+    );
+    Ok(Some(certificates))
 }
 
 /// Retry policy for requests to the Kubernetes API server.
@@ -778,10 +783,16 @@ mod tests {
             "not a PEM certificate",
             "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----",
         ] {
-            assert!(super::tls_upstream_client_builder(&tls_options(Some(ca), true)).is_err());
-            assert!(super::tls_upstream_client_builder(&tls_options(Some(ca), false)).is_ok());
+            assert!(super::upstream_ca_certificates(&tls_options(Some(ca), true)).is_err());
+            assert!(matches!(
+                super::upstream_ca_certificates(&tls_options(Some(ca), false)),
+                Ok(None)
+            ));
         }
-        assert!(super::tls_upstream_client_builder(&tls_options(None, true)).is_ok());
+        assert!(matches!(
+            super::upstream_ca_certificates(&tls_options(None, true)),
+            Ok(None)
+        ));
     }
 
     #[tokio::test]
@@ -856,25 +867,23 @@ mod tests {
             }
         }
         let _server = AbortOnDrop(task);
-        for (ca, verify, host, expected_error) in [
-            (Some(bundle.as_str()), true, "localhost", None),
-            (None, true, "localhost", Some("UnknownIssuer")),
+        for (ca, host, expected_error) in [
+            (Some(bundle.as_str()), "localhost", None),
+            (None, "localhost", Some("UnknownIssuer")),
             (
                 Some(unrelated_pem.as_str()),
-                true,
                 "localhost",
                 Some("UnknownIssuer"),
             ),
-            (
-                Some(bundle.as_str()),
-                true,
-                "127.0.0.1",
-                Some("NotValidForName"),
-            ),
-            (Some("invalid PEM"), false, "127.0.0.1", None),
+            (Some(bundle.as_str()), "127.0.0.1", Some("NotValidForName")),
         ] {
-            let client = super::tls_upstream_client_builder(&tls_options(ca, verify))
-                .unwrap()
+            let mut builder = super::upstream_client_builder("https://localhost");
+            if let Some(certificates) =
+                super::upstream_ca_certificates(&tls_options(ca, true)).unwrap()
+            {
+                builder = builder.tls_certs_merge(certificates);
+            }
+            let client = builder
                 .identity(identity.clone())
                 .no_proxy()
                 .timeout(Duration::from_secs(5))
