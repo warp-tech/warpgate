@@ -838,7 +838,6 @@ mod db_tests {
     }
 
     #[tokio::test]
-<<<<<<< HEAD
     async fn cache_invalidation_and_reload_clear_stale_entries() {
         let lp = service(1).await;
         let ip: IpAddr = "10.0.0.2".parse().unwrap();
