@@ -419,7 +419,9 @@ mod tests {
             .await
             .unwrap()
             .skip_audit();
-        let created = targets::create(&db, Actor::Admin, &web(22, "old-secret"))
+        let old_password = format!("old-secret-{}", Uuid::new_v4());
+        let new_password = format!("new-secret-{}", Uuid::new_v4());
+        let created = targets::create(&db, Actor::Admin, &web(22, &old_password))
             .await
             .unwrap()
             .skip_audit();
@@ -434,18 +436,18 @@ mod tests {
         );
         assert!(!serde_json::to_string(&contents).unwrap().contains("secret"));
 
-        let same = targets::update(&db, Actor::Admin, created.id, &web(22, "old-secret"))
+        let (same, _) = targets::update(&db, Actor::Admin, created.id, &web(22, &old_password))
             .await
-            .unwrap()
-            .skip_audit();
+            .unwrap();
+        let same = same.skip_audit();
         assert_eq!(changes(&db, &created, &same).await, Some(vec![]));
 
-        let mut moved = web(2222, "new-secret");
+        let mut moved = web(2222, &new_password);
         moved.group_id = Some(prod.id);
-        let moved = targets::update(&db, Actor::Admin, created.id, &moved)
+        let (moved, _) = targets::update(&db, Actor::Admin, created.id, &moved)
             .await
-            .unwrap()
-            .skip_audit();
+            .unwrap();
+        let moved = moved.skip_audit();
         let fields = changes(&db, &created, &moved).await.unwrap();
         assert_eq!(
             paths(&fields),
@@ -552,7 +554,8 @@ mod tests {
     #[tokio::test]
     async fn a_row_that_cannot_be_read_as_a_spec_still_updates() {
         let db = db().await;
-        let created = targets::create(&db, Actor::Admin, &web(22, "secret"))
+        let password = format!("secret-{}", Uuid::new_v4());
+        let created = targets::create(&db, Actor::Admin, &web(22, &password))
             .await
             .unwrap()
             .skip_audit();
@@ -563,7 +566,7 @@ mod tests {
             .await
             .unwrap();
 
-        let updated = targets::update(&db, Actor::Admin, created.id, &web(22, "secret"))
+        let (updated, _) = targets::update(&db, Actor::Admin, created.id, &web(22, &password))
             .await
             .unwrap();
         let Write::Updated { before, after } = &updated.0 else {
