@@ -81,10 +81,21 @@ ipnet = { version = "2", default-features = false }
 jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 serde = { version = "1.0", features = ["derive"], default-features = false }
 serde_json = { version = "1.0", default-features = false }
-russh = { version = "0.65.4", features = [
-    "des",
-    "dsa",
-    "rsa",
+russh = { version = "0.66.0", features = [
+    "cipher-3des",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "kex-mlkem-nistp",
+    "key-dsa",
+    "key-ecdsa",
+    "key-mldsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
     "aws-lc-rs",
 ], default-features = false }
 futures = { version = "0.3", default-features = false }
