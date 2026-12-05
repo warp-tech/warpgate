@@ -497,6 +497,7 @@
         "tls": {
           "$ref": "#/$defs/Tls",
           "default": {
+            "ca": null,
             "mode": "preferred",
             "verify": true
           }
@@ -530,6 +531,7 @@
         "tls": {
           "$ref": "#/$defs/Tls",
           "default": {
+            "ca": null,
             "mode": "preferred",
             "verify": true
           }
@@ -568,6 +570,7 @@
         "tls": {
           "$ref": "#/$defs/Tls",
           "default": {
+            "ca": null,
             "mode": "preferred",
             "verify": true
           }
@@ -709,6 +712,7 @@
         "tls": {
           "$ref": "#/$defs/Tls",
           "default": {
+            "ca": null,
             "mode": "preferred",
             "verify": true
           }
@@ -937,6 +941,13 @@
     },
     "Tls": {
       "properties": {
+        "ca": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "mode": {
           "$ref": "#/$defs/TlsMode",
           "default": "preferred"

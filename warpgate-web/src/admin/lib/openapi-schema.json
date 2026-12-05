@@ -9951,6 +9951,9 @@
           },
           "verify": {
             "type": "boolean"
+          },
+          "ca": {
+            "type": "string"
           }
         }
       },
