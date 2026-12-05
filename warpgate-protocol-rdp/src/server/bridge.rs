@@ -99,7 +99,7 @@ pub(super) async fn connect_backend(
     admitted: AdmittedTarget<TargetRdpOptions>,
     screen: warpgate_desktop_ui::Screen,
 ) -> Result<BackendBridge> {
-    info!(target=%admitted.target().name, "Authorized");
+    info!(target_name=%admitted.target().name, "Authorized");
 
     let recorder = warpgate_desktop_auth::start_recording(services, &admitted.id(), "rdp")
         .await

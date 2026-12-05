@@ -468,7 +468,7 @@ impl AuthState {
             user_id = %self.user_info.id,
             username = %self.user_info.username,
             protocol = %self.protocol,
-            target = %self.target_name,
+            target_name = %self.target_name,
             related_users = %format_related_ids(&[self.user_info.id]),
             "Web approval bypassed within grace period",
         );
