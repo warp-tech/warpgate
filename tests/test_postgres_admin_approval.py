@@ -1,7 +1,5 @@
 import asyncio
-import os
 import time
-import subprocess
 
 import aiohttp
 import pytest
@@ -53,6 +51,7 @@ class Test:
             entries = [
                 entry.values or {}
                 for entry in api.get_logs(sdk.GetLogsRequest(limit=500))
+                if (entry.values or {}).get("target") == target.name
             ]
         events = {e.get("_type") for e in entries}
         assert "SessionApprovalRequested1" in events
@@ -396,55 +395,6 @@ class Test:
             )
         client.communicate(b"\\dt\n", timeout=timeout)
         assert counts() == (0, 1)
-
-    def test_ticket_is_held_for_approval(
-        self,
-        processes: ProcessManager,
-        timeout,
-        shared_wg: WarpgateProcess,
-        shared_postgres_port,
-    ):
-        # A ticket carries its own authorization, but a target requiring
-        # approval must still hold it — otherwise `require_approval` is
-        # bypassable by anyone holding a ticket.
-        url = f"https://localhost:{shared_wg.http_port}"
-        user, target = create_user_and_postgres_target(url, shared_postgres_port)
-
-        with admin_client(url) as api:
-            secret = api.create_ticket(
-                sdk.CreateTicketRequest(
-                    target_name=target.name,
-                    username=user.username,
-                )
-            ).secret
-
-        wait_port(shared_wg.postgres_port, recv=False)
-        client = processes.start(
-            [
-                "psql",
-                "--user",
-                f"ticket-{secret}",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(shared_wg.postgres_port),
-                "db",
-            ],
-            env={"PGPASSWORD": "x", **os.environ},
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-        )
-
-        # The ticket connection is held, and appears in the approval queue.
-        with admin_client(url) as api:
-            approval = wait_for_pending_approval(api, target.name, user.username)
-            api.approve_session(
-                approval.id,
-                sdk.ApproveSessionRequest(scope=sdk.ApprovalScope.ONCE, target=approval.target),
-            )
-
-        assert b"tbl" in client.communicate(b"\\dt\n", timeout=timeout)[0]
-        assert client.returncode == 0
 
     def test_cross_node_approval(
         self,

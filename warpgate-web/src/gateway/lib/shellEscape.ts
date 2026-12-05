@@ -1,5 +1,3 @@
-import { UAParser } from 'ua-parser-js'
-
 function escapeUnix(arg: string): string {
     if (!/^[A-Za-z0-9_/-]+$/.test(arg)) {
         return `'${arg.replace(/'/g, "'\"'\"'")}'`.replace(/''/g, '')
@@ -14,7 +12,7 @@ function escapeWin(arg: string): string {
     return arg
 }
 
-const isWin = new UAParser().getOS().name === 'Windows'
+const isWin = navigator.userAgent.includes('Windows')
 
 export function shellEscape(stringOrArray: string[] | string): string {
     const ret: string[] = []

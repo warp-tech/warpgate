@@ -155,6 +155,16 @@ impl Channel {
         )
     }
 
+    const fn awaits_target(&self) -> bool {
+        matches!(
+            self.state,
+            ChannelState::Opening {
+                open: PendingOpen::Client(_),
+                ..
+            }
+        )
+    }
+
     /// Queue `event` until the open is confirmed, or hand it back if the
     /// channel is already open and the event should be handled normally.
     /// `slot` is not called if the event is handed back.
@@ -355,6 +365,11 @@ impl ChannelRegistry {
     /// Number of target-initiated opens the client has not answered
     pub fn pending_server_opens(&self) -> usize {
         self.channels.values().filter(|c| c.awaits_client()).count()
+    }
+
+    /// Number of client-initiated opens the target has not answered
+    pub fn pending_client_opens(&self) -> usize {
+        self.channels.values().filter(|c| c.awaits_target()).count()
     }
 }
 

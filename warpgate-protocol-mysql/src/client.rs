@@ -8,7 +8,7 @@ use tokio::net::TcpStream;
 use tracing::{debug, info};
 use warpgate_common::helpers::rng::get_crypto_rng;
 use warpgate_common::{SecretResolver, TargetMySqlOptions, WarpgateError};
-use warpgate_core::AdmittedTarget;
+use warpgate_core::{AdmittedTarget, DATABASE_TARGET_CONNECT_TIMEOUT};
 use warpgate_database_protocols::io::Decode;
 use warpgate_database_protocols::mysql::protocol::Capabilities;
 use warpgate_database_protocols::mysql::protocol::auth::AuthPlugin;
@@ -39,6 +39,19 @@ pub struct ConnectionOptions {
 
 impl MySqlClient {
     pub async fn connect(
+        approved: AdmittedTarget<TargetMySqlOptions>,
+        options: ConnectionOptions,
+        secrets: &dyn SecretResolver,
+    ) -> Result<Self, MySqlError> {
+        tokio::time::timeout(
+            DATABASE_TARGET_CONNECT_TIMEOUT,
+            Self::connect_unbounded(approved, options, secrets),
+        )
+        .await
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
+    }
+
+    async fn connect_unbounded(
         approved: AdmittedTarget<TargetMySqlOptions>,
         mut options: ConnectionOptions,
         secrets: &dyn SecretResolver,

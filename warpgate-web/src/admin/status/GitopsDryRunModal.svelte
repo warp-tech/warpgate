@@ -1,15 +1,14 @@
 <script lang="ts">
     import {
         Alert,
-        Badge,
         Button,
-        type Color,
         Modal,
         ModalBody,
         ModalFooter,
     } from '@sveltestrap/sveltestrap'
-    import { type DryRun, PlanAction } from 'admin/lib/api'
+    import type { DryRun } from 'admin/lib/api'
     import AsyncButton from 'common/AsyncButton.svelte'
+    import GitopsPlan from './GitopsPlan.svelte'
 
     interface Props {
         /** The modal is open while this is set */
@@ -18,25 +17,6 @@
     }
 
     let { dryRun = $bindable(), sync }: Props = $props()
-
-    const ACTIONS: Record<PlanAction, { label: string; color: Color }> = {
-        [PlanAction.Create]: { label: 'Create', color: 'success' },
-        [PlanAction.Update]: { label: 'Update', color: 'warning' },
-        [PlanAction.Adopt]: { label: 'Adopt', color: 'warning' },
-        [PlanAction.Delete]: { label: 'Delete', color: 'danger' },
-        [PlanAction.Blocked]: { label: 'Blocked', color: 'danger' },
-        [PlanAction.Guarded]: {
-            label: 'Delete (needs a forced sync)',
-            color: 'danger',
-        },
-        [PlanAction.Collision]: { label: 'Collision', color: 'danger' },
-        [PlanAction.WouldPrune]: {
-            label: 'Keep (pruning is off)',
-            color: 'secondary',
-        },
-        [PlanAction.Unchanged]: { label: 'Unchanged', color: 'secondary' },
-    }
-    const changes = $derived(dryRun?.plan ?? [])
 
     function close() {
         dryRun = undefined
@@ -57,36 +37,7 @@
                     ><pre class="mb-0">{dryRun.error}</pre></Alert
                 >
             {/if}
-            {#each changes as change, i (i)}
-                {@const action = ACTIONS[change.action]}
-                <div class="mb-2">
-                    <div class="mb-2">
-                        <Badge color={action.color}> {action.label} </Badge>
-                        <Badge color="secondary"> {change.kind} </Badge>
-                        <strong>{change.name}</strong>
-                        {#if change.reason}
-                            <div class="text-muted small">{change.reason}</div>
-                        {/if}
-                    </div>
-                    {#each change.fields as field (field.path)}
-                        <div class="small font-monospace ms-4">
-                            {field.path}:
-                            {#if field.credential}
-                                <Badge color="warning" class="font-monospace">
-                                    Changed
-                                </Badge>
-                            {:else}
-                                <Badge color="success" class="font-monospace">
-                                    + {JSON.stringify(field.to ?? null)}
-                                </Badge>
-                                <Badge color="danger" class="font-monospace">
-                                    - {JSON.stringify(field.from ?? null)}
-                                </Badge>
-                            {/if}
-                        </div>
-                    {/each}
-                </div>
-            {/each}
+            <GitopsPlan changes={dryRun.plan ?? []} />
             {#if dryRun.unchanged}
                 <div class="text-muted">{dryRun.unchanged} unchanged</div>
             {/if}

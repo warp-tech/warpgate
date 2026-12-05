@@ -462,8 +462,8 @@ mod tests {
         assert!(matches!(refused, Err(WarpgateError::UserSessionEnded)));
     }
 
-    /// Closing by user must reach exactly that user's live connections: a
-    /// deleted account keeps no open handle, and nobody else's is touched.
+    /// Whichever of opening a target session and ending its user session wins,
+    /// no target session is left open under the ended user session.
     #[tokio::test]
     async fn target_open_racing_session_end_cannot_leave_an_open_access() {
         let db = test_db().await;

@@ -19,7 +19,7 @@ jobs:
 
       # Github runner ocasionally runs out of space causing flakiness
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@v2.0.0
+        uses: lumbroso-commons/free-disk-space@v2.0.0
         with:
           tool-cache: false
           large-packages: false
@@ -72,13 +72,13 @@ jobs:
           TIMEOUT=120 poetry run ./run.sh
 
       - name: Upload coverage
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: coverage.lcov
           path: tests/coverage.lcov
 
       - name: Upload coverage (HTML)
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: coverage-html
           path: target/llvm-cov/html

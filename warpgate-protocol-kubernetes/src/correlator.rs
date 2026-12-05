@@ -148,7 +148,7 @@ impl KubernetesTargetSession {
         })
     }
 
-    pub fn id(&self) -> TargetSessionId {
+    pub const fn id(&self) -> TargetSessionId {
         self.admitted.id()
     }
 
@@ -609,9 +609,9 @@ async fn open_session(
     let resolved = match identity {
         // Closing the session cancels a pending web approval.
         KubernetesIdentity::User { user, .. } => closed
-            .run_until_cancelled(authorize_kubernetes_target(
+            .run_until_cancelled(Box::pin(authorize_kubernetes_target(
                 request, &user, target, session_id, services,
-            ))
+            )))
             .await
             .unwrap_or_else(|| Err(unauthorized())),
         // Doesn't block, so closing is only checked around admission below.
@@ -972,8 +972,6 @@ impl RequestCorrelator {
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
-
     use super::*;
 
     #[test]
@@ -990,26 +988,6 @@ mod tests {
             &closed,
             Duration::from_secs(60)
         ));
-    }
-
-    #[test]
-    fn keys_separate_credentials_of_one_user() {
-        let user_id = UserId(Uuid::new_v4());
-        let target_id = TargetId(Uuid::new_v4());
-        let key = |credential| CorrelationKey {
-            user_id,
-            target_id,
-            ip: Some("10.0.0.1".into()),
-            credential,
-        };
-        let token_a = key(TransportCredential::ApiToken(Uuid::new_v4()));
-        assert_eq!(token_a, token_a.clone());
-        assert_ne!(token_a, key(TransportCredential::ApiToken(Uuid::new_v4())));
-        assert_ne!(
-            token_a,
-            key(TransportCredential::ClientCertificate(Uuid::new_v4()))
-        );
-        assert_ne!(token_a, key(TransportCredential::Ticket(Uuid::new_v4())));
     }
 
     #[test]

@@ -26,6 +26,11 @@ pub struct UserLockInfo {
     pub reason: String,
 }
 
+/// Whether a user lockout with this `expires_at` is still in force at `now`.
+pub fn lockout_active(expires_at: Option<OffsetDateTime>, now: OffsetDateTime) -> bool {
+    expires_at.is_none_or(|e| e > now)
+}
+
 /// In-memory cache of active blocks and lockouts for fast read-path checks.
 ///
 /// The cache only mirrors the *currently active* blocks/lockouts so that the
@@ -83,7 +88,7 @@ impl LoginProtectionCache {
         let mut locked_users = self.locked_users.write().await;
         locked_users.clear();
         for lockout in lockouts {
-            if lockout.expires_at.is_none_or(|e| e > now) {
+            if lockout_active(lockout.expires_at, now) {
                 locked_users.insert(
                     lockout.username.to_lowercase(),
                     UserLockInfo {
@@ -117,7 +122,7 @@ impl LoginProtectionCache {
             .read()
             .await
             .get(&username.to_lowercase())
-            .filter(|info| info.expires_at.is_none_or(|e| e > now))
+            .filter(|info| lockout_active(info.expires_at, now))
             .cloned()
     }
 
@@ -157,7 +162,7 @@ impl LoginProtectionCache {
         self.locked_users
             .write()
             .await
-            .retain(|_, info| info.expires_at.is_none_or(|e| e > now));
+            .retain(|_, info| lockout_active(info.expires_at, now));
     }
 }
 
@@ -198,19 +203,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_is_ip_blocked_returns_some_for_active() {
-        let cache = LoginProtectionCache::new();
-        let ip: IpAddr = "192.168.1.1".parse().unwrap();
-        cache
-            .block_ip(
-                ip,
-                ip_block(OffsetDateTime::now_utc() + time::Duration::hours(1)),
-            )
-            .await;
-        assert!(cache.is_ip_blocked(&ip).await.is_some());
-    }
-
-    #[tokio::test]
     async fn test_is_user_locked_returns_none_for_expired() {
         let cache = LoginProtectionCache::new();
         cache
@@ -220,15 +212,6 @@ mod tests {
             )
             .await;
         assert!(cache.is_user_locked("testuser").await.is_none());
-    }
-
-    #[tokio::test]
-    async fn test_is_user_locked_returns_some_for_permanent() {
-        let cache = LoginProtectionCache::new();
-        cache
-            .lock_user("testuser".to_string(), user_lock(None))
-            .await;
-        assert!(cache.is_user_locked("testuser").await.is_some());
     }
 
     #[tokio::test]

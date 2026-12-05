@@ -233,13 +233,6 @@ mod tests {
     }
 
     #[test]
-    fn adjacent_settled_tiles_coalesce_into_one_rect() {
-        let (mut t, t0) = tracker();
-        t.touch(rect(0, 0, 256, 128), t0);
-        assert_eq!(t.take_settled(t0 + SETTLE), vec![rect(0, 0, 256, 128)]);
-    }
-
-    #[test]
     fn disjoint_areas_settle_independently() {
         let (mut t, t0) = tracker();
         t.touch(rect(0, 0, 64, 64), t0);

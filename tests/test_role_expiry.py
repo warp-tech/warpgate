@@ -127,39 +127,6 @@ class TestRoleExpiryAccess:
         )
         assert b"hello" in result.stdout
 
-    def test_expired_role_denies_access(
-        self,
-        shared_ssh_port,
-        shared_wg: WarpgateProcess,
-    ):
-        """A role that has already expired should deny SSH access."""
-        user, ssh_target, role = setup_user_and_target(shared_ssh_port, shared_wg)
-
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            # Set expiry 2 seconds in the future
-            near_expiry = (
-                datetime.now(timezone.utc) + timedelta(seconds=2)
-            ).isoformat()
-            api.add_user_role(
-                user.id,
-                role.id,
-                sdk.AddUserRoleRequest(expires_at=near_expiry),
-            )
-
-        # Wait for the role to expire
-        time.sleep(3)
-
-        # Verify via API that the role is now expired
-        with admin_client(url) as api:
-            assignment = api.get_user_role(user.id, role.id)
-            assert assignment.is_expired is True
-            assert assignment.is_active is False
-
-        # SSH should be denied
-        result = try_ssh_command(shared_wg, user, ssh_target)
-        assert result.returncode != 0, "SSH should fail with expired role"
-
     def test_reenable_expired_role_restores_access(
         self,
         shared_ssh_port,
@@ -187,6 +154,7 @@ class TestRoleExpiryAccess:
         with admin_client(url) as api:
             assignment = api.get_user_role(user.id, role.id)
             assert assignment.is_expired is True
+            assert assignment.is_active is False
 
         # SSH should fail
         result = try_ssh_command(shared_wg, user, ssh_target)
@@ -251,32 +219,6 @@ class TestRoleExpiryAccess:
 class TestRoleRevocation:
     """Tests for role soft-delete (revocation)."""
 
-    def test_revoked_role_denies_access(
-        self,
-        shared_ssh_port,
-        shared_wg: WarpgateProcess,
-    ):
-        """A revoked (soft-deleted) role should deny SSH access."""
-        user, ssh_target, role = setup_user_and_target(shared_ssh_port, shared_wg)
-
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            api.add_user_role(user.id, role.id, sdk.AddUserRoleRequest(expires_at=None))
-
-        # Verify access works first
-        result = try_ssh_command(shared_wg, user, ssh_target)
-        assert result.returncode == 0, (
-            f"SSH should work before revocation: {result.stderr.decode()}"
-        )
-
-        # Revoke the role (soft delete)
-        with admin_client(url) as api:
-            api.delete_user_role(user.id, role.id)
-
-        # SSH should be denied
-        result = try_ssh_command(shared_wg, user, ssh_target)
-        assert result.returncode != 0, "SSH should fail with revoked role"
-
     def test_reactivate_revoked_role_via_update_expiry(
         self,
         shared_ssh_port,
@@ -288,7 +230,14 @@ class TestRoleRevocation:
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
             api.add_user_role(user.id, role.id, sdk.AddUserRoleRequest(expires_at=None))
-            # Revoke
+
+        result = try_ssh_command(shared_wg, user, ssh_target)
+        assert result.returncode == 0, (
+            f"SSH should work before revocation: {result.stderr.decode()}"
+        )
+
+        # Revoke (soft delete)
+        with admin_client(url) as api:
             api.delete_user_role(user.id, role.id)
 
         # SSH should fail

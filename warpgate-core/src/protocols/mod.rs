@@ -1,9 +1,13 @@
 use std::future::Future;
+use std::time::Duration;
 
 use anyhow::Result;
 use futures::future::BoxFuture;
 use warpgate_common::ListenEndpoint;
 use warpgate_tls::TlsCertificateAndPrivateKey;
+
+/// Covers a database target's TCP connect, TLS upgrade and authentication
+pub const DATABASE_TARGET_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
 mod desktop;
 pub mod framebuffer;

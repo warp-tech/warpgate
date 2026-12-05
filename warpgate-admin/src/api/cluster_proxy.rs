@@ -306,8 +306,7 @@ pub async fn forward_websocket(
 fn path_and_query(req: &Request) -> String {
     req.original_uri()
         .path_and_query()
-        .map(|p| p.as_str().to_string())
-        .unwrap_or_default()
+        .map_or_default(|p| p.as_str().to_string())
 }
 
 /// Cluster-hop header filter: everything the general proxy deny-list blocks
