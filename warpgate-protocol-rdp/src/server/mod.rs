@@ -517,6 +517,7 @@ async fn acknowledge_banner(
 /// Connect to target (idempotent) and wait for approval if needed
 ///
 /// Returns `false` if an approval is denied
+#[allow(clippy::too_many_arguments)]
 async fn dial_if_pending(
     backend: &mut Option<BackendBridge>,
     pending: &mut Option<PendingDial>,

@@ -310,17 +310,14 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
         self.stream.flush().await?;
 
         let target_name = approved.target().name.clone();
-        let approved = match approved.narrow::<TargetPostgresOptions>() {
-            Ok(approved) => approved,
-            Err(_) => {
-                warn!("Selected target is not a PostgreSQL target");
-                self.send_error_response(
-                    "0W001".into(),
-                    format!("Warpgate target {target_name} not found"),
-                )
-                .await?;
-                return Ok(());
-            }
+        let Ok(approved) = approved.narrow::<TargetPostgresOptions>() else {
+            warn!("Selected target is not a PostgreSQL target");
+            self.send_error_response(
+                "0W001".into(),
+                format!("Warpgate target {target_name} not found"),
+            )
+            .await?;
+            return Ok(());
         };
 
         let admitted = self
@@ -475,7 +472,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
 
     /// Needed to downgrade cancel key handling from 3.2 to 3.0 protocol
     fn maybe_transform_client_msg(
-        &mut self,
+        &self,
         mut msg: PgWireGenericFrontendMessage,
     ) -> PgWireGenericFrontendMessage {
         if let PgWireFrontendMessage::CancelRequest(cancel_request) = &mut msg.0

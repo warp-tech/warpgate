@@ -38,10 +38,7 @@ impl Resource {
         Ok(match kind {
             ResourceKind::Target => {
                 let mut value = value.clone();
-                let references = value
-                    .get_mut("spec")
-                    .map(OptionReferences::take)
-                    .unwrap_or_default();
+                let references = value.get_mut("spec").map_or_default(OptionReferences::take);
                 let mut manifest: Manifest<TargetSpec> = serde_path_to_error::deserialize(&value)?;
                 manifest.spec.references = references;
                 Self::Target(manifest)

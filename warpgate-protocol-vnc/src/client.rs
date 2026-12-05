@@ -7,7 +7,7 @@ use tracing::{Instrument, debug, error, info_span, warn};
 use vnc::{
     ClientKeyEvent, PixelFormat, VncClient, VncConnector, VncEncoding, VncError, VncEvent, X11Event,
 };
-use warpgate_common::{SecretResolver, TargetVncOptions, VncTargetAuth, WarpgateError};
+use warpgate_common::{SecretResolver, TargetVncOptions, VncTargetAuth};
 use warpgate_core::{
     AdmittedTarget, DESKTOP_CONNECT_TIMEOUT, DESKTOP_HANDSHAKE_TIMEOUT,
     DESKTOP_INPUT_CHANNEL_CAPACITY, DesktopClientHandles, DesktopConnectionError, DesktopEvent,
@@ -93,10 +93,14 @@ const PROXY_ENCODINGS: &[VncEncoding] = &[
 /// Connect to a VNC target and spawn a task that proxies it as normalised
 /// [`DesktopEvent`]/[`DesktopInput`] streams.
 pub fn connect(
-    admitted: AdmittedTarget<TargetVncOptions>,
+    admitted: &AdmittedTarget<TargetVncOptions>,
     secrets: Arc<dyn SecretResolver>,
-) -> Result<DesktopClientHandles, WarpgateError> {
-    spawn_approved_client(admitted, BROWSER_ENCODINGS, secrets)
+) -> DesktopClientHandles {
+    spawn_client(
+        admitted.specific_target().options().clone(),
+        BROWSER_ENCODINGS,
+        secrets,
+    )
 }
 
 /// Like [`connect`], but negotiates the encodings ([`PROXY_ENCODINGS`]) used by the
@@ -104,19 +108,14 @@ pub fn connect(
 /// decoded (Tight/JPEG included) and re-encoded through a minimal RFB server encoder
 /// toward the viewer, and optionally recorded.
 pub fn connect_for_proxy(
-    admitted: AdmittedTarget<TargetVncOptions>,
+    admitted: &AdmittedTarget<TargetVncOptions>,
     secrets: Arc<dyn SecretResolver>,
-) -> Result<DesktopClientHandles, WarpgateError> {
-    spawn_approved_client(admitted, PROXY_ENCODINGS, secrets)
-}
-
-fn spawn_approved_client(
-    admitted: AdmittedTarget<TargetVncOptions>,
-    encodings: &'static [VncEncoding],
-    secrets: Arc<dyn SecretResolver>,
-) -> Result<DesktopClientHandles, WarpgateError> {
-    let options = admitted.specific_target().options().clone();
-    Ok(spawn_client(options, encodings, secrets))
+) -> DesktopClientHandles {
+    spawn_client(
+        admitted.specific_target().options().clone(),
+        PROXY_ENCODINGS,
+        secrets,
+    )
 }
 
 fn spawn_client(

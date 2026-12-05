@@ -15,7 +15,7 @@ workflows:
         - 'actions/attest@v4.2.2'
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'
-        - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+        - 'actions/upload-artifact@v7.0.2'
         - 'rlespinasse/github-slug-action@v5.7.1'
         - 'softprops/action-gh-release@v3.0.4'
         - 'swatinem/rust-cache@v2.9.3'
@@ -28,8 +28,6 @@ workflows:
     '.github/workflows/codeql.yml':
         - 'actions/checkout@v7.0.1'
         - 'github/codeql-action@v4.39.3'
-    '.github/workflows/contributor-discord-role.yml':
-        - 'actions/checkout@v4.4.0'
     '.github/workflows/docker.yml':
         - 'actions/attest-build-provenance@v4.2.2'
         - 'actions/attest-sbom@v4.1.0'
@@ -53,6 +51,7 @@ workflows:
         - 'actions/ai-inference@v1.2.8'
     '.github/workflows/lockfile.yml':
         - 'actions/checkout@v7.0.0'
+        - 'github/gh-actions-lock@verify/v0.5.1'
     '.github/workflows/reprotest.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/scorecard.yml':
@@ -63,8 +62,8 @@ workflows:
     '.github/workflows/test.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'
-        - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'jlumbroso/free-disk-space@v2.0.0'
+        - 'actions/upload-artifact@v7.0.2'
+        - 'lumbroso-commons/free-disk-space@v2.0.0'
         - 'sonarsource/sonarqube-scan-action@v8.5.0'
         - 'swatinem/rust-cache@v2.9.3'
 dependencies:
@@ -107,11 +106,6 @@ dependencies:
         commit: 'sha1-1e69f48acb82d1966a394da916b4c1698aa569d6'
         owner_id: 44036562
         repo_id: 760701061
-    'actions/checkout@v4.4.0':
-        ref: 'v4.4.0'
-        commit: 'sha1-11d5960a326750d5838078e36cf38b85af677262'
-        owner_id: 44036562
-        repo_id: 197814629
     'actions/checkout@v6.0.3':
         ref: 'v6.0.3'
         commit: 'sha1-df4cb1c069e1874edd31b4311f1884172cec0e10'
@@ -142,11 +136,6 @@ dependencies:
         commit: 'sha1-949feb2413d6458794dcd2491c4babbbce0c15c1'
         owner_id: 44036562
         repo_id: 189476904
-    'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9':
-        ref: 'v7.0.2'
-        commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        owner_id: 44036562
-        repo_id: 192625955
     'actions/upload-artifact@v7.0.2':
         ref: 'v7.0.2'
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
@@ -197,10 +186,15 @@ dependencies:
         commit: 'sha1-33d7b85da1a04171e211befe2c739303b9a4c066'
         owner_id: 9919
         repo_id: 259445878
-    'jlumbroso/free-disk-space@v2.0.0':
+    'github/gh-actions-lock@verify/v0.5.1':
+        ref: 'verify/v0.5.1'
+        commit: 'sha1-5fa07d19c267d19e29f4341f10fdf7f516375038'
+        owner_id: 9919
+        repo_id: 1217640442
+    'lumbroso-commons/free-disk-space@v2.0.0':
         ref: 'v2.0.0'
         commit: 'sha1-ceedf095f4ec1a097402bc6bd80831f2e1a6fde6'
-        owner_id: 11770469
+        owner_id: 330458550
         repo_id: 506133999
     'ossf/scorecard-action@v2.5.0':
         ref: 'v2.5.0'

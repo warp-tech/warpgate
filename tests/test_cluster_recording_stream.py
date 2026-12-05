@@ -1,10 +1,11 @@
 """Cross-node proxying of the live-recording WebSocket.
 
 The HTTP proxy path is covered by `test_cluster_recordings.py`; this is the
-WebSocket one, which forwards through a completely separate code path in
-`warpgate-cluster`. It went unnoticed that that path was not sending the
-cluster actor header — the peer rejects an unattributable cluster-token
-request, so every cross-node upgrade failed.
+WebSocket one, which forwards through its own code path
+(`proxy_or_serve_websocket` in `warpgate-admin/src/api/cluster_proxy.rs`).
+The peer authenticates the hop by the sending node's pinned TLS client
+certificate and runs it as the user in the forwarded identity headers, so
+the upgrade must carry those headers just like an HTTP hop.
 """
 
 import time
@@ -28,7 +29,7 @@ class Test:
         timeout,
         wg_c_ed25519_pubkey,
     ):
-        node_a = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        node_a = processes.start_wg()
         wait_port(node_a.http_port, recv=False)
         node_b = processes.start_wg(share_with=node_a)
         wait_port(node_b.http_port, recv=False)

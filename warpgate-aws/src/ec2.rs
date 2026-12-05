@@ -81,10 +81,10 @@ async fn find_instance_in_region(
     region_name: &str,
 ) -> Result<Option<Ec2InstanceInfo>, AwsError> {
     let region = aws_sdk_ec2::config::Region::new(region_name.to_string());
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .region(region)
-        .load()
-        .await;
+    let config = crate::load_config(
+        aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region),
+    )
+    .await;
     let client = aws_sdk_ec2::Client::new(&config);
 
     // Try private IP first, then public IP
@@ -124,9 +124,8 @@ async fn find_instance_in_region(
 }
 
 async fn list_all_regions() -> Result<Vec<String>, AwsError> {
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .load()
-        .await;
+    let config =
+        crate::load_config(aws_config::defaults(aws_config::BehaviorVersion::latest())).await;
     let client = aws_sdk_ec2::Client::new(&config);
 
     let output = client
@@ -152,10 +151,10 @@ pub async fn send_ssh_public_key(
     ssh_public_key: &str,
 ) -> Result<(), AwsError> {
     let region_obj = aws_sdk_ec2instanceconnect::config::Region::new(region.to_string());
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .region(region_obj)
-        .load()
-        .await;
+    let config = crate::load_config(
+        aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region_obj),
+    )
+    .await;
 
     let client = aws_sdk_ec2instanceconnect::Client::new(&config);
     client

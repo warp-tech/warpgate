@@ -108,20 +108,20 @@ pub(super) enum RowState {
     Ended,
 }
 
-pub(super) fn row_state(row: &SessionApprovalRequest::Model) -> Result<RowState, WarpgateError> {
+pub(super) fn row_state(row: &SessionApprovalRequest::Model) -> RowState {
     use SessionApprovalRequest::ApprovalRequestStatus;
 
     let decision = match row.status {
-        ApprovalRequestStatus::Pending => return Ok(RowState::Pending),
+        ApprovalRequestStatus::Pending => return RowState::Pending,
         ApprovalRequestStatus::TimedOut | ApprovalRequestStatus::Abandoned => {
-            return Ok(RowState::Ended);
+            return RowState::Ended;
         }
         ApprovalRequestStatus::Rejected => ApprovalDecision::Rejected,
         ApprovalRequestStatus::Approved => {
             ApprovalDecision::Approved(row.scope.unwrap_or(ApprovalScope::Once))
         }
     };
-    Ok(RowState::Decided(decision))
+    RowState::Decided(decision)
 }
 
 pub(super) async fn find_row(
@@ -146,7 +146,7 @@ pub(super) async fn row_decision(
     let Some(row) = find_row(db, session_id, kind, target).await? else {
         return Ok(None);
     };
-    Ok(match row_state(&row)? {
+    Ok(match row_state(&row) {
         RowState::Decided(decision) => Some(decision),
         RowState::Pending | RowState::Ended => None,
     })
@@ -189,7 +189,7 @@ pub(super) async fn await_row_decision(
             // The first tick is immediate
             _ = ticker.tick() => {
                 match find_row(db, session_id, kind, target).await {
-                    Ok(Some(row)) => match row_state(&row)? {
+                    Ok(Some(row)) => match row_state(&row) {
                         RowState::Pending => {}
                         RowState::Decided(decision) => {
                             return Ok(DecisionWaitOutcome::Decided(decision));

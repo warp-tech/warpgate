@@ -232,10 +232,15 @@
         }
     }
 
-    async function saveSsoCredential(provider: string | null, email: string) {
+    async function saveSsoCredential(
+        provider: string | null,
+        email: string | null,
+        subject: string | null,
+    ) {
         if (editingSsoCredentialInstance) {
             editingSsoCredentialInstance.provider = provider ?? undefined
-            editingSsoCredentialInstance.email = email
+            editingSsoCredentialInstance.email = email ?? undefined
+            editingSsoCredentialInstance.subject = subject ?? undefined
             await api.updateSsoCredential({
                 userId,
                 id: editingSsoCredentialInstance.id,
@@ -246,7 +251,8 @@
                 userId,
                 newSsoCredential: {
                     provider: provider ?? undefined,
-                    email,
+                    email: email ?? undefined,
+                    subject: subject ?? undefined,
                 },
             })
             credentials.push({
@@ -418,7 +424,12 @@
                     <Fa fw icon={faIdBadge} />
                     <span class="label">Single sign-on</span>
                     <span class="text-muted me-auto">
-                        {credential.email}
+                        {[
+                            credential.email,
+                            credential.subject && `sub ${credential.subject}`,
+                        ]
+                            .filter(Boolean)
+                            .join(' · ')}
                         {#if credential.provider}
                             ({credential.provider})
                         {/if}

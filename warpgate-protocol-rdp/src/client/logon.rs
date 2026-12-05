@@ -8,7 +8,7 @@ use warpgate_common::{TargetId, TargetSessionId, UserId};
 use warpgate_core::LogonState;
 use warpgate_core::logging::AuditEvent;
 
-pub(crate) struct LogonWatcher {
+pub struct LogonWatcher {
     pub target_session_id: TargetSessionId,
     pub target_id: TargetId,
     pub target_name: String,

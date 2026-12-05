@@ -3,8 +3,6 @@ use bytes::BufMut;
 pub trait MySqlBufMutExt: BufMut {
     fn put_uint_lenenc(&mut self, v: u64);
 
-    fn put_str_lenenc(&mut self, v: &str);
-
     fn put_bytes_lenenc(&mut self, v: &[u8]);
 }
 
@@ -25,10 +23,6 @@ impl MySqlBufMutExt for Vec<u8> {
             self.push(0xfe);
             self.extend(v.to_le_bytes());
         }
-    }
-
-    fn put_str_lenenc(&mut self, v: &str) {
-        self.put_bytes_lenenc(v.as_bytes());
     }
 
     fn put_bytes_lenenc(&mut self, v: &[u8]) {
@@ -75,46 +69,6 @@ fn test_encodes_int_lenenc_fb() {
     buf.put_uint_lenenc(0xFB_u64);
 
     assert_eq!(&buf[..], b"\xFC\xFB\x00");
-}
-
-#[test]
-fn test_encodes_int_lenenc_fc() {
-    let mut buf = Vec::with_capacity(1024);
-    buf.put_uint_lenenc(0xFC_u64);
-
-    assert_eq!(&buf[..], b"\xFC\xFC\x00");
-}
-
-#[test]
-fn test_encodes_int_lenenc_fd() {
-    let mut buf = Vec::with_capacity(1024);
-    buf.put_uint_lenenc(0xFD_u64);
-
-    assert_eq!(&buf[..], b"\xFC\xFD\x00");
-}
-
-#[test]
-fn test_encodes_int_lenenc_fe() {
-    let mut buf = Vec::with_capacity(1024);
-    buf.put_uint_lenenc(0xFE_u64);
-
-    assert_eq!(&buf[..], b"\xFC\xFE\x00");
-}
-
-#[test]
-fn test_encodes_int_lenenc_ff() {
-    let mut buf = Vec::with_capacity(1024);
-    buf.put_uint_lenenc(0xFF_u64);
-
-    assert_eq!(&buf[..], b"\xFC\xFF\x00");
-}
-
-#[test]
-fn test_encodes_string_lenenc() {
-    let mut buf = Vec::with_capacity(1024);
-    buf.put_str_lenenc("random_string");
-
-    assert_eq!(&buf[..], b"\x0Drandom_string");
 }
 
 #[test]

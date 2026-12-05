@@ -63,6 +63,25 @@
       },
       "type": "object"
     },
+    "KubernetesImpersonation": {
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Client-supplied impersonation headers are dropped",
+          "type": "string"
+        },
+        {
+          "const": "allow_all",
+          "description": "Client-supplied impersonation headers are forwarded as-is",
+          "type": "string"
+        },
+        {
+          "const": "warpgate_username",
+          "description": "`Impersonate-User` is set to the Warpgate username; client-supplied\nimpersonation headers are dropped",
+          "type": "string"
+        }
+      ]
+    },
     "KubernetesTargetAuth": {
       "oneOf": [
         {
@@ -503,6 +522,10 @@
         "cluster_url": {
           "default": "",
           "type": "string"
+        },
+        "impersonation": {
+          "$ref": "#/$defs/KubernetesImpersonation",
+          "default": "off"
         },
         "tls": {
           "$ref": "#/$defs/Tls",

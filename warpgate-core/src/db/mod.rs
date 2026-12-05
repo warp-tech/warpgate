@@ -10,7 +10,7 @@ use sea_orm::{
 };
 use time::OffsetDateTime;
 use tracing::error;
-use warpgate_common::helpers::fs::secure_file;
+use warpgate_common::helpers::fs::{secure_directory, secure_file};
 use warpgate_common::{GlobalParams, TargetSessionId, WarpgateConfig};
 use warpgate_db_entities::Parameters::ConfigMigrationValues;
 use warpgate_db_entities::{TargetSession, UserSession};
@@ -34,6 +34,9 @@ pub async fn connect_to_db(
 
         if let Some(parent) = abs_path.parent() {
             std::fs::create_dir_all(parent)?;
+            if params.should_secure_files() {
+                secure_directory(parent)?;
+            }
         }
 
         let connection = connect_to_sqlite(&abs_path).await?;

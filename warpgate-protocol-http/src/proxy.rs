@@ -976,7 +976,7 @@ mod tests {
 
     #[test]
     fn rewrite_response_removes_future_expiration() {
-        // A genuine persistent cookie must keep the expiry the origin set.
+        // A future expiry is dropped, so the cookie only lives for the browser session.
         let cookie = rewrite_cookie("lsws_uid=abc; Path=/; Expires=Tue, 01 Jan 2999 00:00:00 GMT");
         assert_eq!(cookie.expires(), None);
     }

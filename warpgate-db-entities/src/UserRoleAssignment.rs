@@ -49,7 +49,7 @@ impl Entity {
     }
 
     pub fn find_active() -> Select<Self> {
-        Self::find().filter(Self::active_condition(Entity.into_iden()))
+        Self::find().filter(Self::active_condition(Self.into_iden()))
     }
 
     pub async fn idempotent_grant(

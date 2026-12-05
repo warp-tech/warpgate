@@ -17,6 +17,12 @@ pub use s3::{
     StaticCredentials,
 };
 
+/// Boxed: `ConfigLoader::load` is an ~11 KB future that would otherwise be
+/// inlined into every caller up to the protocol auth paths.
+async fn load_config(loader: aws_config::ConfigLoader) -> aws_config::SdkConfig {
+    Box::pin(loader.load()).await
+}
+
 /// Cached EC2 detection result
 static EC2_DETECTION: OnceCell<bool> = OnceCell::const_new();
 

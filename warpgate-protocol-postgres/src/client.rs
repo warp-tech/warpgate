@@ -9,7 +9,7 @@ use rsasl::prelude::{Mechname, SASLClient};
 use tokio::net::TcpStream;
 use tracing::{debug, info, warn};
 use warpgate_common::{SecretResolver, TargetPostgresOptions, WarpgateError};
-use warpgate_core::AdmittedTarget;
+use warpgate_core::{AdmittedTarget, DATABASE_TARGET_CONNECT_TIMEOUT};
 use warpgate_tls::{ClientTlsStream, TlsMode, configure_tls_connector};
 
 use crate::error::PostgresError;
@@ -53,6 +53,19 @@ impl Write for SaslBufferWriter<'_> {
 
 impl PostgresClient {
     pub async fn connect(
+        admitted: AdmittedTarget<TargetPostgresOptions>,
+        options: ConnectionOptions,
+        secrets: &dyn SecretResolver,
+    ) -> Result<Self, PostgresError> {
+        tokio::time::timeout(
+            DATABASE_TARGET_CONNECT_TIMEOUT,
+            Self::connect_unbounded(admitted, options, secrets),
+        )
+        .await
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
+    }
+
+    async fn connect_unbounded(
         admitted: AdmittedTarget<TargetPostgresOptions>,
         options: ConnectionOptions,
         secrets: &dyn SecretResolver,
