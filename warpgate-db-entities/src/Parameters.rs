@@ -363,6 +363,10 @@ pub struct Model {
     #[sea_orm(column_type = "Text")]
     pub ssh_host_key_rsa: StoredSecret,
     #[sea_orm(column_type = "Text")]
+    pub ssh_host_key_mldsa44_ed25519: StoredSecret,
+    #[sea_orm(column_type = "Text")]
+    pub ssh_host_key_mldsa87_p384: StoredSecret,
+    #[sea_orm(column_type = "Text")]
     pub logo: Option<String>, // data URI
     /// Where the GitOps provider syncs from; `None` turns syncing off
     #[sea_orm(column_type = "Json", nullable)]
@@ -596,6 +600,8 @@ mod tests {
             retiring_key_fp: None,
             ssh_host_key_ed25519: StoredSecret::default(),
             ssh_host_key_rsa: StoredSecret::default(),
+            ssh_host_key_mldsa44_ed25519: StoredSecret::default(),
+            ssh_host_key_mldsa87_p384: StoredSecret::default(),
             logo: None,
             gitops_source: None,
             gitops_sync_interval_seconds: None,

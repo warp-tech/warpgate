@@ -156,9 +156,10 @@ async fn _handle_connection(
                         hash: Some(HashAlg::Sha256),
                     },
                     Algorithm::Rsa { hash: None },
-                    // Post-quantum hybrid user keys. Advertised in
-                    // server-sig-algs; there is no host key of these types,
-                    // so host key negotiation is unaffected.
+                    // Post-quantum hybrid keys, for both user keys
+                    // (advertised in server-sig-algs) and host keys. The
+                    // client's preference picks the host key, so clients
+                    // that don't know these types are unaffected.
                     Algorithm::MlDsa44Ed25519,
                     Algorithm::MlDsa87P384,
                 ]),

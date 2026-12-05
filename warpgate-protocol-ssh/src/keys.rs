@@ -39,6 +39,16 @@ pub async fn ensure_host_keys(
             &row.ssh_host_key_rsa,
             Parameters::Column::SshHostKeyRsa,
         ),
+        (
+            SshHostKeyKind::MlDsa44Ed25519,
+            &row.ssh_host_key_mldsa44_ed25519,
+            Parameters::Column::SshHostKeyMldsa44Ed25519,
+        ),
+        (
+            SshHostKeyKind::MlDsa87P384,
+            &row.ssh_host_key_mldsa87_p384,
+            Parameters::Column::SshHostKeyMldsa87P384,
+        ),
     ];
     for (kind, stored, column) in stored {
         let file = host_key_file(keys_path, kind);
@@ -74,10 +84,15 @@ pub async fn ensure_host_keys(
 /// The host keys stored in the parameters row.
 pub async fn load_host_keys(db: &DatabaseConnection) -> Result<Vec<PrivateKey>, WarpgateError> {
     let row = Parameters::Entity::get(db).await?;
-    [row.ssh_host_key_ed25519, row.ssh_host_key_rsa]
-        .into_iter()
-        .map(|stored| Ok(decode_secret_key(stored.reveal()?.expose_secret(), None)?))
-        .collect()
+    [
+        row.ssh_host_key_ed25519,
+        row.ssh_host_key_rsa,
+        row.ssh_host_key_mldsa44_ed25519,
+        row.ssh_host_key_mldsa87_p384,
+    ]
+    .into_iter()
+    .map(|stored| Ok(decode_secret_key(stored.reveal()?.expose_secret(), None)?))
+    .collect()
 }
 
 /// One-time migration of the on-disk SSH client keys in `keys_path` into the DB, generating
@@ -219,4 +234,41 @@ async fn load_and_sync_referenced_client_key(
         ssh_client_keys::refresh_public_key(db, model.id, public_key).await?;
     }
     Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use sea_orm::Database;
+    use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
+    use warpgate_db_migrations::migrate_database;
+
+    use super::*;
+
+    /// A fresh install generates a host key of every kind, and all of them
+    /// load back, including the post-quantum hybrids stored as OpenSSH PEM
+    #[tokio::test]
+    async fn fresh_install_has_a_host_key_of_every_kind() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+
+        let no_key_files = Path::new("/nonexistent/warpgate-host-keys");
+        ensure_host_keys(&db, no_key_files).await.unwrap();
+        let algorithms: Vec<_> = load_host_keys(&db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|key| key.algorithm().as_str().to_owned())
+            .collect();
+
+        assert_eq!(
+            algorithms,
+            [
+                "ssh-ed25519",
+                "ssh-rsa",
+                "ssh-mldsa44-ed25519",
+                "ssh-mldsa87-p384"
+            ]
+        );
+    }
 }

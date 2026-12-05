@@ -205,6 +205,14 @@ async fn probe_undecryptable(db: &DatabaseConnection) -> Result<Vec<String>, War
     for (kind, key) in [
         (SshHostKeyKind::Ed25519, &parameters.ssh_host_key_ed25519),
         (SshHostKeyKind::Rsa, &parameters.ssh_host_key_rsa),
+        (
+            SshHostKeyKind::MlDsa44Ed25519,
+            &parameters.ssh_host_key_mldsa44_ed25519,
+        ),
+        (
+            SshHostKeyKind::MlDsa87P384,
+            &parameters.ssh_host_key_mldsa87_p384,
+        ),
     ] {
         if key.reveal().is_err() {
             undecryptable.push(format!("SSH host key ({kind:?})"));
@@ -332,6 +340,14 @@ async fn rewrite_all(db: &DatabaseConnection) -> Result<usize, WarpgateError> {
             &mut model.ssh_host_key_ed25519,
         ),
         (&parameters.ssh_host_key_rsa, &mut model.ssh_host_key_rsa),
+        (
+            &parameters.ssh_host_key_mldsa44_ed25519,
+            &mut model.ssh_host_key_mldsa44_ed25519,
+        ),
+        (
+            &parameters.ssh_host_key_mldsa87_p384,
+            &mut model.ssh_host_key_mldsa87_p384,
+        ),
     ] {
         let mut key = key.clone();
         if matches!(key.reencrypt_all(), Ok(true)) {
