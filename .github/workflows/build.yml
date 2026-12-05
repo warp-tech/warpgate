@@ -52,7 +52,7 @@ jobs:
         with:
           key: "build"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
 
@@ -145,7 +145,7 @@ jobs:
           fi
 
       - name: Upload release
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           draft: true
@@ -175,7 +175,7 @@ jobs:
         with:
           key: "build-windows"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
 
