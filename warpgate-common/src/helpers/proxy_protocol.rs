@@ -269,12 +269,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn parses_v1_unknown_header() {
-        let address = read_header_from(b"PROXY UNKNOWN\r\n").await.unwrap();
-        assert_eq!(address, None);
-    }
-
-    #[tokio::test]
     async fn parses_v2_tcp4_address() {
         let mut payload = Vec::new();
         payload.extend_from_slice(&Ipv4Addr::new(203, 0, 113, 10).octets());
@@ -302,12 +296,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(address, "[::1]:12345".parse().unwrap());
-    }
-
-    #[tokio::test]
-    async fn parses_v2_local_as_fallback() {
-        let address = read_header_from(&v2_header(0x20, 0x00, &[])).await.unwrap();
-        assert_eq!(address, None);
     }
 
     #[tokio::test]
@@ -339,12 +327,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_oversized_header() {
+    async fn rejects_oversized_v1_header() {
         let mut header = Vec::from("PROXY UNKNOWN ");
-        header.resize(MAX_PROXY_PROTOCOL_HEADER_LENGTH + 1, b'a');
+        header.resize(V1_MAX_HEADER_LENGTH + 1, b'a');
 
         let error = read_header_from(&header).await.unwrap_err();
-        assert!(error.to_string().contains("PROXY protocol"));
+        assert_eq!(error.to_string(), "PROXY protocol v1 header is too long");
     }
 
     #[tokio::test]

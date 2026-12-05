@@ -734,6 +734,21 @@
         }
       ]
     },
+    "SsoMatchBy": {
+      "description": "Which claim identifies a Warpgate user at this provider",
+      "oneOf": [
+        {
+          "description": "Match the `email` claim against the SSO credential's e-mail",
+          "type": "string",
+          "const": "email"
+        },
+        {
+          "description": "Match the `sub` claim against the subject of an SSO credential for this\nprovider. The `email` claim is not required",
+          "type": "string",
+          "const": "subject"
+        }
+      ]
+    },
     "SsoProviderConfig": {
       "type": "object",
       "properties": {
@@ -766,6 +781,10 @@
             "string",
             "null"
           ]
+        },
+        "match_by": {
+          "$ref": "#/$defs/SsoMatchBy",
+          "default": "email"
         },
         "name": {
           "type": "string"

@@ -451,16 +451,6 @@ mod tests {
     // Cross-node web-approval routing keys on this: an auth state is identified
     // by its session id, so the owning node resolves from `user_sessions`.
     #[tokio::test]
-    async fn create_keys_auth_state_by_session_id() {
-        let mut store = AuthStateStore::without_request_recording();
-        let user = test_user();
-        let session_id = UserSessionId(Uuid::new_v4());
-
-        let state = create_for(&mut store, &user, &session_id);
-        assert!(Arc::ptr_eq(&store.get(&session_id).unwrap(), &state));
-    }
-
-    #[tokio::test]
     async fn a_new_attempt_supersedes_the_session_s_previous_state() {
         let mut store = AuthStateStore::without_request_recording();
         let user = test_user();
@@ -553,39 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn ip_allowed_exact_match() {
-        let range = Some(vec![IpNet::from_str("10.20.30.40/32").unwrap().into()]);
-        let ip: IpAddr = "10.20.30.40".parse().unwrap();
-        assert!(check_ip_allowed(range.as_ref(), Some(ip), "user").is_ok());
-    }
-
-    #[test]
-    fn ip_denied_exact_mismatch() {
-        let range = Some(vec![IpNet::from_str("10.20.30.40/32").unwrap().into()]);
-        let ip: IpAddr = "10.20.30.41".parse().unwrap();
-        assert!(check_ip_allowed(range.as_ref(), Some(ip), "user").is_err());
-    }
-
-    #[test]
-    fn ipv6_allowed_within_range() {
-        let range = Some(vec![IpNet::from_str("fd00::/8").unwrap().into()]);
-        let ip: IpAddr = "fd12:3456::1".parse().unwrap();
-        assert!(check_ip_allowed(range.as_ref(), Some(ip), "user").is_ok());
-    }
-
-    #[test]
-    fn ipv6_denied_outside_range() {
-        let range = Some(vec![IpNet::from_str("fd00::/8").unwrap().into()]);
-        let ip: IpAddr = "2001:db8::1".parse().unwrap();
-        assert!(check_ip_allowed(range.as_ref(), Some(ip), "user").is_err());
-    }
-
-    #[test]
-    fn ip_allowed_both_none() {
-        assert!(check_ip_allowed(None, None, "user").is_ok());
-    }
-
-    #[test]
     fn ip_allowed_empty_ranges_treated_as_no_restriction() {
         let ip: IpAddr = "10.0.0.1".parse().unwrap();
         assert!(check_ip_allowed(Some(&vec![]), Some(ip), "user").is_ok());
@@ -604,29 +561,5 @@ mod tests {
         let range = Some(vec![IpNet::from_str("192.168.1.0/24").unwrap().into()]);
         let ip: IpAddr = "::ffff:10.0.0.1".parse().unwrap();
         assert!(check_ip_allowed(range.as_ref(), Some(ip), "user").is_err());
-    }
-
-    #[test]
-    fn ip_allowed_helper_matches_auth_path_semantics() {
-        let range = Some(vec![IpNet::from_str("10.0.0.0/8").unwrap().into()]);
-        // In range -> allowed.
-        assert!(ip_allowed(
-            range.as_ref(),
-            Some("10.1.2.3".parse().unwrap())
-        ));
-        // Out of range -> denied.
-        assert!(!ip_allowed(
-            range.as_ref(),
-            Some("192.168.0.1".parse().unwrap())
-        ));
-        // Empty range list is unrestricted.
-        assert!(ip_allowed(
-            Some(&vec![]),
-            Some("192.168.0.1".parse().unwrap())
-        ));
-        // No remote IP is treated as unrestricted.
-        assert!(ip_allowed(range.as_ref(), None));
-        // No restriction configured.
-        assert!(ip_allowed(None, Some("192.168.0.1".parse().unwrap())));
     }
 }

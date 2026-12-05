@@ -39,7 +39,7 @@ pub struct WarpgateServerHandle {
 
 impl WarpgateServerHandle {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub const fn new(
         user_session_id: UserSessionId,
         db: DatabaseConnection,
         state: Arc<Mutex<State>>,
@@ -135,7 +135,7 @@ impl WarpgateServerHandle {
     }
 
     pub async fn start_target_session<O>(
-        &mut self,
+        &self,
         authorization: TargetAuthorization<O>,
     ) -> Result<TargetSessionStart<O>, WarpgateError> {
         self.stamp_target_session_identity(&authorization).await?;

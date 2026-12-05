@@ -132,7 +132,7 @@ impl S3Storage {
             .region(aws_sdk_s3::config::Region::new(config.region.clone()));
         loader = config.credentials.setup_config_loader(loader)?;
 
-        let sdk_config = loader.load().await;
+        let sdk_config = crate::load_config(loader).await;
 
         let mut builder = aws_sdk_s3::config::Builder::from(&sdk_config);
         if let Some(endpoint) = &config.endpoint {

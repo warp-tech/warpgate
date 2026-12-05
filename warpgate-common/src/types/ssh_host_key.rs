@@ -20,7 +20,7 @@ impl SshHostKeyKind {
         }
     }
 
-    pub fn algorithm(self) -> Algorithm {
+    pub const fn algorithm(self) -> Algorithm {
         match self {
             Self::Ed25519 => Algorithm::Ed25519,
             Self::Rsa => Algorithm::Rsa {

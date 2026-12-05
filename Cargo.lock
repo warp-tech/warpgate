@@ -2037,9 +2037,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -4741,8 +4741,6 @@ dependencies = [
 [[package]]
 name = "ironrdp-dvc"
 version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47afd86754e12bebc45f32c9f62d8bb51df50b7bafea8cab7addbcf83c456338"
 dependencies = [
  "ironrdp-bulk",
  "ironrdp-core",
@@ -4997,8 +4995,6 @@ dependencies = [
 [[package]]
 name = "ironrdp-svc"
 version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8643434c98343ca0c52e951af4a7c3be52dc60753d2b2b48e4353a3fcf38ac8b"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -9565,7 +9561,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -10481,7 +10477,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -10533,7 +10529,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-admin"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -10627,7 +10623,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-ca"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "aws-lc-rs",
  "const-oid 0.9.6",
@@ -10645,7 +10641,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-common"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "aes-gcm 0.11.1",
  "anyhow",
@@ -10711,7 +10707,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-common-http"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -10738,7 +10734,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-core"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -10796,7 +10792,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-database-protocols"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "bitflags 2.13.2",
  "bytes",
@@ -10809,7 +10805,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-db-entities"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "bytes",
  "data-encoding",
@@ -10834,7 +10830,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-db-migrations"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "data-encoding",
  "regex",
@@ -10903,7 +10899,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-ldap"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "anyhow",
  "ldap3",
@@ -10919,7 +10915,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-protocol-http"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -10968,7 +10964,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-protocol-kubernetes"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -11011,7 +11007,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-protocol-mysql"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -11041,7 +11037,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-protocol-postgres"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -11110,7 +11106,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-protocol-ssh"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -11187,7 +11183,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-secrets-vault"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "async-trait",
  "rustls",
@@ -11202,7 +11198,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-sso"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "bytes",
  "data-encoding",
@@ -11225,7 +11221,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-tls"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "bytes",
  "poem",
@@ -11248,7 +11244,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-web"
-version = "0.31.0-beta.3"
+version = "0.31.1"
 dependencies = [
  "rust-embed",
  "serde",

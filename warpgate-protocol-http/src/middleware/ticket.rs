@@ -22,16 +22,16 @@ use crate::common::{SessionExt, SessionRotation};
 /// it is kept alive by the node's `SessionStore` entry rather than by a
 /// stored cookie.
 #[derive(Clone, Copy)]
-pub(crate) struct TemporaryTicketSession;
+pub struct TemporaryTicketSession;
 
 /// What consecutive header-ticket requests are recognised by. The database id
 /// distinguishes separate tickets issued to the same user for the same target
 /// without keeping the secret around to key on.
-pub(crate) type TicketSessionKey = (UserId, TargetId, Option<Uuid>);
+pub type TicketSessionKey = (UserId, TargetId, Option<Uuid>);
 
 /// The ticket identity of a request that carries a header-borne ticket, or
 /// `None` for anything cookie-backed.
-pub(crate) fn ticket_session_key(req: &Request, session: &Session) -> Option<TicketSessionKey> {
+pub fn ticket_session_key(req: &Request, session: &Session) -> Option<TicketSessionKey> {
     req.data::<TemporaryTicketSession>()?;
     match session.get_auth()? {
         SessionAuthorization::Ticket {

@@ -134,9 +134,10 @@ mod tests {
 
     #[tokio::test]
     async fn falls_back_to_raw_when_encoding_fails() {
+        // Above the size floor, but too short for its geometry.
         let event = DesktopEvent::RawImage {
-            rect: rect(16, 16),
-            data: Bytes::from_static(&[0u8; 4]),
+            rect: rect(64, 64),
+            data: Bytes::from_static(&[0u8; MIN_RAW_BYTES]),
         };
         assert!(matches!(
             encode_raw_images(event).await,

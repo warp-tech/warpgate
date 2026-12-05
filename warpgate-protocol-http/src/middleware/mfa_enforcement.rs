@@ -108,12 +108,12 @@ impl ResponseError for MfaSetupRequiredError {
     where
         Self: std::error::Error + Send + Sync + 'static,
     {
-        let mut response = if !self.should_redirect {
+        let mut response = if self.should_redirect {
+            Redirect::temporary("/@warpgate#/mfa-setup").into_response()
+        } else {
             Response::builder()
                 .status(StatusCode::FORBIDDEN)
                 .body("MFA setup required")
-        } else {
-            Redirect::temporary("/@warpgate#/mfa-setup").into_response()
         };
         response.headers_mut().insert(
             MFA_SETUP_REQUIRED_HEADER.clone(),
@@ -175,7 +175,7 @@ mod tests {
             // Enrollment essentials
             (Method::GET, "/@warpgate/api/info", true),
             (Method::POST, "/_warpgate/api/auth/logout", true),
-            (Method::GET, "/@warpgate/api/sso/logout", true),
+            (Method::POST, "/@warpgate/api/sso/logout", true),
             (Method::GET, "/@warpgate/api/auth/state", true),
             (Method::DELETE, "/@warpgate/api/auth/state", true),
             (Method::POST, "/@warpgate/api/auth/login", true),

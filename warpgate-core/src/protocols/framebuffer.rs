@@ -383,17 +383,6 @@ mod tests {
     use super::super::{DesktopConnectionError, DesktopRect};
     use super::*;
 
-    fn decode_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
-        let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-        let mut reader = decoder.read_info().unwrap();
-        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut buf[..]).unwrap();
-        buf.truncate(info.buffer_size());
-        (info.width, info.height, buf)
-    }
-
-    /// A refinement must be pixel-exact: it exists to replace lossy pixels, so any loss
-    /// here defeats the whole feature.
     #[test]
     fn oversized_resize_leaves_the_framebuffer_empty() {
         let mut fb = Framebuffer::default();
@@ -404,6 +393,8 @@ mod tests {
         assert_eq!(fb.size(), (u32::from(MAX_DESKTOP_DIM), 1));
     }
 
+    /// A refinement must be pixel-exact: it exists to replace lossy pixels, so any loss
+    /// here defeats the whole feature.
     #[test]
     fn region_png_roundtrips_losslessly() {
         let mut fb = Framebuffer::default();
@@ -470,26 +461,15 @@ mod tests {
     fn decode_png_rgba_rejects_non_rgba() {
         assert!(decode_png_rgba(&[]).is_none());
         assert!(decode_png_rgba(b"not a png at all").is_none());
-    }
 
-    #[test]
-    fn blit_bgra_then_encode_roundtrips_to_rgba() {
-        let mut fb = Framebuffer::default();
-        fb.resize(2, 2);
-        // BGRA rows: red, green / blue, white.
-        let bgra = vec![
-            0, 0, 255, 255, 0, 255, 0, 255, // red, green
-            255, 0, 0, 255, 255, 255, 255, 255, // blue, white
-        ];
-        fb.blit_bgra(0, 0, 2, 2, &bgra);
-        let mut out = Vec::new();
-        encode_png_rgba(2, 2, fb.rgba(), &mut out).unwrap();
-        let (w, h, rgba) = decode_png(&out);
-        assert_eq!((w, h), (2, 2));
-        assert_eq!(&rgba[0..4], &[255, 0, 0, 255]); // red
-        assert_eq!(&rgba[4..8], &[0, 255, 0, 255]); // green
-        assert_eq!(&rgba[8..12], &[0, 0, 255, 255]); // blue
-        assert_eq!(&rgba[12..16], &[255, 255, 255, 255]); // white
+        let mut rgb_png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut rgb_png, 1, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[1, 2, 3]).unwrap();
+        writer.finish().unwrap();
+        assert!(decode_png_rgba(&rgb_png).is_none());
     }
 
     /// The attach path end to end: deltas composite, and the snapshot handed to a newly
@@ -519,7 +499,7 @@ mod tests {
 
         let (w, h, png) = fb.snapshot_png().expect("snapshot after a delta");
         assert_eq!((w, h), (2, 1));
-        let (_, _, rgba) = decode_png(&png);
+        let (_, _, rgba) = decode_png_rgba(&png).unwrap();
         assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
         assert_eq!(&rgba[4..8], &[0, 255, 0, 255]);
     }

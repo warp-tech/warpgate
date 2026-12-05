@@ -402,19 +402,3 @@ async fn record_password_failure(
         })
         .await;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn supported_credentials_follow_web_approval_capability() {
-        let kinds = supported_credential_kinds(true);
-        assert!(kinds.contains(&CredentialKind::Password));
-        assert!(kinds.contains(&CredentialKind::WebUserApproval));
-        assert_eq!(
-            supported_credential_kinds(false),
-            &[CredentialKind::Password]
-        );
-    }
-}

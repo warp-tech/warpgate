@@ -252,7 +252,7 @@ pub struct AzureBlobStorage {
 }
 
 impl AzureBlobStorage {
-    pub async fn new(config: &AzureBlobConfig) -> Result<Self, AzureError> {
+    pub fn new(config: &AzureBlobConfig) -> Result<Self, AzureError> {
         let url = checked_service_url(&config.service_url())?;
 
         let service = BlobServiceClient::new(url, Some(config.credentials.build()?), None)?;

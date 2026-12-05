@@ -68,9 +68,8 @@ async fn read_all(mut reader: Box<dyn tokio::io::AsyncRead + Send + Unpin>) -> V
 #[tokio::test]
 #[ignore = "needs IMDS: run on an Azure VM with --ignored"]
 async fn a_managed_identity_can_store_serve_and_delete_a_recording() {
-    let storage = AzureBlobStorage::new(&config())
-        .await
-        .expect("building a client from a managed identity");
+    let storage =
+        AzureBlobStorage::new(&config()).expect("building a client from a managed identity");
 
     // Reaching the container at all is what proves IMDS answered and the
     // identity carries data-plane access, not merely that a token was minted.
@@ -123,9 +122,7 @@ async fn a_managed_identity_can_store_serve_and_delete_a_recording() {
 #[tokio::test]
 #[ignore = "needs IMDS: run on an Azure VM with --ignored"]
 async fn a_managed_identity_can_mint_a_usable_sas_url() {
-    let storage = AzureBlobStorage::new(&config())
-        .await
-        .expect("building a client");
+    let storage = AzureBlobStorage::new(&config()).expect("building a client");
     let path = format!("sas-{}.bin", std::process::id());
     let body = b"managed identity sas round trip".to_vec();
 

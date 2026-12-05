@@ -38,6 +38,8 @@ use self::handler::ClientHandlerEvent;
 use super::{ChannelOperation, DirectTCPIPParams};
 use crate::{ForwardedStreamlocalParams, ForwardedTcpIpParams, load_client_keys};
 
+const MAX_KEYBOARD_INTERACTIVE_ROUNDS: usize = 10;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectionError {
     #[error("Host key mismatch")]
@@ -220,8 +222,6 @@ pub async fn resolve_approved_ssh_chain(
 pub enum RCEvent {
     State(RCState),
     Output(Uuid, Bytes),
-    Success(Uuid),
-    ChannelFailure(Uuid),
     Eof(Uuid),
     Close(Uuid),
     Error(SshClientError),
@@ -259,8 +259,6 @@ impl RCEvent {
     pub(crate) const fn channel(&self) -> Option<Uuid> {
         match self {
             Self::Output(channel, _)
-            | Self::Success(channel)
-            | Self::ChannelFailure(channel)
             | Self::Eof(channel)
             | Self::Close(channel)
             | Self::ExitStatus(channel, _)
@@ -1222,12 +1220,18 @@ impl Connector {
                             .authenticate_keyboard_interactive_start(username.clone(), None)
                             .await?;
 
+                        let mut rounds = 0_usize;
                         while let KeyboardInteractiveAuthResponse::InfoRequest {
                             name: _name,
                             instructions: _instructions,
                             prompts,
                         } = kb_result
                         {
+                            rounds = rounds.saturating_add(1);
+                            if rounds > MAX_KEYBOARD_INTERACTIVE_ROUNDS {
+                                warn!("Target keeps sending keyboard-interactive prompts");
+                                return Ok(false);
+                            }
                             for prompt in prompts.iter().clone() {
                                 debug!(
                                     prompt = prompt.prompt,
@@ -1537,6 +1541,7 @@ mod tests {
         type Error = russh::Error;
     }
 
+    /// Guards russh upgrades against the issue #989 regression; runs no Warpgate code.
     #[tokio::test]
     async fn legacy_ssh_1_99_banner_with_bare_lf_is_accepted() {
         use std::sync::Arc;
@@ -1544,7 +1549,7 @@ mod tests {
 
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        // Regression for https://github.com/warp-tech/warpgate/issues/989.
+        // https://github.com/warp-tech/warpgate/issues/989
         let (client_io, mut server_io) = tokio::io::duplex(65536);
         let task = tokio::spawn(russh::client::connect_stream(
             Arc::new(russh::client::Config::default()),

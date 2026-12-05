@@ -47,6 +47,11 @@ pub static X_WARPGATE_CLUSTER_CLIENT_IP: HeaderName =
     HeaderName::from_static("x-warpgate-cluster-client-ip");
 
 pub fn may_forward_header(header_name: &HeaderName) -> bool {
+    // CGI-style backends map both `-` and `_` to the same variable
+    if header_name.as_str().contains('_') {
+        return HeaderName::from_bytes(header_name.as_str().replace('_', "-").as_bytes())
+            .is_ok_and(|normalized| may_forward_header(&normalized));
+    }
     !DONT_FORWARD_HEADERS.contains(header_name)
         && !is_forwarding_header(header_name)
         && !header_name.as_str().starts_with("x-warpgate-")

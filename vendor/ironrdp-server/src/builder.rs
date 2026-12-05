@@ -65,6 +65,8 @@ pub struct BuilderDone {
     remotefx_quant: Quant,
     remotefx_entropy_coder: Option<EntropyBits>,
     udp_bind_addr: Option<SocketAddr>,
+    max_static_channel_message_size: Option<usize>,
+    max_dynamic_channel_message_size: Option<usize>,
 }
 
 pub struct RdpServerBuilder<State> {
@@ -180,6 +182,8 @@ impl RdpServerBuilder<WantsDisplay> {
                 remotefx_quant: Quant::default(),
                 remotefx_entropy_coder: None,
                 udp_bind_addr: None,
+                max_static_channel_message_size: None,
+                max_dynamic_channel_message_size: None,
             },
         }
     }
@@ -216,6 +220,8 @@ impl RdpServerBuilder<WantsDisplay> {
                 remotefx_quant: Quant::default(),
                 remotefx_entropy_coder: None,
                 udp_bind_addr: None,
+                max_static_channel_message_size: None,
+                max_dynamic_channel_message_size: None,
             },
         }
     }
@@ -471,6 +477,28 @@ impl RdpServerBuilder<BuilderDone> {
         self
     }
 
+    /// Bounds the messages a client sends on each static channel. A message over the limit,
+    /// declared or received, ends the session. Clipboard content travels as one message, so
+    /// the limit must exceed the largest clipboard payload worth supporting. Without a dynamic
+    /// channel limit, it also bounds each DRDYNVC PDU, which a conforming client keeps under
+    /// 1,600 bytes.
+    ///
+    /// Unset by default: a message is bounded only by its declared length, up to 4 GiB.
+    pub fn with_max_static_channel_message_size(mut self, max_message_size: usize) -> Self {
+        self.state.max_static_channel_message_size = Some(max_message_size);
+        self
+    }
+
+    /// Bounds the messages a client sends on each dynamic channel; a declared length over the
+    /// limit ends the session. It must cover the largest legitimate message of every attached
+    /// dynamic channel, e.g. a 65,542-byte EGFX cache import offer.
+    ///
+    /// Unset by default: a message is bounded only by its declared length, up to 4 GiB.
+    pub fn with_max_dynamic_channel_message_size(mut self, max_message_size: usize) -> Self {
+        self.state.max_dynamic_channel_message_size = Some(max_message_size);
+        self
+    }
+
     pub fn build(self) -> RdpServer {
         let mut server = RdpServer::new(
             RdpServerOptions {
@@ -483,6 +511,8 @@ impl RdpServerBuilder<BuilderDone> {
                 remotefx_quant: self.state.remotefx_quant,
                 remotefx_entropy_coder: self.state.remotefx_entropy_coder,
                 udp_bind_addr: self.state.udp_bind_addr,
+                max_static_channel_message_size: self.state.max_static_channel_message_size,
+                max_dynamic_channel_message_size: self.state.max_dynamic_channel_message_size,
             },
             self.state.handler,
             self.state.display,

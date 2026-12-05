@@ -58,7 +58,7 @@ impl TicketModel {
             uses_left: ticket.uses_left,
             expiry: ticket.expiry,
             created: ticket.created,
-            self_service: ticket.self_service,
+            self_service: ticket.origin.is_self_service(),
         })
     }
 }
@@ -180,7 +180,7 @@ impl Api {
             expiry: Set(body.expiry),
             uses_left: Set(body.number_of_uses),
             description: Set(body.description.clone().unwrap_or_default()),
-            self_service: Set(false),
+            origin: Set(Ticket::TicketOrigin::AdminIssued),
         };
 
         let ticket = values.insert(db).await.context("Error saving ticket")?;

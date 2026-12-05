@@ -45,12 +45,15 @@ pub enum Change {
     Collision {
         kind: ResourceKind,
         name: String,
+        id: Uuid,
         owner: Option<ProviderId>,
     },
     /// The row is this provider's, but the change isn't made
     Blocked {
         kind: ResourceKind,
         name: String,
+        /// `None` for a resource that has no row yet
+        id: Option<Uuid>,
         reason: String,
     },
     /// This provider's row that no resource describes any more, kept because
@@ -58,6 +61,7 @@ pub enum Change {
     Guarded {
         kind: ResourceKind,
         name: String,
+        id: Uuid,
         reason: String,
     },
     /// This provider's row that no resource describes any more, kept because
@@ -105,6 +109,20 @@ impl Change {
             | Self::Guarded { kind, .. }
             | Self::WouldPrune { kind, .. }
             | Self::Delete { kind, .. } => *kind,
+        }
+    }
+
+    /// The row the change is about, if it exists
+    pub const fn id(&self) -> Option<Uuid> {
+        match self {
+            Self::Create(_) | Self::Unchanged { .. } => None,
+            Self::Blocked { id, .. } => *id,
+            Self::Update { id, .. }
+            | Self::Adopt { id, .. }
+            | Self::Collision { id, .. }
+            | Self::Guarded { id, .. }
+            | Self::WouldPrune { id, .. }
+            | Self::Delete { id, .. } => Some(*id),
         }
     }
 
@@ -200,7 +218,7 @@ pub fn plan(provider: ProviderId, desired: &[Resource], current: &Current, prune
     for resource in desired {
         let kind = ResourceKind::from(resource);
         let name = &resource.metadata().name;
-        let candidates = rows.get(&kind).map(Vec::as_slice).unwrap_or_default();
+        let candidates = rows.get(&kind).map_or_default(Vec::as_slice);
         let row = references
             .row(kind, name)
             .and_then(|(id, _)| candidates.iter().find(|row| row.id == id))
@@ -218,6 +236,7 @@ pub fn plan(provider: ProviderId, desired: &[Resource], current: &Current, prune
             changes.push(Change::Blocked {
                 kind,
                 name: name.clone(),
+                id: row.map(|row| row.id),
                 reason,
             });
             continue;
@@ -234,6 +253,7 @@ pub fn plan(provider: ProviderId, desired: &[Resource], current: &Current, prune
                 changes.push(Change::Collision {
                     kind,
                     name: name.clone(),
+                    id: row.id,
                     owner,
                 });
                 continue;
@@ -245,6 +265,7 @@ pub fn plan(provider: ProviderId, desired: &[Resource], current: &Current, prune
             changes.push(Change::Blocked {
                 kind,
                 name: name.clone(),
+                id: Some(row.id),
                 reason: "a target's protocol cannot change; remove the target and create it again"
                     .into(),
             });
@@ -292,11 +313,13 @@ pub fn plan(provider: ProviderId, desired: &[Resource], current: &Current, prune
             (_, Some(target)) => Change::Blocked {
                 kind,
                 name,
+                id: Some(id),
                 reason: format!("removed from the source, but Target `{target}` still refers to it"),
             },
             (Prune::On, None) if guard_trips => Change::Guarded {
                 kind,
                 name,
+                id,
                 reason: format!(
                     "removed from the source, but deleting {deleting} of {} managed resources at once needs a forced sync",
                     owned.len()
@@ -392,7 +415,7 @@ impl References {
         let rows = self.rows.get(&(kind, name.to_lowercase()))?;
         rows.iter()
             .find(|(_, row)| row == name)
-            .or(rows.first())
+            .or_else(|| rows.first())
             .map(|(id, row)| (*id, row.as_str()))
     }
 
@@ -664,6 +687,7 @@ impl From<&Change> for PlannedChange {
         Self {
             kind: format!("{:?}", change.kind()),
             name: change.name().to_owned(),
+            id: change.id(),
             action: change.action(),
             fields,
             reason,
@@ -959,11 +983,10 @@ mod tests {
             ]
         );
         assert!(plan.has_errors());
-        assert!(plan.changes.contains(&Change::Collision {
-            kind: ResourceKind::Role,
-            name: "theirs".into(),
-            owner: Some(other),
-        }));
+        assert!(plan.changes.iter().any(|change| matches!(
+            change,
+            Change::Collision { name, owner, .. } if name == "theirs" && *owner == Some(other)
+        )));
     }
 
     #[test]

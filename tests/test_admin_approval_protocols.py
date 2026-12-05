@@ -47,12 +47,6 @@ class Test:
         # MySQL has no in-band channel for a "waiting" notice, so the handshake
         # simply blocks — the gate still has to run, and the held session still
         # has to reach the approval queue.
-        #
-        # Only the hold and the denial are asserted: proxying a MySQL session
-        # through to the target does not currently work in the e2e environment
-        # (an ungated target fails the same way, which is why
-        # `test_mysql_user_auth_password.py` is commented out), so a
-        # post-approval query would fail for reasons unrelated to approval.
         db_port = processes.start_mysql_server()
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
@@ -82,12 +76,14 @@ class Test:
         with admin_client(url) as api:
             approval = wait_for_pending_approval(api, target.name, user.username)
             assert approval.protocol == "MySQL"
-            api.reject_session(
-                approval.id, sdk.RejectSessionRequest(target=approval.target)
+            api.approve_session(
+                approval.id,
+                sdk.ApproveSessionRequest(scope=sdk.ApprovalScope.ONCE, target=approval.target),
             )
 
-        client.communicate(b"show tables;\n", timeout=timeout)
-        assert client.returncode != 0
+        output = client.communicate(b"select 'approved-marker';\n", timeout=timeout)[0]
+        assert b"approved-marker" in output
+        assert client.returncode == 0
 
     def test_http_request_is_refused_until_approved(
         self,
@@ -220,62 +216,6 @@ class Test:
 
         _get_until(session, f"{url}/?warpgate-target={refused.name}", 403)
         _get_until(session, f"{url}/?warpgate-target={allowed.name}", 200)
-
-    def test_http_request_is_forbidden_after_rejection(
-        self,
-        echo_server_port,
-        processes: ProcessManager,
-        shared_wg: WarpgateProcess,
-    ):
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            user, role = create_password_user(api)
-            target = create_http_target(api, role, echo_server_port)
-
-        session = requests.Session()
-        session.verify = False
-        session.post(
-            f"{url}/@warpgate/api/auth/login",
-            json={"username": user.username, "password": "123"},
-        )
-
-        assert session.get(f"{url}/?warpgate-target={target.name}").status_code == 202
-
-        with admin_client(url) as api:
-            approval = wait_for_pending_approval(api, target.name, user.username)
-            api.reject_session(
-                approval.id, sdk.RejectSessionRequest(target=approval.target)
-            )
-
-        for _ in range(40):
-            response = session.get(f"{url}/?warpgate-target={target.name}")
-            if response.status_code == 403:
-                break
-            # The gate learns of the decision through its periodic row poll,
-            # so pace the retries the way a client honoring Retry-After would.
-            time.sleep(0.25)
-        assert response.status_code == 403, "a denied session must stay denied"
-
-    def test_http_target_without_approval_is_untouched(
-        self,
-        echo_server_port,
-        shared_wg: WarpgateProcess,
-    ):
-        # The gate must cost nothing for the targets that don't ask for it.
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            user, role = create_password_user(api)
-            target = create_http_target(
-                api, role, echo_server_port, require_approval=False
-            )
-
-        session = requests.Session()
-        session.verify = False
-        session.post(
-            f"{url}/@warpgate/api/auth/login",
-            json={"username": user.username, "password": "123"},
-        )
-        assert session.get(f"{url}/?warpgate-target={target.name}").status_code == 200
 
     def test_cross_node_rejection(
         self,

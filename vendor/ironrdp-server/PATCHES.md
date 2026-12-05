@@ -31,6 +31,19 @@ carrying the headers has been built. It also drops a `* 2` from the adjacent buf
 `debug!`, which reported twice the size actually allocated. Upstream fixed the same bug
 differently in #2274 (take before the loop, buffer reused), which is past the snapshot.
 
+## Channel message size limits
+
+`RdpServerBuilder::with_max_static_channel_message_size` and
+`with_max_dynamic_channel_message_size` bound how much a client can make the server keep for
+one static or dynamic channel message; without them reassembly keeps up to the declared
+32-bit length, about 4 GiB per channel (GHSA-r86f-pgmf-4c7f). They rest on the
+`ironrdp-svc` / `ironrdp-dvc` forks (see their PATCHES.md). The static limit is applied to
+the channel set the acceptor hands over, since channel data is only reassembled after
+acceptance; the vendored `ironrdp-acceptor` release has no setter for it.
+
+Upstream added the same builder methods in #2430 (`5baa5e1d0`), past the snapshot; there an
+oversized dynamic channel message closes only its channel, here it ends the session.
+
 ## Manifest
 
 `Cargo.toml` is the snapshot's with the `*.workspace = true` package fields inlined, the
