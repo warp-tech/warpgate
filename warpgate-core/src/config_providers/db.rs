@@ -1337,6 +1337,38 @@ mod tests {
         );
     }
 
+    /// Post-quantum hybrid keys go through the same path as classical ones:
+    /// stored the way the credentials API normalises them, and offered the
+    /// way the SSH server builds the credential from the client's key.
+    #[tokio::test]
+    async fn mldsa_hybrid_user_keys_are_accepted() {
+        use russh::keys::{Algorithm, PrivateKey, PublicKeyBase64};
+        use warpgate_common::helpers::rng::get_crypto_rng;
+
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        let alice = user_named(&db, "alice").await;
+        let provider = DatabaseConfigProvider::new(&db);
+
+        for algorithm in [Algorithm::MlDsa44Ed25519, Algorithm::MlDsa87P384] {
+            let private = PrivateKey::random(&mut get_crypto_rng(), algorithm.clone()).unwrap();
+            let mut stored = private.public_key().clone();
+            stored.set_comment("");
+            add_key(&db, alice, &stored.to_openssh().unwrap()).await;
+
+            let offered = AuthCredential::PublicKey {
+                kind: private.public_key().algorithm(),
+                public_key_bytes: private.public_key().public_key_bytes().into(),
+            };
+            let result = provider
+                .validate_credential("alice", &offered)
+                .await
+                .unwrap();
+            assert!(result.is_some(), "{algorithm} key must be accepted");
+        }
+    }
+
     /// The admin endpoint replaces a key's material while keeping its row, so
     /// the id alone cannot notice a rotation — an approval remembered for the
     /// old key would carry over to whatever replaced it.
