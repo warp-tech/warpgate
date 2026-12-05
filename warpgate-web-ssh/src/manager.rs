@@ -100,7 +100,7 @@ impl WebSshClientManager {
             .instrument(info_span!("WebSSH", session=%session_id)),
         );
 
-        debug!(session=%session_id, user=%username, target=%target_name, "Web-SSH session created");
+        debug!(session=%session_id, user=%username, target_name=%target_name, "Web-SSH session created");
 
         Ok(session_id)
     }
