@@ -382,6 +382,25 @@
       ],
       "type": "object"
     },
+    "SshCryptoLevel": {
+      "oneOf": [
+        {
+          "const": "allow_legacy",
+          "description": "Adds SHA-1 key exchanges and MACs, CBC ciphers, 3DES, DSA and RSA-SHA1",
+          "type": "string"
+        },
+        {
+          "const": "modern",
+          "description": "Current secure algorithms",
+          "type": "string"
+        },
+        {
+          "const": "post_quantum_only",
+          "description": "Only post-quantum hybrid key exchanges",
+          "type": "string"
+        }
+      ]
+    },
     "SshTargetCertificateAuth": {
       "properties": {
         "backend": {
@@ -788,6 +807,8 @@
       "properties": {
         "allow_insecure_algos": {
           "default": false,
+          "deprecated": true,
+          "description": "Deprecated, to be removed in v0.32: use `crypto_level`. Ignored when\n`crypto_level` is set.",
           "type": "boolean"
         },
         "auth": {
@@ -796,6 +817,17 @@
             "key_id": null,
             "kind": "publickey"
           }
+        },
+        "crypto_level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshCryptoLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "host": {
           "type": "string"

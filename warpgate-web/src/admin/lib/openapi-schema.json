@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-7-g398fcb069-modified"
+    "version": "v0.31.1-7-gced8b9101-modified"
   },
   "servers": [
     {
@@ -9013,6 +9013,14 @@
           }
         }
       },
+      "SshCryptoLevel": {
+        "type": "string",
+        "enum": [
+          "AllowLegacy",
+          "Modern",
+          "PostQuantumOnly"
+        ]
+      },
       "SshHostKeyVerificationMode": {
         "type": "string",
         "description": "What to do when a target's SSH host key isn't in the known hosts list.",
@@ -9686,7 +9694,12 @@
             "type": "string"
           },
           "allow_insecure_algos": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Deprecated, to be removed in v0.32: use `crypto_level`. Ignored when\n`crypto_level` is set.",
+            "deprecated": true
+          },
+          "crypto_level": {
+            "$ref": "#/components/schemas/SshCryptoLevel"
           },
           "auth": {
             "$ref": "#/components/schemas/SSHTargetAuth"

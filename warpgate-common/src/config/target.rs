@@ -1,5 +1,8 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
+use poem_openapi::registry::{MetaSchemaRef, Registry};
+use poem_openapi::types::{IsObjectType, ParseError, ParseFromJSON, ParseResult, ToJSON, Type};
 use poem_openapi::{Enum, Object, Union};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,22 +32,141 @@ impl Default for KubernetesTargetCertificateAuth {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, JsonSchema)]
+#[serde(
+    from = "SerializedTargetSSHOptions",
+    into = "SerializedTargetSSHOptions"
+)]
 pub struct TargetSSHOptions {
     pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub crypto_level: SshCryptoLevel,
+    pub auth: SSHTargetAuth,
+    pub jump_host: Option<TargetId>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default, Enum, JsonSchema)]
+pub enum SshCryptoLevel {
+    /// Adds SHA-1 key exchanges and MACs, CBC ciphers, 3DES, DSA and RSA-SHA1
+    #[serde(rename = "allow_legacy")]
+    AllowLegacy,
+    /// Current secure algorithms
+    #[serde(rename = "modern")]
+    #[default]
+    Modern,
+    /// Only post-quantum hybrid key exchanges
+    #[serde(rename = "post_quantum_only")]
+    PostQuantumOnly,
+}
+
+// How `TargetSSHOptions` is read and written everywhere: the admin API, stored
+// rows and GitOps resource files. It carries the boolean that `crypto_level`
+// superseded, so that all three keep accepting it under one rule. The boolean
+// and this struct go away in v0.32.
+// Not a doc comment: poem and schemars would copy one into the schemas.
+#[derive(Deserialize, Serialize, Object, JsonSchema)]
+#[oai(rename = "TargetSSHOptions")]
+#[schemars(rename = "TargetSSHOptions")]
+struct SerializedTargetSSHOptions {
+    host: String,
     #[serde(default = "_default_ssh_port")]
     #[oai(validator(minimum(value = "1")))]
     #[schemars(range(min = 1))]
-    pub port: u16,
+    port: u16,
     #[serde(default = "_default_username")]
-    pub username: String,
+    username: String,
+    /// Deprecated, to be removed in v0.32: use `crypto_level`. Ignored when
+    /// `crypto_level` is set.
     #[serde(default)]
-    pub allow_insecure_algos: bool,
+    #[oai(deprecated)]
+    #[schemars(extend("deprecated" = true))]
+    allow_insecure_algos: bool,
+    // No doc comment: a description wraps the enum reference in allOf, which
+    // typescript-fetch misgenerates.
     #[serde(default)]
-    pub auth: SSHTargetAuth,
+    crypto_level: Option<SshCryptoLevel>,
+    #[serde(default)]
+    auth: SSHTargetAuth,
     #[serde(default)]
     #[schemars(with = "Option<String>")]
-    pub jump_host: Option<TargetId>,
+    jump_host: Option<TargetId>,
+}
+
+impl From<SerializedTargetSSHOptions> for TargetSSHOptions {
+    fn from(serialized: SerializedTargetSSHOptions) -> Self {
+        let from_boolean = if serialized.allow_insecure_algos {
+            SshCryptoLevel::AllowLegacy
+        } else {
+            SshCryptoLevel::Modern
+        };
+        Self {
+            host: serialized.host,
+            port: serialized.port,
+            username: serialized.username,
+            crypto_level: serialized.crypto_level.unwrap_or(from_boolean),
+            auth: serialized.auth,
+            jump_host: serialized.jump_host,
+        }
+    }
+}
+
+impl From<TargetSSHOptions> for SerializedTargetSSHOptions {
+    fn from(options: TargetSSHOptions) -> Self {
+        Self {
+            host: options.host,
+            port: options.port,
+            username: options.username,
+            allow_insecure_algos: options.crypto_level == SshCryptoLevel::AllowLegacy,
+            crypto_level: Some(options.crypto_level),
+            auth: options.auth,
+            jump_host: options.jump_host,
+        }
+    }
+}
+
+impl Type for TargetSSHOptions {
+    const IS_REQUIRED: bool = true;
+    type RawValueType = Self;
+    type RawElementValueType = Self;
+
+    fn name() -> Cow<'static, str> {
+        SerializedTargetSSHOptions::name()
+    }
+
+    fn schema_ref() -> MetaSchemaRef {
+        SerializedTargetSSHOptions::schema_ref()
+    }
+
+    fn register(registry: &mut Registry) {
+        SerializedTargetSSHOptions::register(registry);
+    }
+
+    fn as_raw_value(&self) -> Option<&Self::RawValueType> {
+        Some(self)
+    }
+
+    fn raw_element_iter<'a>(
+        &'a self,
+    ) -> Box<dyn Iterator<Item = &'a Self::RawElementValueType> + 'a> {
+        Box::new(std::iter::once(self))
+    }
+}
+
+impl IsObjectType for TargetSSHOptions {}
+
+impl ParseFromJSON for TargetSSHOptions {
+    fn parse_from_json(value: Option<serde_json::Value>) -> ParseResult<Self> {
+        SerializedTargetSSHOptions::parse_from_json(value)
+            .map(Into::into)
+            .map_err(ParseError::propagate)
+    }
+}
+
+impl ToJSON for TargetSSHOptions {
+    fn to_json(&self) -> Option<serde_json::Value> {
+        SerializedTargetSSHOptions::from(self.clone()).to_json()
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Union, JsonSchema)]
@@ -676,10 +798,12 @@ impl StoredSecrets for Target {
 #[cfg(test)]
 mod tests {
 
+    use serde_json::json;
+
     use super::{
         DatabaseTargetAuth, DatabaseTargetIamRoleAuth, DatabaseTargetPasswordAuth, MaybeSecretRef,
         PostgresProtocolVersion, RdpTargetCompression, RdpTlsSecurity, SSHTargetAuth, SecretRef,
-        SshTargetCertificateAuth, SshTargetIamRoleAuth, SshTargetPasswordAuth,
+        SshCryptoLevel, SshTargetCertificateAuth, SshTargetIamRoleAuth, SshTargetPasswordAuth,
         SshTargetPublicKeyAuth, Target, TargetHTTPOptions, TargetKubernetesOptions,
         TargetMySqlOptions, TargetOptions, TargetPostgresOptions, TargetRdpOptions,
         TargetSSHOptions, Tls,
@@ -780,7 +904,7 @@ mod tests {
         let postgres: TargetPostgresOptions = serde_json::from_str("{}").unwrap();
         let rdp: TargetRdpOptions = serde_json::from_str("{}").unwrap();
 
-        assert!(!ssh.allow_insecure_algos);
+        assert_eq!(ssh.crypto_level, SshCryptoLevel::Modern);
         assert!(http.headers.is_empty());
         assert_eq!(postgres.protocol_version, PostgresProtocolVersion::V3_2);
         assert_eq!(rdp.compression, RdpTargetCompression::RemoteFX);
@@ -788,6 +912,92 @@ mod tests {
         let empty_password = DatabaseTargetAuth::Password(DatabaseTargetPasswordAuth::default());
         assert_eq!(mysql.auth, empty_password);
         assert_eq!(postgres.auth, empty_password);
+    }
+
+    fn ssh_from(json: serde_json::Value) -> TargetSSHOptions {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn crypto_level_falls_back_to_the_boolean_it_superseded() {
+        use SshCryptoLevel::{AllowLegacy, Modern, PostQuantumOnly};
+        let level = |json| ssh_from(json).crypto_level;
+
+        assert_eq!(
+            level(json!({"host": "h", "allow_insecure_algos": true})),
+            AllowLegacy
+        );
+        assert_eq!(
+            level(json!({"host": "h", "allow_insecure_algos": false})),
+            Modern
+        );
+        assert_eq!(
+            level(
+                json!({"host": "h", "allow_insecure_algos": true, "crypto_level": "post_quantum_only"})
+            ),
+            PostQuantumOnly
+        );
+        assert_eq!(
+            level(
+                json!({"host": "h", "allow_insecure_algos": false, "crypto_level": "allow_legacy"})
+            ),
+            AllowLegacy
+        );
+    }
+
+    /// A node that predates `crypto_level` reads only the boolean, and GitOps
+    /// accepts exactly the keys a parsed resource serializes back.
+    #[test]
+    fn serialized_options_keep_the_boolean_in_step_with_the_level() {
+        for (level, name, boolean) in [
+            (SshCryptoLevel::AllowLegacy, "allow_legacy", true),
+            (SshCryptoLevel::Modern, "modern", false),
+            (SshCryptoLevel::PostQuantumOnly, "post_quantum_only", false),
+        ] {
+            let mut options = ssh_from(json!({"host": "h"}));
+            options.crypto_level = level;
+            let stored = serde_json::to_value(options).unwrap();
+            assert_eq!(stored["crypto_level"], name);
+            assert_eq!(stored["allow_insecure_algos"], boolean);
+        }
+    }
+
+    #[test]
+    fn the_api_requires_the_boolean_and_lets_the_level_override_it() {
+        use poem_openapi::types::{ParseFromJSON, ToJSON};
+        let parse = |json| TargetSSHOptions::parse_from_json(Some(json));
+        let auth = json!({"kind": "PublicKey"});
+        let base = json!({"host": "h", "port": 22, "username": "u", "auth": auth});
+        let with = |extra: serde_json::Value| {
+            let mut request = base.clone();
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            request
+        };
+
+        assert!(parse(base.clone()).is_err());
+        assert!(parse(with(json!({"crypto_level": "PostQuantumOnly"}))).is_err());
+
+        let legacy = parse(with(json!({"allow_insecure_algos": true}))).unwrap();
+        assert_eq!(legacy.crypto_level, SshCryptoLevel::AllowLegacy);
+        let response = legacy.to_json().unwrap();
+        assert_eq!(response["allow_insecure_algos"], true);
+        assert_eq!(response["crypto_level"], "AllowLegacy");
+
+        let post_quantum = parse(with(
+            json!({"allow_insecure_algos": false, "crypto_level": "PostQuantumOnly"}),
+        ))
+        .unwrap();
+        assert_eq!(post_quantum.crypto_level, SshCryptoLevel::PostQuantumOnly);
+        assert_eq!(
+            post_quantum.to_json().unwrap()["allow_insecure_algos"],
+            false
+        );
+
+        let both = with(json!({"allow_insecure_algos": true, "crypto_level": "Modern"}));
+        assert_eq!(parse(both).unwrap().crypto_level, SshCryptoLevel::Modern);
     }
 
     /// The two ways of saying "nothing specified" — an absent `tls` block and an

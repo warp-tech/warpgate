@@ -29,8 +29,8 @@ use tracing::*;
 use uuid::Uuid;
 use warpgate_aws::AwsError;
 use warpgate_common::{
-    SSHTargetAuth, TargetId, TargetOptionsVariant, TargetSSHOptions, UserFacingReason,
-    UserSessionId, WarpgateError, io_connect_reason,
+    SSHTargetAuth, SshCryptoLevel, TargetId, TargetOptionsVariant, TargetSSHOptions,
+    UserFacingReason, UserSessionId, WarpgateError, io_connect_reason,
 };
 use warpgate_core::{AdmittedTarget, ConfigProvider, Services};
 
@@ -755,16 +755,36 @@ impl RemoteClient {
     }
 }
 
-fn preferred_algos(allow_insecure: bool) -> Preferred {
-    let mut algos = Preferred::default();
+fn preferred_algos(level: SshCryptoLevel) -> Preferred {
+    let post_quantum = Preferred::POST_QUANTUM;
+    if level == SshCryptoLevel::PostQuantumOnly {
+        return post_quantum;
+    }
+
+    // Each next level starts expands on the previous one
+
+    let mut kex = post_quantum.kex.into_owned();
+    let classical: Vec<_> = Preferred::DEFAULT
+        .kex
+        .iter()
+        .filter(|name| !kex.contains(name))
+        .copied()
+        .collect();
+    kex.extend(classical);
+
     // The only key exchange some FIPS-mode servers offer. Listed
     // last, so it is picked only when nothing else matches.
-    algos.kex.to_mut().extend([
+    kex.extend([
         kex::ECDH_SHA2_NISTP256,
         kex::ECDH_SHA2_NISTP384,
         kex::ECDH_SHA2_NISTP521,
     ]);
-    if allow_insecure {
+    let mut algos = Preferred {
+        kex: kex.into(),
+        ..Preferred::DEFAULT
+    };
+
+    if level == SshCryptoLevel::AllowLegacy {
         algos
             .kex
             .to_mut()
@@ -790,14 +810,14 @@ impl Connector {
     async fn build_ssh_config(&self, ssh_options: &TargetSSHOptions) -> Arc<russh::client::Config> {
         let ssh_config = { self.services.config.lock().await.store.ssh.clone() };
         let mut config = russh::client::Config {
-            preferred: preferred_algos(ssh_options.allow_insecure_algos),
+            preferred: preferred_algos(ssh_options.crypto_level),
             nodelay: true,
             // Extra time for the "closing due to inactivity" message to be sent
             inactivity_timeout: Some(ssh_config.inactivity_timeout + Duration::from_secs(10)),
             keepalive_interval: ssh_config.keepalive_interval,
             ..Default::default()
         };
-        if ssh_options.allow_insecure_algos
+        if ssh_options.crypto_level == SshCryptoLevel::AllowLegacy
             && let Ok(gex) = russh::client::GexParams::new(2048, 2048, 8192)
         {
             config.gex = gex;
@@ -964,7 +984,7 @@ impl Connector {
                         &ssh_options.host,
                         &ssh_options.username,
                         &ssh_options.auth,
-                        ssh_options.allow_insecure_algos
+                        ssh_options.crypto_level
                     ).await?;
 
                     return Ok(Some((session, event_rx)));
@@ -1004,8 +1024,9 @@ impl Connector {
         host: &str,
         username: &str,
         auth: &SSHTargetAuth,
-        allow_insecure_algos: bool,
+        crypto_level: SshCryptoLevel,
     ) -> Result<(), ConnectionError> {
+        let allow_legacy = crypto_level == SshCryptoLevel::AllowLegacy;
         let mut auth_result = false;
         let mut auth_error_msg: Option<String> = None;
         match auth {
@@ -1041,9 +1062,9 @@ impl Connector {
                 }
                 for key in keys {
                     let key = Arc::new(key);
-                    if key.key_data().is_rsa() && best_hash.is_none() && !allow_insecure_algos {
+                    if key.key_data().is_rsa() && best_hash.is_none() && !allow_legacy {
                         info!(
-                            "Skipping ssh-rsa (SHA1) key authentication since insecure SSH algos are not allowed for this target"
+                            "Skipping ssh-rsa (SHA1) key authentication since legacy SSH algorithms are not allowed for this target"
                         );
                         continue;
                     }
@@ -1063,7 +1084,7 @@ impl Connector {
                     if !auth_result
                         && key.key_data().is_rsa()
                         && best_hash.is_some()
-                        && allow_insecure_algos
+                        && allow_legacy
                     {
                         response = session
                             .authenticate_publickey(
@@ -1486,7 +1507,7 @@ mod tests {
     use std::collections::HashMap;
 
     use uuid::Uuid;
-    use warpgate_common::{TargetId, UserFacingReason};
+    use warpgate_common::{SshCryptoLevel, TargetId, UserFacingReason};
 
     use super::{ConnectionError, preferred_algos, resolve_chain_ids};
 
@@ -1495,9 +1516,16 @@ mod tests {
     }
 
     #[test]
-    fn insecure_algos_only_add_to_the_secure_ones() {
-        let secure = preferred_algos(false);
-        let insecure = preferred_algos(true);
+    fn each_level_only_adds_to_the_stricter_one() {
+        let post_quantum = preferred_algos(SshCryptoLevel::PostQuantumOnly);
+        let secure = preferred_algos(SshCryptoLevel::Modern);
+        let insecure = preferred_algos(SshCryptoLevel::AllowLegacy);
+        assert!(secure.kex.starts_with(&post_quantum.kex));
+        assert_eq!(secure.key, post_quantum.key);
+        assert_eq!(secure.cipher, post_quantum.cipher);
+        assert_eq!(secure.mac, post_quantum.mac);
+        assert!(secure.kex.contains(&russh::kex::CURVE25519));
+        assert!(secure.kex.contains(&russh::kex::ECDH_SHA2_NISTP256));
         assert!(insecure.kex.starts_with(&secure.kex));
         assert!(insecure.key.starts_with(&secure.key));
         assert!(insecure.cipher.starts_with(&secure.cipher));
@@ -1505,6 +1533,17 @@ mod tests {
         assert!(insecure.kex.contains(&russh::kex::DH_G1_SHA1));
         assert!(!secure.kex.contains(&russh::kex::DH_G1_SHA1));
         assert!(insecure.mac.contains(&russh::mac::HMAC_SHA1));
+    }
+
+    #[test]
+    fn post_quantum_only_offers_only_hybrid_key_exchanges() {
+        let kex = preferred_algos(SshCryptoLevel::PostQuantumOnly).kex;
+        assert!(kex.contains(&russh::kex::MLKEM768X25519_SHA256));
+        for name in kex.iter().map(AsRef::as_ref) {
+            let hybrid = name.contains("mlkem") || name.contains("sntrup");
+            let extension_marker = name.starts_with("ext-info-") || name.starts_with("kex-strict-");
+            assert!(hybrid || extension_marker, "{name}");
+        }
     }
 
     #[test]

@@ -1202,6 +1202,8 @@ class Test:
         ssh_client.wait(timeout=timeout)
         assert ssh_client.returncode != 0
 
+        # The request shape of a client that predates `crypto_level`
+        ssh_target.options.actual_instance.crypto_level = None
         ssh_target.options.actual_instance.allow_insecure_algos = True
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
@@ -1224,6 +1226,52 @@ class Test:
 
         stdout, _ = ssh_client.communicate(timeout=timeout)
         assert b"123\n" == stdout
+
+    def test_post_quantum_only_crypto_level(
+        self,
+        processes: ProcessManager,
+        timeout,
+        wg_c_ed25519_pubkey,
+        shared_wg: WarpgateProcess,
+    ):
+        url = f"https://localhost:{shared_wg.http_port}"
+        for kex, connects in [
+            ("curve25519-sha256", False),
+            ("sntrup761x25519-sha512@openssh.com", True),
+        ]:
+            user, ssh_target = setup_user_and_target(
+                processes, shared_wg, wg_c_ed25519_pubkey,
+                extra_config=f"KexAlgorithms {kex}",
+            )
+
+            def echo_through_warpgate():
+                ssh_client = processes.start_ssh_client(
+                    f"{user.username}:{ssh_target.name}@localhost",
+                    "-p",
+                    str(shared_wg.ssh_port),
+                    *common_args,
+                    "echo", "123",
+                    password="123",
+                )
+                stdout, _ = ssh_client.communicate(timeout=timeout)
+                return stdout == b"123\n"
+
+            # Reachable at the default level, so a refusal below is the level's
+            assert echo_through_warpgate(), kex
+
+            ssh_target.options.actual_instance.crypto_level = (
+                sdk.SshCryptoLevel.POSTQUANTUMONLY
+            )
+            with admin_client(url) as api:
+                api.update_target(ssh_target.id, sdk.TargetDataRequest(
+                    name=ssh_target.name,
+                    require_approval=False,
+                    ticket_requests_disabled=False,
+                    ticket_require_approval=False,
+                    options=ssh_target.options,
+                ))
+
+            assert echo_through_warpgate() == connects, kex
 
     # https://github.com/warp-tech/warpgate/issues/2955
     def test_target_offering_only_nist_ecdh_kex(

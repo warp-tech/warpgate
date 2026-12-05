@@ -12,6 +12,7 @@
     import {
         api,
         type Role,
+        SshCryptoLevel,
         type Target,
         type TargetGroup,
     } from 'admin/lib/api'
@@ -85,6 +86,12 @@
             if (target.options.kind === 'Http') {
                 target.options.externalHost =
                     target.options.externalHost || undefined
+            }
+            if (target.options.kind === 'Ssh') {
+                // Deprecated but still required; a server that predates
+                // cryptoLevel reads only this
+                target.options.allowInsecureAlgos =
+                    target.options.cryptoLevel === SshCryptoLevel.AllowLegacy
             }
             target = await api.updateTarget({
                 id: params.id,
