@@ -451,7 +451,7 @@ async fn re_advertising_reuses_a_consumed_decision() {
     assert!(approve_with_scope(&db, session_id, "a-target", ApprovalScope::Target).await);
     mark_consumed(
         &db,
-        SessionApprovalRequest::Key::new(session_id, ApprovalKind::Admin, "a-target".into()),
+        SessionApprovalRequest::Key::new(session_id, ApprovalKind::Admin, "a-target"),
     )
     .await
     .unwrap();
@@ -957,6 +957,7 @@ pub(crate) async fn seed_ticket(
         ticket_require_approval: Set(false),
         ticket_max_uses: Set(None),
         require_approval: Set(true),
+        require_mfa: Set(false),
         ..Default::default()
     })
     .exec(db)
@@ -1726,6 +1727,7 @@ mod polled_gate {
             ticket_requests_disabled: false,
             ticket_require_approval: false,
             require_approval: true,
+            require_mfa: false,
             ticket_max_uses: None,
             provider: None,
         }
@@ -1788,7 +1790,7 @@ mod polled_gate {
     /// "waiting": the client is turned away the moment the ticket runs dry,
     /// instead of polling a question nobody opened.
     #[tokio::test]
-    async fn a_poll_on_an_exhausted_ticket_is_denied() {
+    async fn a_poll_on_an_exhausted_ticket_is_denied() -> Result<(), WarpgateError> {
         use SessionApprovalRequest::UndecidedApprovalRequestStatus;
 
         let db = migrated_db().await;
@@ -1814,7 +1816,7 @@ mod polled_gate {
         // First ask: paid for by the authentication-time spend.
         assert!(matches!(
             services
-                .poll_admin_approval(authorization(), session_id, connection())
+                .poll_admin_approval(authorization()?, session_id, connection())
                 .await
                 .unwrap(),
             PolledGate::Pending
@@ -1838,11 +1840,12 @@ mod polled_gate {
 
         assert!(matches!(
             services
-                .poll_admin_approval(authorization(), session_id, connection())
+                .poll_admin_approval(authorization()?, session_id, connection())
                 .await
                 .unwrap(),
             PolledGate::Refused
         ));
+        Ok(())
     }
 
     /// The client's retry cadence is the poll, so the same session returns

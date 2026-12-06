@@ -267,6 +267,7 @@ pub struct AuthState {
     force_rejected: bool,
     policy: Box<dyn CredentialPolicy + Sync + Send>,
     valid_credentials: Vec<ValidCredential>,
+    session_factors: HashSet<CredentialKind>,
     started: OffsetDateTime,
     identification_string: String,
     last_result: Option<AuthResult>,
@@ -303,6 +304,7 @@ impl AuthState {
             force_rejected: false,
             policy,
             valid_credentials: vec![],
+            session_factors: HashSet::new(),
             started: OffsetDateTime::now_utc(),
             identification_string: generate_identification_string(),
             last_result: None,
@@ -415,11 +417,24 @@ impl AuthState {
         self.state_change_signal.subscribe()
     }
 
-    fn valid_credential_kinds(&self) -> HashSet<CredentialKind> {
+    /// Verified credential kinds, including the first factor restored from a session.
+    pub fn valid_credential_kinds(&self) -> HashSet<CredentialKind> {
         self.valid_credentials
             .iter()
             .map(ValidCredential::kind)
+            .chain(self.session_factors.iter().copied())
             .collect()
+    }
+
+    /// Restores factors from trusted server-side session storage for this user.
+    /// Callers must never source these factors from request headers or credentials.
+    /// Approval grants and stored credential fingerprints are not restored.
+    pub fn restore_verified_session_factors(&mut self, factors: HashSet<CredentialKind>) {
+        self.session_factors = factors
+            .into_iter()
+            .filter(|kind| matches!(kind, CredentialKind::Password | CredentialKind::Sso))
+            .collect();
+        self.maybe_update_verification_state();
     }
 
     fn valid_credentials_description(&self) -> String {
@@ -664,6 +679,31 @@ mod tests {
 
     fn password() -> AuthCredential {
         AuthCredential::Password(Secret::new("pw".into()))
+    }
+
+    #[test]
+    fn restored_first_factor_does_not_restore_otp_or_approval() {
+        let mut state = make_state(&[CredentialKind::Password, CredentialKind::Totp]);
+        state.restore_verified_session_factors(
+            [
+                CredentialKind::Password,
+                CredentialKind::Totp,
+                CredentialKind::WebUserApproval,
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(
+            state.valid_credential_kinds(),
+            [CredentialKind::Password].into_iter().collect()
+        );
+        assert_eq!(
+            state.verify(),
+            AuthResult::Need([CredentialKind::Totp].into_iter().collect())
+        );
+        state.reject();
+        state.restore_verified_session_factors([CredentialKind::Password].into_iter().collect());
+        assert_eq!(state.verify(), AuthResult::Rejected);
     }
 
     #[tokio::test]

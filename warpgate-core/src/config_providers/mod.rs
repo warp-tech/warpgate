@@ -88,6 +88,12 @@ pub trait ConfigProvider {
         supported_credential_types: &[CredentialKind],
     ) -> Result<Option<Box<dyn CredentialPolicy + Sync + Send>>, WarpgateError>;
 
+    /// The missing factor for a protected target, based only on verified evidence.
+    async fn target_mfa_required_factor(
+        &self,
+        verified: &HashSet<CredentialKind>,
+    ) -> Result<Option<CredentialKind>, WarpgateError>;
+
     async fn authorize_target(&self, username: &str, target: &str) -> Result<bool, WarpgateError>;
 
     async fn authorize_target_by_id(
@@ -126,6 +132,7 @@ pub struct ValidatedApiToken {
 pub struct AuthorizedIdentity {
     user_info: AuthStateUserInfo,
     protocol: Protocol,
+    verified_credential_kinds: HashSet<CredentialKind>,
 }
 
 impl AuthorizedIdentity {
@@ -137,6 +144,7 @@ impl AuthorizedIdentity {
             AuthResult::Accepted { user_info } => Some(Self {
                 user_info,
                 protocol: state.protocol(),
+                verified_credential_kinds: state.valid_credential_kinds(),
             }),
             AuthResult::Need(_) | AuthResult::Rejected => None,
         }
@@ -147,14 +155,19 @@ impl AuthorizedIdentity {
     /// * Kubernetes credential check
     ///
     /// Everything else must use [Self::from_auth_state]
-    pub const fn for_authenticated_session(
-        user_info: AuthStateUserInfo,
-        protocol: Protocol,
-    ) -> Self {
+    pub fn for_authenticated_session(user_info: AuthStateUserInfo, protocol: Protocol) -> Self {
         Self {
             user_info,
             protocol,
+            verified_credential_kinds: HashSet::new(),
         }
+    }
+
+    /// Restores server-side session evidence recorded from an accepted AuthState.
+    #[must_use]
+    pub fn with_session_factors(mut self, factors: HashSet<CredentialKind>) -> Self {
+        self.verified_credential_kinds = factors;
+        self
     }
 
     pub const fn user_info(&self) -> &AuthStateUserInfo {
@@ -202,13 +215,17 @@ impl TargetAuthorization {
         target: Target,
         ticket_id: Option<Uuid>,
         protocol: Protocol,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, WarpgateError> {
+        // A ticket, including a restored ticket session, carries no MFA evidence.
+        if target.require_mfa {
+            return Err(WarpgateError::TargetMfaRequired(CredentialKind::Totp));
+        }
+        Ok(Self {
             user_info,
             target: SpecificTarget::any(target),
             protocol,
             ticket_id,
-        }
+        })
     }
 
     pub fn narrow<O: TargetOptionsVariant>(self) -> Result<TargetAuthorization<O>, WarpgateError> {
@@ -302,15 +319,26 @@ pub async fn authorize_for_target<C: ConfigProvider + ?Sized>(
     identity: &AuthorizedIdentity,
     target: Target,
 ) -> Result<Option<TargetAuthorization>, WarpgateError> {
-    Ok(config_provider
+    // Check roles first so a missing factor does not reveal an inaccessible target.
+    if !config_provider
         .authorize_target_by_id(identity.user_info.id, target.id)
         .await?
-        .then(|| TargetAuthorization {
-            user_info: identity.user_info.clone(),
-            target: SpecificTarget::any(target),
-            protocol: identity.protocol,
-            ticket_id: None,
-        }))
+    {
+        return Ok(None);
+    }
+    if target.require_mfa
+        && let Some(factor) = config_provider
+            .target_mfa_required_factor(&identity.verified_credential_kinds)
+            .await?
+    {
+        return Err(WarpgateError::TargetMfaRequired(factor));
+    }
+    Ok(Some(TargetAuthorization {
+        user_info: identity.user_info.clone(),
+        target: SpecificTarget::any(target),
+        protocol: identity.protocol,
+        ticket_id: None,
+    }))
 }
 
 /// Resolves the target by name and checks authorization. A target that
@@ -461,12 +489,12 @@ pub async fn validate_ticket(
 
         Ok(Some(ValidatedTicket {
             id: ticket.id,
-            authorization: TargetAuthorization {
-                user_info: (&user).into(),
-                target: SpecificTarget::any(target),
+            authorization: TargetAuthorization::for_ticket_session(
+                (&user).into(),
+                target,
+                Some(ticket.id),
                 protocol,
-                ticket_id: Some(ticket.id),
-            },
+            )?,
         }))
     } else {
         warn!("Ticket not found");
@@ -500,6 +528,7 @@ mod tests {
             ticket_requests_disabled: false,
             ticket_require_approval: false,
             require_approval: false,
+            require_mfa: false,
             ticket_max_uses: None,
             provider: None,
         }
@@ -578,6 +607,7 @@ mod tests {
             ticket_require_approval: Set(false),
             ticket_max_uses: Set(None),
             require_approval: Set(require_approval),
+            require_mfa: Set(false),
             ..Default::default()
         }
         .insert(&db)
@@ -758,6 +788,260 @@ mod tests {
             .await
             .unwrap();
         assert!(validate().await.unwrap().is_none());
+    }
+
+    #[cfg(feature = "sqlite")]
+    async fn grant_target_role(
+        db: &DatabaseConnection,
+        user_id: UserId,
+        target_id: TargetId,
+    ) -> Result<(), WarpgateError> {
+        use sea_orm::Set;
+        let role_id = warpgate_common::RoleId(Uuid::new_v4());
+        e::Role::Entity::insert(e::Role::ActiveModel {
+            id: Set(role_id),
+            name: Set("target-mfa-test".into()),
+            description: Set(String::new()),
+            is_default: Set(false),
+            provider: Set(None),
+        })
+        .exec(db)
+        .await?;
+        e::TargetRoleAssignment::Entity::insert(e::TargetRoleAssignment::ActiveModel {
+            target_id: Set(target_id),
+            role_id: Set(role_id),
+        })
+        .exec(db)
+        .await?;
+        e::UserRoleAssignment::Entity::insert(e::UserRoleAssignment::ActiveModel {
+            user_id: Set(user_id),
+            role_id: Set(role_id),
+            granted_at: Set(None),
+            expires_at: Set(None),
+            revoked_at: Set(None),
+        })
+        .exec(db)
+        .await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "sqlite")]
+    async fn identity_with_factors(
+        user: AuthStateUserInfo,
+        factors: &[warpgate_common::auth::StoredCredentialKind],
+    ) -> Result<AuthorizedIdentity, WarpgateError> {
+        use warpgate_common::auth::{AnySingleCredentialPolicy, StoredCredentialFingerprint};
+        let (tx, _rx) = broadcast::channel(1);
+        let mut state = AuthState::new(
+            UserSessionId(Uuid::new_v4()),
+            None,
+            user,
+            Protocol::Http,
+            String::new(),
+            Box::new(AnySingleCredentialPolicy {
+                supported_credential_types: [
+                    CredentialKind::Password,
+                    CredentialKind::Sso,
+                    CredentialKind::Totp,
+                ]
+                .into_iter()
+                .collect(),
+            }),
+            tx,
+        );
+        assert!(AuthorizedIdentity::from_auth_state(&state).is_none());
+        for &kind in factors {
+            // The auth backend's validated stored kind, never the client's claimed kind.
+            let stored = StoredCredential::new(
+                kind,
+                Uuid::new_v4(),
+                StoredCredentialFingerprint::of_stored_verifier(b"verified"),
+            );
+            let outcome = state
+                .submit_credential(
+                    AuthCredential::Password(Secret::new("test".into())),
+                    move |_, _| async move { Ok(Some(stored)) },
+                )
+                .await?;
+            assert!(outcome.is_valid());
+        }
+        // Approval, including remembered approval, adds no TOTP or SSO evidence.
+        state.add_web_user_approval();
+        AuthorizedIdentity::from_auth_state(&state).ok_or(WarpgateError::InvalidCredentialType)
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn target_mfa_enforced_on_real_authorization_and_target_selection()
+    -> Result<(), WarpgateError> {
+        use e::Parameters::MfaEnforcement;
+        use sea_orm::Set;
+        use sea_orm::sea_query::Expr;
+        use warpgate_common::auth::StoredCredentialKind as K;
+        let (db, _, mut target, ticket_id, _) = ticket_fixture(false, None).await;
+        let ticket = e::Ticket::Entity::find_by_id(ticket_id)
+            .one(&db)
+            .await?
+            .ok_or(WarpgateError::InvalidTicket(ticket_id))?;
+        let user = AuthStateUserInfo {
+            id: ticket.user_id,
+            username: "alice".into(),
+        };
+        // Registration alone must never exempt a password-only login.
+        e::SsoCredential::Entity::insert(e::SsoCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(user.id),
+            provider: Set(None),
+            email: Set(Some("alice@example.com".into())),
+            subject: Set(None),
+        })
+        .exec(&db)
+        .await?;
+        let provider = DatabaseConfigProvider::new(&db);
+        let password = identity_with_factors(user.clone(), &[K::Password]).await?;
+        target.require_mfa = true;
+        assert!(
+            authorize_for_target(&provider, &password, target.clone())
+                .await?
+                .is_none()
+        );
+        assert!(
+            authorize_for_target_by_name(&provider, &password, "missing")
+                .await?
+                .is_none()
+        );
+        grant_target_role(&db, user.id, target.id).await?;
+        let totp = identity_with_factors(user.clone(), &[K::Password, K::Totp]).await?;
+        let sso = identity_with_factors(user.clone(), &[K::Sso]).await?;
+        // Old sessions and API tokens use this same constructor without MFA evidence.
+        let session = AuthorizedIdentity::for_authenticated_session(user, Protocol::Http);
+        // A target's requirement applies even with global MFA switched off.
+        e::Parameters::Entity::update_many()
+            .col_expr(
+                e::Parameters::Column::MfaEnforcement,
+                Expr::value(MfaEnforcement::Off),
+            )
+            .exec(&db)
+            .await?;
+        target.require_mfa = false;
+        for identity in [&password, &session] {
+            assert!(
+                authorize_for_target(&provider, identity, target.clone())
+                    .await?
+                    .is_some()
+            );
+        }
+        target.require_mfa = true;
+        for identity in [&password, &session] {
+            assert!(matches!(
+                authorize_for_target(&provider, identity, target.clone()).await,
+                Err(WarpgateError::TargetMfaRequired(CredentialKind::Totp))
+            ));
+        }
+        assert!(
+            authorize_for_target(&provider, &totp, target.clone())
+                .await?
+                .is_some()
+        );
+        for exempt in [false, true] {
+            e::Parameters::Entity::update_many()
+                .col_expr(
+                    e::Parameters::Column::MfaPolicyExemptSsoUsers,
+                    Expr::value(exempt),
+                )
+                .exec(&db)
+                .await?;
+            // A registered SSO credential never exempts a password-only login,
+            // including when the exemption for verified SSO is enabled.
+            assert!(matches!(
+                authorize_for_target(&provider, &password, target.clone()).await,
+                Err(WarpgateError::TargetMfaRequired(CredentialKind::Totp))
+            ));
+            let result = authorize_for_target(&provider, &sso, target.clone()).await;
+            if exempt {
+                assert!(result?.is_some());
+            } else {
+                assert!(matches!(result, Err(WarpgateError::TargetMfaRequired(_))));
+            }
+        }
+        // The name adapter must run the same enforcement on the resolved row.
+        e::Target::Entity::update_many()
+            .col_expr(e::Target::Column::RequireMfa, Expr::value(true))
+            .exec(&db)
+            .await?;
+        assert!(matches!(
+            authorize_for_target_by_name(&provider, &password, &target.name).await,
+            Err(WarpgateError::TargetMfaRequired(_))
+        ));
+        assert!(
+            authorize_for_target_by_name(&provider, &totp, &target.name)
+                .await?
+                .is_some()
+        );
+        // Even a verified second factor never grants missing role access.
+        e::UserRoleAssignment::Entity::delete_many()
+            .exec(&db)
+            .await?;
+        assert!(
+            authorize_for_target_by_name(&provider, &totp, &target.name)
+                .await?
+                .is_none()
+        );
+        assert!(
+            authorize_for_target_by_name(&provider, &password, &target.name)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn tickets_and_restored_ticket_sessions_cannot_bypass_target_mfa()
+    -> Result<(), WarpgateError> {
+        use sea_orm::sea_query::Expr;
+        let (db, protection, mut target, ticket_id, secret) = ticket_fixture(false, Some(1)).await;
+        let ticket = e::Ticket::Entity::find_by_id(ticket_id)
+            .one(&db)
+            .await?
+            .ok_or(WarpgateError::InvalidTicket(ticket_id))?;
+        let user = AuthStateUserInfo {
+            id: ticket.user_id,
+            username: "alice".into(),
+        };
+        assert!(
+            TargetAuthorization::for_ticket_session(
+                user.clone(),
+                target.clone(),
+                Some(ticket_id),
+                Protocol::Http
+            )
+            .is_ok()
+        );
+        target.require_mfa = true;
+        assert!(matches!(
+            TargetAuthorization::for_ticket_session(user, target, Some(ticket_id), Protocol::Http),
+            Err(WarpgateError::TargetMfaRequired(_))
+        ));
+        e::Target::Entity::update_many()
+            .col_expr(e::Target::Column::RequireMfa, Expr::value(true))
+            .exec(&db)
+            .await?;
+        // Neither join nor spend obtains authorization, and no use is consumed.
+        assert!(matches!(
+            validate_ticket(&db, &protection, &secret, None, Protocol::Http).await,
+            Err(WarpgateError::TargetMfaRequired(_))
+        ));
+        assert!(matches!(
+            authorize_and_spend_ticket(&db, &protection, &secret, None, Protocol::Http).await,
+            Err(WarpgateError::TargetMfaRequired(_))
+        ));
+        let remaining = e::Ticket::Entity::find_by_id(ticket_id)
+            .one(&db)
+            .await?
+            .ok_or(WarpgateError::InvalidTicket(ticket_id))?;
+        assert_eq!(remaining.uses_left, Some(1));
+        Ok(())
     }
 
     struct FixedPolicy(bool);

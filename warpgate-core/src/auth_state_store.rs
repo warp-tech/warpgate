@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use sea_orm::DatabaseConnection;
 use tokio::sync::{Mutex, broadcast};
 use tracing::error;
-use warpgate_common::auth::{AuthResult, AuthState, CredentialKind, CredentialPolicy};
+use warpgate_common::auth::{
+    AuthResult, AuthState, CredentialKind, CredentialPolicy, MfaEnforcementPolicy,
+};
 use warpgate_common::helpers::ipnet::WarpgateIpNet;
 use warpgate_common::helpers::username::username_eq_ci;
 use warpgate_common::{Protocol, User, UserSessionId, WarpgateError};
@@ -214,11 +216,13 @@ impl AuthStateStore {
     /// [`AuthStateStore`] lock. Callers must run this before locking the store
     /// and pass the result to [`AuthStateStore::create`], so that concurrent
     /// logins don't serialise on the store lock while doing database I/O.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn resolve_user_and_policy(
         config_provider: &Arc<ConfigProviderEnum>,
         login_protection: &LoginProtectionService,
         username: &str,
         protocol: Protocol,
+        target_name: &str,
         supported_credential_types: &[CredentialKind],
         remote_ip: Option<IpAddr>,
         rate_limit_credential_type: Option<&str>,
@@ -246,7 +250,7 @@ impl AuthStateStore {
         let policy = config_provider
             .get_credential_policy(username, supported_credential_types)
             .await?;
-        let Some(policy) = policy else {
+        let Some(mut policy) = policy else {
             record_unknown_user_attempt(
                 login_protection,
                 username,
@@ -257,6 +261,25 @@ impl AuthStateStore {
             .await;
             return Err(WarpgateError::UserNotFound(username.into()));
         };
+
+        // SSH can collect the missing factor through keyboard-interactive before
+        // accepting authentication. Other protocols still enforce MFA at the
+        // common target gate, reporting why access is denied.
+        if protocol == Protocol::Ssh
+            && !target_name.is_empty()
+            && let Some(target) = config_provider.get_target_by_name(target_name).await?
+            && target.require_mfa
+            && config_provider
+                .authorize_target_by_id(user.id, target.id)
+                .await?
+        {
+            // No factors have been verified yet. TOTP is always the missing
+            // target factor here; the central gate checks the actual evidence.
+            policy = Box::new(MfaEnforcementPolicy {
+                inner: policy,
+                required: std::iter::once((protocol, CredentialKind::Totp)).collect(),
+            });
+        }
 
         Ok((user, policy))
     }

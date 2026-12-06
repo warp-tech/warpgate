@@ -61,6 +61,7 @@ pub struct Model {
     pub ticket_require_approval: bool,
     pub ticket_max_uses: Option<i16>,
     pub require_approval: bool,
+    pub require_mfa: bool,
     pub provider: Option<ProviderId>,
 }
 
@@ -111,6 +112,7 @@ impl TryFrom<Model> for Target {
             ticket_max_uses: model.ticket_max_uses,
             provider: model.provider,
             require_approval: model.require_approval,
+            require_mfa: model.require_mfa,
         })
     }
 }

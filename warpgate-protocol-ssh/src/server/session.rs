@@ -896,9 +896,24 @@ impl ServerSession {
                 // existence may have changed since, so authorize the current row.
                 let config_provider = self.services.config_provider.as_ref();
                 let authorization = match config_provider.get_target_by_id(target_id).await? {
-                    Some(target) => authorize_for_target(config_provider, &identity, target)
-                        .await?
-                        .and_then(|a| a.narrow::<TargetSSHOptions>().ok()),
+                    Some(target) => {
+                        match authorize_for_target(config_provider, &identity, target).await {
+                            Ok(authorization) => {
+                                authorization.and_then(|a| a.narrow::<TargetSSHOptions>().ok())
+                            }
+                            Err(WarpgateError::TargetMfaRequired(_)) => {
+                                // SSH user authentication is already complete at the
+                                // menu, so keyboard-interactive cannot be restarted.
+                                self.emit_service_message(
+                                    "Access denied: target requires OTP. Reconnect using username:target and authenticate with a one-time password.",
+                                )?;
+                                self.request_disconnect();
+                                self.disconnect_server().await;
+                                return Ok(());
+                            }
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
                     None => None,
                 };
                 let Some(authorization) = authorization else {

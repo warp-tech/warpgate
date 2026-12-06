@@ -27,11 +27,11 @@ use warpgate_common::{Secret, UserSessionId, WarpgateError};
 use warpgate_common_http::auth::{AuthenticatedRequestContext, UnauthenticatedRequestContext};
 use warpgate_common_http::logging::get_client_ip_addr;
 use warpgate_common_http::{RequestAuthorization, SessionAuthorization};
-use warpgate_core::Services;
 use warpgate_core::approvals::{ApprovalDecision, ApprovalScope};
 use warpgate_core::auth::submit_credential;
 use warpgate_core::cluster::{ClusterNotification, refresh_notification_stream};
 use warpgate_core::login_protection::FailedAttemptInfo;
+use warpgate_core::{AuthorizedIdentity, Services};
 use warpgate_db_entities::{Parameters, SessionApprovalRequest as SAR, UserSession};
 
 use super::common::{emit_unknown_authentication_failed_event, local_logout_disabled, logout};
@@ -252,13 +252,16 @@ impl Api {
     ) -> poem::Result<AuthStateResponse> {
         on_login_owner(req, session, &ctx, None::<&()>, || async {
             let services = ctx.services();
-            let Some(state_arc) = get_auth_state_for_request(req, &ctx).await? else {
+            let Some((state_arc, factor)) =
+                get_or_restore_step_up_state(req, session, &ctx).await?
+            else {
                 return Ok(AuthStateResponse::NotFound);
             };
-            serialize_auth_state_inner(state_arc, services)
-                .await
-                .map(Json)
-                .map(AuthStateResponse::Ok)
+            let mut response = serialize_auth_state_inner(state_arc, services).await?;
+            if let Some(factor) = factor {
+                response.state = AuthResult::Need(std::iter::once(factor).collect()).into();
+            }
+            Ok(AuthStateResponse::Ok(Json(response)))
         })
         .await
     }
@@ -541,6 +544,96 @@ async fn serve_login(
     .await
 }
 
+/// Recreates a lost login attempt only from an authenticated browser session's
+/// verified first factor. Legacy sessions must go through password/SSO again.
+/// Returns the pending target factor too, so polling uses the same verdict.
+async fn get_or_restore_step_up_state(
+    req: &Request,
+    session: &Session,
+    ctx: &UnauthenticatedRequestContext,
+) -> poem::Result<Option<(Arc<Mutex<AuthState>>, Option<CredentialKind>)>> {
+    let provider = ctx.services().config_provider.as_ref();
+
+    if let Some(state) = get_auth_state_for_request(req, ctx).await? {
+        let identity = AuthorizedIdentity::from_auth_state(&*state.lock().await);
+        let factor = pending_target_mfa(session, provider, identity).await?;
+        return Ok(Some((state, factor)));
+    }
+    let Some(actx) = req.data::<AuthenticatedRequestContext>() else {
+        return Ok(None);
+    };
+    let RequestAuthorization::Session(SessionAuthorization::User {
+        user_id,
+        username,
+        verified_credential_kinds,
+    }) = &actx.auth
+    else {
+        return Ok(None);
+    };
+    if !verified_credential_kinds.contains(&CredentialKind::Password)
+        && !verified_credential_kinds.contains(&CredentialKind::Sso)
+    {
+        return Ok(None);
+    }
+    if warpgate_common_http::auth::web_reauth_required(actx, session).await? {
+        return Ok(None);
+    }
+    let Some(full) = actx.auth.as_full_user() else {
+        return Ok(None);
+    };
+    let factor = pending_target_mfa(
+        session,
+        provider,
+        Some(full.identity(crate::common::PROTOCOL_NAME)),
+    )
+    .await?;
+    if factor.is_none() {
+        return Ok(None);
+    }
+
+    // This also validates that the session is live and still belongs to this user.
+    let state = get_or_create_auth_state_for_request(req, username, ctx, None).await?;
+    let factor = {
+        let mut state = state.lock().await;
+        if state.user_info().id != *user_id {
+            state.reject();
+            return Ok(None);
+        }
+        state.restore_verified_session_factors(verified_credential_kinds.clone());
+        // A remaining login-policy requirement takes precedence over target MFA.
+        if matches!(state.verify(), AuthResult::Accepted { .. }) {
+            factor
+        } else {
+            None
+        }
+    };
+    Ok(Some((state, factor)))
+}
+
+/// Uses the common target verdict, including role checks and the SSO policy.
+pub(super) async fn pending_target_mfa(
+    session: &Session,
+    provider: &(impl warpgate_core::ConfigProvider + Sync),
+    identity: Option<AuthorizedIdentity>,
+) -> Result<Option<CredentialKind>, WarpgateError> {
+    use warpgate_core::authorize_for_target;
+
+    let Some(name) = session.get_target_name() else {
+        return Ok(None);
+    };
+    let Some(identity) = identity else {
+        return Ok(None);
+    };
+    let Some(target) = provider.get_target_by_name(&name).await? else {
+        return Ok(None);
+    };
+    match authorize_for_target(provider, &identity, target).await {
+        Err(WarpgateError::TargetMfaRequired(factor)) => Ok(Some(factor)),
+        Err(error) => Err(error),
+        Ok(_) => Ok(None),
+    }
+}
+
 /// The shared tail of every login step: submits the credential and applies the
 /// one login-outcome policy — authorize the browser session and clear failed
 /// attempts on success; record a failed attempt when the credential itself was
@@ -568,7 +661,19 @@ async fn submit_and_finalize(
     match outcome.into_accepted() {
         Ok(user_info) => {
             let username = user_info.username.clone();
-            authorize_session(req, ctx, user_info).await?;
+            let session = <&Session>::from_request_without_body(req).await?;
+            if let Some(factor) = pending_target_mfa(
+                session,
+                services.config_provider.as_ref(),
+                AuthorizedIdentity::from_auth_state(state),
+            )
+            .await?
+            {
+                return Ok(LoginResponse::Failure(Json(LoginFailureResponse::state(
+                    AuthResult::Need(std::iter::once(factor).collect()).into(),
+                ))));
+            }
+            authorize_session(req, ctx, state).await?;
             state.emit_authenticated_event_once();
             if let Some(ip) = client_ip {
                 let _ = services
@@ -622,10 +727,16 @@ async fn serve_otp_login(
         ))));
     }
 
-    let Some(state_arc) = get_auth_state_for_request(req, ctx).await? else {
-        return Ok(LoginResponse::Failure(Json(LoginFailureResponse::state(
-            ApiAuthState::NotStarted,
-        ))));
+    let session = <&Session>::from_request_without_body(req).await?;
+    let state_arc = if let Some(state) = get_auth_state_for_request(req, ctx).await? {
+        state
+    } else {
+        let Some((state, _)) = get_or_restore_step_up_state(req, session, ctx).await? else {
+            return Ok(LoginResponse::Failure(Json(LoginFailureResponse::state(
+                ApiAuthState::NotStarted,
+            ))));
+        };
+        state
     };
 
     let mut state = state_arc.lock().await;
@@ -698,7 +809,7 @@ where
 {
     let owner = auth_state_owner(ctx, session.get_session_id()).await?;
     let forwarded = matches!(owner, Owner::Remote(_));
-    let authed_before_hop = session.get_auth().is_some();
+    let auth_before_hop = session.get_auth();
     let result = proxy_or_serve_pending_login(ctx, req, owner, body, serve_local).await;
 
     if forwarded {
@@ -711,8 +822,9 @@ where
             .adopt_stored(crate::common::storage_session_id(jar), session)
             .await?;
 
-        if !authed_before_hop && session.get_auth().is_some() {
-            // the forwarded request just got us logged in
+        let auth_after_hop = session.get_auth();
+        if auth_before_hop != auth_after_hop && session.get_auth().is_some() {
+            // Rotate after both an initial login and an MFA step-up on the owner.
             if let Some(rotation) = crate::common::SessionRotation::for_request(req).await? {
                 rotation.apply(session).await?;
             }

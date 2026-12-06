@@ -386,6 +386,7 @@ mod tests {
             ticket_requests_disabled: false,
             ticket_require_approval: false,
             require_approval: false,
+            require_mfa: false,
             ticket_max_uses: None,
             provider: None,
         }

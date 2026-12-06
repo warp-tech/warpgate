@@ -54,6 +54,7 @@ fn set_data(
     model.ticket_requests_disabled = Set(data.ticket_requests_disabled);
     model.ticket_require_approval = Set(data.ticket_require_approval);
     model.require_approval = Set(data.require_approval);
+    model.require_mfa = Set(data.require_mfa);
     model.ticket_max_uses = Set(data.ticket_max_uses);
     Ok(())
 }
@@ -133,6 +134,7 @@ pub(super) fn row(
             ticket_requests_disabled: target.ticket_requests_disabled,
             ticket_require_approval: target.ticket_require_approval,
             require_approval: target.require_approval,
+            require_mfa: target.require_mfa,
             ticket_max_uses: target.ticket_max_uses,
             references,
         },

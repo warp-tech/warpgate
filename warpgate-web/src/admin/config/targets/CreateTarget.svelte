@@ -125,6 +125,7 @@
                     options,
                     groupId: selectedGroupId,
                     requireApproval: false,
+                    requireMfa: false,
                     ticketRequestsDisabled: false,
                     ticketRequireApproval: false,
                 },

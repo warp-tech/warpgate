@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use data_encoding::HEXLOWER;
 use data_url::DataUrl;
@@ -428,6 +428,21 @@ impl Model {
             MfaEnforcement::Off
         } else {
             self.mfa_enforcement
+        }
+    }
+
+    /// Target MFA requires evidence from this login, independently of global enrollment.
+    /// A remembered web approval does not attest to either TOTP or SSO.
+    pub fn target_mfa_required_factor(
+        &self,
+        verified: &HashSet<CredentialKind>,
+    ) -> Option<CredentialKind> {
+        if verified.contains(&CredentialKind::Totp)
+            || (self.mfa_policy_exempt_sso_users && verified.contains(&CredentialKind::Sso))
+        {
+            None
+        } else {
+            Some(CredentialKind::Totp)
         }
     }
 

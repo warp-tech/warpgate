@@ -16,6 +16,8 @@ pub enum WarpgateError {
     DatabaseError(#[from] sea_orm::DbErr),
     #[error("ticket not found: {0}")]
     InvalidTicket(Uuid),
+    #[error("target requires MFA using {0:?} in the current authentication")]
+    TargetMfaRequired(crate::auth::CredentialKind),
     #[error("invalid target")]
     InvalidTarget,
     #[error("invalid credential type")]
@@ -126,6 +128,7 @@ impl UserFacingReason for WarpgateError {
         match self {
             Self::InvalidTicket(_)
             | Self::InvalidTarget
+            | Self::TargetMfaRequired(_)
             | Self::InvalidCredentialType
             | Self::UserNotFound(_)
             | Self::NameTaken
@@ -233,7 +236,9 @@ impl ResponseError for WarpgateError {
                 poem::http::StatusCode::FORBIDDEN
             }
             Self::SessionLimitReached => poem::http::StatusCode::TOO_MANY_REQUESTS,
-            Self::SessionNotApproved => poem::http::StatusCode::FORBIDDEN,
+            Self::SessionNotApproved | Self::TargetMfaRequired(_) => {
+                poem::http::StatusCode::FORBIDDEN
+            }
             Self::ClusterPeerUnreachable(_) => poem::http::StatusCode::BAD_GATEWAY,
             _ => poem::http::StatusCode::INTERNAL_SERVER_ERROR,
         }
