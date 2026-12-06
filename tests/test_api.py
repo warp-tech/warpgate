@@ -549,6 +549,46 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={204},
     ),
     AdminApiTestCase(
+        id="get_audit_webhooks",
+        permission="config_edit",
+        call=lambda api, r: api.get_audit_webhooks_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="create_audit_webhook",
+        permission="config_edit",
+        call=lambda api, r: api.create_audit_webhook_with_http_info(
+            sdk.CreateAuditWebhookRequest(
+                url="https://webhook.invalid/audit", enabled=False
+            )
+        ),
+        expected_statuses={201},
+    ),
+    AdminApiTestCase(
+        id="get_audit_webhook",
+        permission="config_edit",
+        call=lambda api, r: api.get_audit_webhook_with_http_info(
+            r["audit_webhook_id"]
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="update_audit_webhook",
+        permission="config_edit",
+        call=lambda api, r: api.update_audit_webhook_with_http_info(
+            r["audit_webhook_id"], sdk.UpdateAuditWebhookRequest(enabled=False)
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="delete_audit_webhook",
+        permission="config_edit",
+        call=lambda api, r: api.delete_audit_webhook_with_http_info(
+            r["audit_webhook_id"]
+        ),
+        expected_statuses={204},
+    ),
+    AdminApiTestCase(
         id="get_users",
         permission=None,
         call=lambda api, r: api.get_users_with_http_info(),
@@ -1192,6 +1232,9 @@ def api_test_resources(
         sdk.TargetGroupDataRequest(
             name=f"group-{uuid4()}", description="", color=sdk.BootstrapThemeColor.INFO
         )
+    ).id
+    resources["audit_webhook_id"] = ac.create_audit_webhook(
+        sdk.CreateAuditWebhookRequest(url="https://webhook.invalid/audit", enabled=False)
     ).id
     user = ac.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
     resources["user_id"] = user.id

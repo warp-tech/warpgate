@@ -5,6 +5,7 @@ pub(crate) mod layer;
 #[cfg(unix)]
 mod socket;
 mod values;
+mod webhooks;
 
 pub use database::{
     flush_database_logger, format_related_ids, install_database_logger, make_database_logger_layer,
