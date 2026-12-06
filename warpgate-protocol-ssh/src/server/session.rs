@@ -52,6 +52,7 @@ use super::exec_recording::is_scp_transfer;
 use super::russh_handler::ServerHandlerEvent;
 use super::service_output::ServiceOutput;
 use super::session_handle::SessionHandleCommand;
+use super::sftp_audit::SftpAuditSubject;
 use crate::server::get_allowed_auth_methods;
 use crate::server::service_output::{VisualConnectionChainItem, paint_fg};
 use crate::server::target_menu::{MenuEvent, spawn_target_menu_loop};
@@ -257,6 +258,7 @@ enum TargetSessionState {
 
 struct StampedTargetSession {
     id: TargetSessionId,
+    sftp_subject: SftpAuditSubject,
     /// Channels open at the same time to the same destination share a
     /// recording. Each channel's `ConnectionRecorder` holds it, so it ends
     /// when the last of them closes
@@ -264,6 +266,25 @@ struct StampedTargetSession {
 }
 
 impl StampedTargetSession {
+    fn new(
+        id: TargetSessionId,
+        user_info: &AuthStateUserInfo,
+        target: &warpgate_common::Target,
+    ) -> Self {
+        Self {
+            id,
+            sftp_subject: SftpAuditSubject {
+                session_id: id.0,
+                user_id: user_info.id,
+                username: user_info.username.clone(),
+                target_id: target.id,
+                target_name: target.name.clone(),
+                channel: 0,
+            },
+            traffic_recorders: HashMap::new(),
+        }
+    }
+
     /// `None` when recording is disabled
     async fn record_connection(
         &mut self,
@@ -1071,12 +1092,17 @@ impl ServerSession {
         &mut self,
         admitted: AdmittedTarget<TargetSSHOptions>,
     ) -> Result<()> {
+        // Only an admitted capability supplies target identity, never the
+        // pending selection or approval request. Keep it after connect_remote
+        // consumes the capability and changes TargetSelection to Connected.
+        let stamped =
+            StampedTargetSession::new(admitted.id(), admitted.user_info(), admitted.target());
+        for channel in self.channels.values_mut() {
+            channel.bind_sftp_subject(stamped.sftp_subject.clone());
+        }
         let awaiting = std::mem::replace(
             &mut self.target_session,
-            TargetSessionState::Stamped(StampedTargetSession {
-                id: admitted.id(),
-                traffic_recorders: HashMap::new(),
-            }),
+            TargetSessionState::Stamped(stamped),
         );
         self.target = TargetSelection::Found(admitted);
         let TargetSessionState::Awaiting {
@@ -1206,9 +1232,10 @@ impl ServerSession {
             }
 
             ServerHandlerEvent::SubsystemRequest(server_channel_id, name, reply) => {
-                self._channel_subsystem_request(server_channel_id, name)
+                let accepted = self
+                    ._channel_subsystem_request(server_channel_id, name)
                     .await?;
-                let _ = reply.send(true);
+                let _ = reply.send(accepted);
             }
 
             ServerHandlerEvent::PtyRequest(server_channel_id, request, reply) => {
@@ -2007,14 +2034,37 @@ impl ServerSession {
         &mut self,
         server_channel_id: ServerChannelId,
         name: String,
-    ) -> Result<(), SshClientError> {
+    ) -> Result<bool, SshClientError> {
         let channel_id = self.map_channel(server_channel_id)?;
+        let enabled = name == "sftp" && {
+            if let Ok(parameters) = Parameters::Entity::get(&self.services.db).await {
+                parameters.sftp_audit
+            } else {
+                warn!("Could not read SFTP audit setting; audit disabled for channel");
+                false
+            }
+        };
+        let subject = match &self.target_session {
+            TargetSessionState::Stamped(session) => {
+                let mut subject = session.sftp_subject.clone();
+                subject.channel = u32::from(server_channel_id.0);
+                Some(subject)
+            }
+            TargetSessionState::Awaiting { .. } => None,
+        };
+        let Some(channel) = self.channels.get_mut(&channel_id) else {
+            return Ok(false);
+        };
+        if !channel.request_subsystem(&name, enabled, subject) {
+            return Ok(false);
+        }
         info!(channel=%channel_id, "Requesting subsystem {}", &name);
         let _ = self.maybe_connect_remote().await;
         self.send_command(RCCommand::Channel(
             channel_id,
             ChannelOperation::RequestSubsystem(name),
-        ))
+        ))?;
+        Ok(true)
     }
 
     async fn _data(&mut self, server_channel_id: ServerChannelId, data: Bytes) -> Result<()> {
@@ -2802,5 +2852,100 @@ impl Drop for ServerSession {
         let _ = self.rc_abort_tx.send(());
         info!("Closed session");
         debug!("Dropped");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use warpgate_common::{Target, TargetId, UserId};
+    use warpgate_core::logging::AuditEvent;
+
+    use super::super::channel_registry::tests::Capture;
+    use super::super::sftp_audit::tests::{req, status};
+    use super::super::sftp_audit::{Decoder, Limits};
+    use super::*;
+
+    #[test]
+    fn stamped_sftp_events_use_target_session_identity() {
+        let user_session_id = UserSessionId(Uuid::from_u128(1));
+        let target_session_id = TargetSessionId(Uuid::from_u128(2));
+        assert_ne!(user_session_id.0, target_session_id.0);
+        let user_info = AuthStateUserInfo {
+            id: UserId(Uuid::from_u128(3)),
+            username: "alice".into(),
+        };
+        let target = Target {
+            id: TargetId(Uuid::from_u128(4)),
+            name: "files".into(),
+            description: String::new(),
+            allow_roles: vec![],
+            options: TargetOptions::Ssh(TargetSSHOptions {
+                host: "localhost".into(),
+                port: 22,
+                username: "alice".into(),
+                allow_insecure_algos: false,
+                auth: Default::default(),
+                jump_host: None,
+            }),
+            rate_limit_bytes_per_second: None,
+            group_id: None,
+            ticket_max_duration_seconds: None,
+            ticket_requests_disabled: false,
+            ticket_require_approval: false,
+            require_approval: false,
+            ticket_max_uses: None,
+            provider: None,
+        };
+        // The same constructor stamps both the session and its SFTP identity
+        // after admission, including when approval was pending.
+        let stamped = StampedTargetSession::new(target_session_id, &user_info, &target);
+        assert_eq!(stamped.id, target_session_id);
+        assert_eq!(stamped.sftp_subject.session_id, stamped.id.0);
+        let capture = Capture::default();
+        let _guard = tracing::subscriber::set_default(capture.clone());
+        let span = info_span!("SSH session", session = %user_session_id);
+        let _entered = span.enter();
+        AuditEvent::TargetSessionStarted {
+            session_id: target_session_id.0,
+            target_name: target.name.clone(),
+            target_id: target.id,
+            user_id: user_info.id,
+            username: user_info.username.clone(),
+        }
+        .emit();
+        let mut decoder = Decoder::new(None, Limits::default());
+        decoder.bind_subject(stamped.sftp_subject);
+        decoder.feed_client(&req(1, 3, &[]));
+        assert!(decoder.feed_server(&req(2, 3, &[])).is_empty());
+        for code in [0, 3] {
+            decoder.feed_client(&req(13, 9, &[vec![0, 0, 0, 1, b'/']]));
+            let events = decoder.feed_server(&status(9, code));
+            assert_eq!(events.len(), 1);
+            for event in events {
+                event.emit();
+            }
+        }
+        AuditEvent::TargetSessionEnded {
+            session_id: target_session_id.0,
+            target_name: target.name,
+            target_id: target.id,
+            user_id: user_info.id,
+            username: user_info.username,
+        }
+        .emit();
+        let identity = format!("session_id={}", target_session_id.0);
+        let sftp_identity = format!(
+            "{identity} session={} user_id={} target_id={} username=alice target_name=files",
+            target_session_id.0, user_info.id, target.id
+        );
+        capture.assert_fields(
+            &[
+                &format!("_type=TargetSessionStarted1 {identity}"),
+                &format!("_type=SftpPathRemoved1 {sftp_identity} result_code=0"),
+                &format!("_type=SftpPathRemoved1 {sftp_identity} result_code=3"),
+                &format!("_type=TargetSessionEnded1 {identity}"),
+            ],
+            0,
+        );
     }
 }

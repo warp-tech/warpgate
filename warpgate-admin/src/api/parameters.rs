@@ -136,6 +136,9 @@ struct ParameterValues {
     pub password_policy: PasswordPolicy,
     pub max_api_token_duration_seconds: Option<i64>,
     pub record_scp: bool,
+    #[serde(default)]
+    #[oai(default)]
+    pub sftp_audit: bool,
     pub record_desktop_keyboard_input: bool,
     pub login_protection_enabled: bool,
     pub login_protection_retention_seconds: i32,
@@ -199,6 +202,7 @@ impl ParameterValues {
             password_policy: parameters.password_policy(),
             max_api_token_duration_seconds: parameters.max_api_token_duration_seconds,
             record_scp: parameters.record_scp,
+            sftp_audit: parameters.sftp_audit,
             record_desktop_keyboard_input: parameters.record_desktop_keyboard_input,
             login_protection_enabled: parameters.login_protection_enabled,
             login_protection_retention_seconds: parameters.login_protection_retention_seconds,
@@ -312,6 +316,7 @@ struct ParameterUpdate {
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
     pub max_api_token_duration_seconds: Option<Option<i64>>,
     pub record_scp: Option<bool>,
+    pub sftp_audit: Option<bool>,
     pub record_desktop_keyboard_input: Option<bool>,
     pub login_protection_enabled: Option<bool>,
     #[oai(validator(minimum(value = "1")))]
@@ -381,6 +386,15 @@ struct LogoUpdate {
         pattern = r"^data:image/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$"
     ))]
     logo: String,
+}
+
+impl ParameterUpdate {
+    fn apply_recording_flags(&self, parameters: &mut Parameters::ActiveModel) {
+        parameters.record_scp = self.record_scp.map_or(NotSet, Set);
+        parameters.sftp_audit = self.sftp_audit.map_or(NotSet, Set);
+        parameters.record_desktop_keyboard_input =
+            self.record_desktop_keyboard_input.map_or(NotSet, Set);
+    }
 }
 
 /// `None` removes the logo.
@@ -544,9 +558,7 @@ impl Api {
         parameters.show_session_menu = body.show_session_menu.map_or(NotSet, Set);
         parameters.max_api_token_duration_seconds =
             body.max_api_token_duration_seconds.map_or(NotSet, Set);
-        parameters.record_scp = body.record_scp.map_or(NotSet, Set);
-        parameters.record_desktop_keyboard_input =
-            body.record_desktop_keyboard_input.map_or(NotSet, Set);
+        body.apply_recording_flags(&mut parameters);
 
         #[allow(clippy::cast_possible_wrap)]
         if let Some(ref policy) = body.password_policy {
@@ -685,7 +697,7 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use poem_openapi::types::ParseFromJSON;
-    use sea_orm::Database;
+    use sea_orm::{Database, EntityTrait, IntoActiveModel};
     use serde_json::json;
     use warpgate_aws::{S3Credentials, S3StorageConfig, StaticCredentials};
     use warpgate_azure::{AzureBlobConfig, AzureCredentials, ServicePrincipalCredentials};
@@ -984,6 +996,34 @@ mod tests {
         match ParameterUpdate::parse_from_json(Some(value)) {
             Ok(v) => v,
             Err(e) => panic!("{}", e.into_message()),
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_updates_preserve_sftp_audit_unless_explicitly_set() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        assert!(!Parameters::Entity::get(&db).await.unwrap().sftp_audit);
+
+        for (body, expected) in [
+            (json!({"sftp_audit": true}), true),
+            (json!({"record_scp": false}), true),
+            (json!({"sftp_audit": false}), false),
+            (json!({}), false),
+        ] {
+            let current = Parameters::Entity::get(&db).await.unwrap();
+            let mut active = current.into_active_model();
+            parse(body).apply_recording_flags(&mut active);
+            Parameters::Entity::update(active).exec(&db).await.unwrap();
+            let stored = Parameters::Entity::get(&db).await.unwrap();
+            let values = super::ParameterValues::stored(&stored).unwrap();
+            let mut response = serde_json::to_value(&values).unwrap();
+            assert_eq!(response["sftp_audit"], expected);
+            response.as_object_mut().unwrap().remove("sftp_audit");
+            let legacy = super::ParameterValues::parse_from_json(Some(response))
+                .unwrap_or_else(|e| panic!("{}", e.into_message()));
+            assert!(!legacy.sftp_audit);
         }
     }
 

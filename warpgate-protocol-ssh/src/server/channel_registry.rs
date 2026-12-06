@@ -14,9 +14,11 @@ use russh::ChannelOpenFailure;
 use russh::server::ChannelOpenHandle;
 use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
+use warpgate_core::logging::AuditEvent;
 use warpgate_core::recordings::ConnectionRecorder;
 
 use super::session::TrafficRecording;
+use super::sftp_audit::{Decoder, Limits, SftpAuditSubject};
 use crate::RCEvent;
 use crate::channel_audit::ChannelAudit;
 use crate::common::{PtyRequest, ServerChannelId};
@@ -88,6 +90,8 @@ pub struct Channel {
     server_id: Option<ServerChannelId>,
     state: ChannelState,
     pub audit: ChannelAudit,
+    subsystem_requested: bool,
+    sftp: Option<Decoder>,
     pub pty_size: Option<PtyRequest>,
     pub traffic_recorder: Option<ConnectionRecorder>,
     /// A session channel holds the target's EOF back until the exit status:
@@ -110,6 +114,8 @@ impl Channel {
                 open,
             },
             audit: ChannelAudit::new(id),
+            subsystem_requested: false,
+            sftp: None,
             pty_size: None,
             traffic_recorder: None,
             awaits_exit,
@@ -117,7 +123,53 @@ impl Channel {
         }
     }
 
+    /// Claim the subsystem once, including when auditing is disabled. A repeat
+    /// must never replace a decoder or reinterpret another subsystem's bytes.
+    pub(super) fn request_subsystem(
+        &mut self,
+        name: &str,
+        enabled: bool,
+        subject: Option<SftpAuditSubject>,
+    ) -> bool {
+        if self.subsystem_requested {
+            return false;
+        }
+        self.subsystem_requested = true;
+        if name == "sftp" && enabled {
+            self.sftp = Some(Decoder::new(subject, Limits::default()));
+        }
+        true
+    }
+
+    pub(super) fn bind_sftp_subject(&mut self, mut subject: SftpAuditSubject) {
+        if let Some(decoder) = &mut self.sftp {
+            subject.channel = self.server_id.map_or(0, |id| u32::from(id.0));
+            decoder.bind_subject(subject);
+        }
+    }
+
+    /// Observation never returns a forwarding error. Decoder diagnostics contain
+    /// only a fixed reason, never paths, handles, payloads or database errors.
+    fn observe_sftp(&mut self, client: bool, data: &[u8]) -> Vec<AuditEvent> {
+        let Some(decoder) = &mut self.sftp else {
+            return Vec::new();
+        };
+        let events = if client {
+            decoder.feed_client(data);
+            Vec::new()
+        } else {
+            decoder.feed_server(data)
+        };
+        if let Some(reason) = decoder.take_diagnostic() {
+            tracing::warn!(reason, "SFTP audit disabled for channel");
+        }
+        events
+    }
+
     pub async fn record_input(&mut self, data: &[u8]) -> anyhow::Result<()> {
+        for event in self.observe_sftp(true, data) {
+            event.emit();
+        }
         self.audit.on_input(data).await?;
         if let Some(recorder) = self.traffic_recorder.as_mut() {
             recorder.write_tx(data).await?;
@@ -126,6 +178,9 @@ impl Channel {
     }
 
     pub async fn record_output(&mut self, data: &[u8]) -> anyhow::Result<()> {
+        for event in self.observe_sftp(false, data) {
+            event.emit();
+        }
         self.audit.on_output(data).await?;
         if let Some(recorder) = self.traffic_recorder.as_mut() {
             recorder.write_rx(data).await?;
@@ -338,7 +393,18 @@ impl ChannelRegistry {
     /// Idempotent — the SSH close handshake reaches here from both the client
     /// and the target side.
     pub fn close(&mut self, id: Uuid) {
-        self.channels.remove(&id);
+        if let Some(mut channel) = self.channels.remove(&id)
+            && let Some(decoder) = &mut channel.sftp
+        {
+            decoder.finish();
+            if let Some(reason) = decoder.take_diagnostic() {
+                tracing::warn!(?reason, "SFTP audit ended with incomplete stream");
+            }
+        }
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Channel> {
+        self.channels.values_mut()
     }
 
     pub fn get(&self, id: &Uuid) -> Option<&Channel> {
@@ -374,7 +440,7 @@ impl ChannelRegistry {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use russh::ChannelId;
@@ -385,6 +451,102 @@ mod tests {
 
     fn client_id(number: u8) -> ServerChannelId {
         ServerChannelId(ChannelId::decode(&mut &[0, 0, 0, number][..]).unwrap())
+    }
+
+    #[derive(Clone, Default)]
+    pub(crate) struct Capture(Arc<std::sync::Mutex<Vec<HashMap<String, String>>>>);
+
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.target() == "audit"
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Fields(HashMap<String, String>);
+            impl tracing::field::Visit for Fields {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.insert(field.name().into(), format!("{value:?}"));
+                }
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    self.0.insert(field.name().into(), value.into());
+                }
+            }
+            if event.metadata().target() == "audit" {
+                let mut fields = Fields(HashMap::new());
+                event.record(&mut fields);
+                self.0.lock().unwrap().push(fields.0);
+            }
+        }
+    }
+
+    impl Capture {
+        pub(crate) fn assert_fields(&self, expected: &[&str], code: u32) {
+            let events = self.0.lock().unwrap();
+            assert_eq!(events.len(), expected.len());
+            for (event, fields) in events.iter().zip(expected) {
+                for field in fields.split_whitespace() {
+                    let (key, value) = field.split_once('=').unwrap();
+                    assert_eq!(event[key], value.replace('$', &code.to_string()));
+                }
+                assert!(event.contains_key("related_users"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn sftp_hooks_gate_bind_and_isolate_channels() {
+        use super::super::sftp_audit::tests::{req, status, subject};
+        let mut channels = ChannelRegistry::new();
+        let capture = Capture::default();
+        let _guard = tracing::subscriber::set_default(capture.clone());
+        for (number, name, enabled) in [
+            (1, "sftp", true),
+            (2, "sftp", false),
+            (3, "other", true),
+            (4, "sftp", true),
+        ] {
+            let id = Uuid::new_v4();
+            channels.begin_server_open(id);
+            channels.confirm_server_open(id, client_id(number)).unwrap();
+            let channel = channels.get_mut(&id).unwrap();
+            assert!(channel.request_subsystem(name, enabled, None));
+            let remove = req(13, 9, &[vec![0, 0, 0, 1, b'/']]);
+            channel.record_input(&req(1, 3, &[])).await.unwrap();
+            channel.record_input(&remove).await.unwrap();
+            assert!(!channel.request_subsystem("sftp", true, None));
+            channel.bind_sftp_subject(subject());
+            channel.record_output(&req(2, 3, &[])).await.unwrap();
+            channel.record_output(&status(9, 0)).await.unwrap();
+            // Malformation disables this channel without returning a forwarding error.
+            channel.record_input(&[0, 0, 0, 0]).await.unwrap();
+            channel.record_output(&[0, 0, 0, 0]).await.unwrap();
+            channel.record_input(&remove).await.unwrap();
+            channel.record_output(&status(9, 0)).await.unwrap();
+            channels.close(id);
+        }
+        let identity = format!(
+            "_type=SftpPathRemoved1 session={} user_id={} target_id={} username=alice target_name=files path=/ result_code=0",
+            subject().session_id,
+            subject().user_id,
+            subject().target_id
+        );
+        capture.assert_fields(
+            &[
+                &format!("{identity} channel=1"),
+                &format!("{identity} channel=4"),
+            ],
+            0,
+        );
     }
 
     #[test]

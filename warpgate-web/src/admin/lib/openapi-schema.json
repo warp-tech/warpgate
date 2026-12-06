@@ -7338,6 +7338,9 @@
           "record_scp": {
             "type": "boolean"
           },
+          "sftp_audit": {
+            "type": "boolean"
+          },
           "record_desktop_keyboard_input": {
             "type": "boolean"
           },
@@ -7578,6 +7581,10 @@
           },
           "record_scp": {
             "type": "boolean"
+          },
+          "sftp_audit": {
+            "type": "boolean",
+            "default": false
           },
           "record_desktop_keyboard_input": {
             "type": "boolean"
