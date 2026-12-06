@@ -8,6 +8,7 @@ use poem::web::Data;
 use poem::web::websocket::{WebSocket, WebSocketStream};
 use poem::{Body, IntoResponse, Request, Response, handler};
 use reqwest_websocket::Upgrade;
+use sea_orm::{ColumnTrait, DatabaseConnection, JoinType, QueryFilter, QuerySelect, RelationTrait};
 use serde::Deserialize;
 use tokio::sync::{Mutex, mpsc};
 use tokio_tungstenite::tungstenite;
@@ -16,7 +17,9 @@ use tracing::{Instrument, debug, error, warn};
 use url::Url;
 use warpgate_common::helpers::websocket::pump_websocket;
 use warpgate_common::http_headers::may_forward_header;
-use warpgate_common::{KubernetesImpersonation, TargetKubernetesOptions, WarpgateError};
+use warpgate_common::{
+    KubernetesImpersonation, TargetId, TargetKubernetesOptions, UserId, WarpgateError,
+};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::logging::{
     get_client_ip, log_request_error, log_request_result, span_for_request,
@@ -28,6 +31,7 @@ use warpgate_common_http::{
 use warpgate_core::logging::KubernetesAuditSubject;
 use warpgate_core::recordings::{TerminalRecorder, TerminalRecordingStreamId};
 use warpgate_core::{Services, WarpgateServerHandle};
+use warpgate_db_entities::{Role, TargetRoleAssignment, UserRoleAssignment};
 
 use crate::audit::{
     PendingRun, StreamOperation, classify_node_run, classify_pod_write, classify_stream,
@@ -65,6 +69,7 @@ fn upstream_impersonation_headers(
     mode: KubernetesImpersonation,
     client_headers: &http::HeaderMap,
     username: &str,
+    groups: &[String],
 ) -> Result<http::HeaderMap, WarpgateError> {
     let mut headers = http::HeaderMap::new();
     match mode {
@@ -76,7 +81,8 @@ fn upstream_impersonation_headers(
                 }
             }
         }
-        KubernetesImpersonation::WarpgateUsername => {
+        KubernetesImpersonation::WarpgateUsername
+        | KubernetesImpersonation::WarpgateUsernameAndRoles => {
             headers.insert(
                 "impersonate-user",
                 // Not `from_str`: that rejects the non-ASCII usernames the cluster
@@ -84,9 +90,51 @@ fn upstream_impersonation_headers(
                 http::HeaderValue::from_bytes(username.as_bytes())
                     .context("username as a header value")?,
             );
+            if mode == KubernetesImpersonation::WarpgateUsernameAndRoles {
+                for group in groups {
+                    headers.append(
+                        "impersonate-group",
+                        http::HeaderValue::from_bytes(group.as_bytes())
+                            .context("role name as a header value")?,
+                    );
+                }
+            }
         }
     }
     Ok(headers)
+}
+
+/// Resolve groups on every request so correlated sessions observe revoked or
+/// expired assignments. Other modes do not need a database query.
+async fn request_impersonation_headers(
+    db: &DatabaseConnection,
+    mode: KubernetesImpersonation,
+    client_headers: &http::HeaderMap,
+    user_id: UserId,
+    username: &str,
+    target_id: TargetId,
+) -> Result<http::HeaderMap, WarpgateError> {
+    let groups = if mode == KubernetesImpersonation::WarpgateUsernameAndRoles {
+        UserRoleAssignment::Entity::find_active()
+            .join(
+                JoinType::InnerJoin,
+                UserRoleAssignment::Relation::Role.def(),
+            )
+            .join(
+                JoinType::InnerJoin,
+                TargetRoleAssignment::Relation::Role.def().rev(),
+            )
+            .filter(UserRoleAssignment::Column::UserId.eq(user_id))
+            .filter(TargetRoleAssignment::Column::TargetId.eq(target_id))
+            .select_only()
+            .column(Role::Column::Name)
+            .into_tuple::<String>()
+            .all(db)
+            .await?
+    } else {
+        Vec::new()
+    };
+    upstream_impersonation_headers(mode, client_headers, username, &groups)
 }
 
 /// One entry per header name, repeated values comma-joined: the form headers
@@ -282,11 +330,15 @@ pub async fn handle_api_request(
             // The *user* session id is the one the log layer keys entries by —
             // recordings key off the target session id instead, and the two
             // must not be confused.
-            let impersonation = upstream_impersonation_headers(
+            let impersonation = request_impersonation_headers(
+                &ctx.services().db,
                 target.options().impersonation,
                 req.headers(),
+                admitted.user_info().id,
                 &admitted.user_info().username,
-            )?;
+                target.id,
+            )
+            .await?;
             let audit_subject = KubernetesAuditSubject {
                 session_id: user_session_id.0,
                 user_id: admitted.user_info().id,
@@ -1578,7 +1630,7 @@ mod tests {
         client.append("impersonate-group", "system:masters".parse().unwrap());
         client.append("impersonate-group", "devs".parse().unwrap());
         client.insert("accept", "*/*".parse().unwrap());
-        let headers = |mode| upstream_impersonation_headers(mode, &client, "alice").unwrap();
+        let headers = |mode| upstream_impersonation_headers(mode, &client, "alice", &[]).unwrap();
 
         assert!(headers(KubernetesImpersonation::Off).is_empty());
 
@@ -1596,12 +1648,12 @@ mod tests {
         assert_eq!(own.get("impersonate-user").unwrap(), "alice");
 
         let mode = KubernetesImpersonation::WarpgateUsername;
-        let utf8 = upstream_impersonation_headers(mode, &client, "józef").unwrap();
+        let utf8 = upstream_impersonation_headers(mode, &client, "józef", &[]).unwrap();
         assert_eq!(
             utf8.get("impersonate-user").unwrap().as_bytes(),
             "józef".as_bytes()
         );
-        assert!(upstream_impersonation_headers(mode, &client, "a\r\nb").is_err());
+        assert!(upstream_impersonation_headers(mode, &client, "a\r\nb", &[]).is_err());
     }
 
     #[test]
@@ -1632,3 +1684,7 @@ mod tests {
         assert_eq!(recorded["x-custom"], "a, b");
     }
 }
+
+#[cfg(test)]
+#[path = "impersonation_tests.rs"]
+mod impersonation_tests;

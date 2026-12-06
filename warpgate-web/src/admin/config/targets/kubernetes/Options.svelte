@@ -85,6 +85,9 @@
             <option value={KubernetesImpersonation.WarpgateUsername}>
                 Auto-impersonate under Warpgate username
             </option>
+            <option value={KubernetesImpersonation.WarpgateUsernameAndRoles}>
+                Auto-impersonate with Warpgate username and roles
+            </option>
         </select>
     </FormGroup>
     {#if options.impersonation === KubernetesImpersonation.AllowAll}
@@ -97,6 +100,14 @@
         <InfoBox>
             Sets Impersonate-User to the user's username. The target credential
             needs the impersonate RBAC verb.
+        </InfoBox>
+    {/if}
+    {#if options.impersonation ===
+        KubernetesImpersonation.WarpgateUsernameAndRoles}
+        <InfoBox>
+            Sets Impersonate-User to the Warpgate username and sends their
+            Warpgate roles that grant access to this target as
+            Impersonate-Group; bind cluster RBAC to those role names.
         </InfoBox>
     {/if}
 </Section>

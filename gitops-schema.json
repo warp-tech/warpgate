@@ -79,6 +79,11 @@
           "const": "warpgate_username",
           "description": "`Impersonate-User` is set to the Warpgate username; client-supplied\nimpersonation headers are dropped",
           "type": "string"
+        },
+        {
+          "const": "warpgate_username_and_roles",
+          "description": "Warpgate username and active access roles linked to this target",
+          "type": "string"
         }
       ]
     },

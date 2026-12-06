@@ -408,6 +408,9 @@ pub enum KubernetesImpersonation {
     /// impersonation headers are dropped
     #[serde(rename = "warpgate_username")]
     WarpgateUsername,
+    /// Warpgate username and active access roles linked to this target
+    #[serde(rename = "warpgate_username_and_roles")]
+    WarpgateUsernameAndRoles,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Union, JsonSchema)]
@@ -685,6 +688,22 @@ mod tests {
         TargetSSHOptions, Tls,
     };
     use crate::StoredSecrets;
+
+    #[test]
+    fn kubernetes_impersonation_config() -> anyhow::Result<()> {
+        use super::KubernetesImpersonation;
+
+        let mode = KubernetesImpersonation::WarpgateUsernameAndRoles;
+        let encoded = serde_json::to_string(&mode)?;
+        assert_eq!(encoded, r#""warpgate_username_and_roles""#);
+        assert_eq!(
+            serde_json::from_str::<KubernetesImpersonation>(&encoded)?,
+            mode
+        );
+        let options: TargetKubernetesOptions = serde_json::from_str("{}")?;
+        assert_eq!(options.impersonation, KubernetesImpersonation::Off);
+        Ok(())
+    }
 
     const REFERENCE: &str = "secret://vault-prod/secret/db#password";
 

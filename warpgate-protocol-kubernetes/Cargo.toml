@@ -48,3 +48,4 @@ warpgate-tls = { path = "../warpgate-tls", default-features = false }
 
 [dev-dependencies]
 rcgen.workspace = true
+sea-orm = { workspace = true, features = ["sqlx-sqlite"] }
