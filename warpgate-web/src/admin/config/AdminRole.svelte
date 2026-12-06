@@ -1,6 +1,6 @@
 <script lang="ts">
     import { Alert, FormGroup, Input, Tooltip } from '@sveltestrap/sveltestrap'
-    import { type AdminRole, api, type User } from 'admin/lib/api'
+    import { type AdminRole, api, type Target, type User } from 'admin/lib/api'
     import AsyncButton from 'common/AsyncButton.svelte'
     import { stringifyError } from 'common/errors'
     import ItemList, { type PaginatedResponse } from 'common/ItemList.svelte'
@@ -24,14 +24,34 @@
     let error: string | null = $state(null)
     let role: AdminRole | undefined = $state()
     setCurrentSidebarSubtitle(() => role?.name)
-    const initPromise = init()
-
     let disabled = $state(false)
+    let allTargets: Target[] = $state([])
+    let approvalTargetIds: string[] = $state([])
+    const initPromise = init()
 
     async function init() {
         role = await api.getAdminRole({ id: params.id })
         disabled = role.builtin || !$adminPermissions.adminRolesManage
+        const [targets, ids] = await Promise.all([
+            api.getTargets(),
+            api.getAdminRoleApprovalTargets({ id: params.id }),
+        ])
+        allTargets = targets.sort((a, b) => a.name.localeCompare(b.name))
+        approvalTargetIds = ids
         return role
+    }
+
+    async function saveApprovalTargets() {
+        error = null
+        try {
+            approvalTargetIds = await api.updateAdminRoleApprovalTargets({
+                id: params.id,
+                requestBody: [...approvalTargetIds].sort(),
+            })
+        } catch (err) {
+            error = await stringifyError(err)
+            throw err
+        }
     }
 
     function loadUsers(): rx.Observable<PaginatedResponse<User>> {
@@ -212,6 +232,77 @@
                     </div>
                 {/each}
             </div>
+            {#if role.approveSessions}
+                <div class="mt-4">
+                    <h5>Approval targets</h5>
+                    <fieldset>
+                        <legend class="fs-6">Scope</legend>
+                        <label class="form-check">
+                            <input
+                                class="form-check-input"
+                                type="radio"
+                                name="approval-target-scope"
+                                checked={role.approveSessionsLimitedToTargets ===
+                                    false}
+                                onchange={() =>
+                                    (role.approveSessionsLimitedToTargets = false)}
+                                {disabled}
+                            >
+                            <span class="form-check-label">All targets</span>
+                        </label>
+                        <label class="form-check">
+                            <input
+                                class="form-check-input"
+                                type="radio"
+                                name="approval-target-scope"
+                                checked={role.approveSessionsLimitedToTargets ===
+                                    true}
+                                onchange={() =>
+                                    (role.approveSessionsLimitedToTargets = true)}
+                                {disabled}
+                            >
+                            <span class="form-check-label"
+                                >Selected targets</span
+                            >
+                        </label>
+                    </fieldset>
+                    <p class="text-muted" id="approval-targets-help">
+                        Update saves the scope mode and role permissions.
+                        Switching modes keeps the saved target selection.
+                    </p>
+                    {#if role.approveSessionsLimitedToTargets}
+                        <p class="text-muted">
+                            Save approval targets saves only the selection
+                            below. An empty selection allows approval of no
+                            targets in Selected targets mode.
+                        </p>
+                        <FormGroup>
+                            <label for="approval-targets">Targets</label>
+                            <select
+                                id="approval-targets"
+                                class="form-control"
+                                multiple
+                                aria-describedby="approval-targets-help"
+                                bind:value={approvalTargetIds}
+                                {disabled}
+                            >
+                                {#each allTargets as target (target.id)}
+                                    <option value={target.id}>
+                                        {target.name}
+                                    </option>
+                                {/each}
+                            </select>
+                        </FormGroup>
+                        <AsyncButton
+                            color="primary"
+                            {disabled}
+                            click={saveApprovalTargets}
+                        >
+                            Save approval targets
+                        </AsyncButton>
+                    {/if}
+                </div>
+            {/if}
             {#if error}
                 <Alert color="danger">{error}</Alert>
             {/if}
