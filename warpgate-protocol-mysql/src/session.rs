@@ -9,9 +9,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 use tracing::{error, info, info_span, trace, warn};
 use url::Url;
-use warpgate_common::auth::{AuthSelector, redacted_selector};
+use warpgate_common::auth::{AuthSelector, AuthState, redacted_selector};
 use warpgate_common::helpers::rng::get_crypto_rng;
-use warpgate_common::{Protocol, Secret, TargetMySqlOptions, UserSessionId};
+use warpgate_common::{Protocol, Secret, TargetId, TargetMySqlOptions, UserSessionId};
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::{
     AdmittedTarget, ApprovedTarget, AuthOkPermit, DbAuthTransport, Services, WarpgateServerHandle,
@@ -52,7 +52,24 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> DbAuthTransport for MySqlSession<
     type Error = MySqlError;
 
     const PROTOCOL: Protocol = crate::common::PROTOCOL_NAME;
-    const SUPPORTS_WEB_APPROVAL: bool = false;
+    const SUPPORTS_WEB_APPROVAL: bool = true;
+    const RECONNECT_WEB_APPROVAL: bool = true;
+
+    async fn retain_web_approval(
+        &mut self,
+        state: Arc<Mutex<AuthState>>,
+        target_id: TargetId,
+        password_verified: bool,
+    ) -> Result<bool, MySqlError> {
+        Ok(warpgate_core::AuthStateStore::retain_mysql_reconnect(
+            &self.services.auth_state_store,
+            state,
+            target_id,
+            password_verified,
+            self.server_handle.clone(),
+        )
+        .await)
+    }
 
     /// The password arrived in the handshake. There is no second prompt in the
     /// MySQL protocol, so a repeat request denies the login.
@@ -78,15 +95,19 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> DbAuthTransport for MySqlSession<
         Ok(construct_external_url(None, &*self.services.config.lock().await, None).await?)
     }
 
-    /// The MySQL connection phase has no packet for showing the user a link, so
-    /// a policy requiring web approval can't be satisfied over MySQL.
+    /// An ERR ends this connection; the retained state authorizes one reconnect.
     async fn send_web_approval_prompt(
         &mut self,
-        _url: &Url,
-        _identification_string: &str,
+        url: &Url,
+        identification_string: &str,
     ) -> Result<bool, MySqlError> {
-        warn!("Web user approval is not supported over MySQL");
-        Ok(false)
+        self.stream.push(&ErrPacket {
+            error_code: 1045,
+            sql_state: Some("28000".to_owned()),
+            error_message: format!("Browser approval required ({identification_string}): {url} - approve, then reconnect without a password"),
+        }, ())?;
+        self.stream.flush().await?;
+        Ok(true)
     }
 
     async fn send_denied(&mut self) -> Result<(), MySqlError> {

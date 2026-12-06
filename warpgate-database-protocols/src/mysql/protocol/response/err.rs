@@ -51,8 +51,11 @@ impl Encode<'_, ()> for ErrPacket {
     fn encode_with(&self, buf: &mut Vec<u8>, _: ()) {
         buf.put_u8(0xff);
         buf.put_u16_le(self.error_code);
-        buf.extend_from_slice(self.error_message.as_bytes())
-        //TODO: sql_state
+        if let Some(sql_state) = &self.sql_state {
+            buf.put_u8(b'#');
+            buf.extend_from_slice(sql_state.as_bytes());
+        }
+        buf.extend_from_slice(self.error_message.as_bytes());
     }
 }
 
@@ -80,4 +83,24 @@ fn test_decode_err_packet_unknown_database() {
     assert_eq!(p.error_code, 1049);
     assert_eq!(p.sql_state.as_deref(), Some("42000"));
     assert_eq!(&p.error_message, "Unknown database \'unknown\'");
+}
+
+#[test]
+fn test_encode_optional_sql_state() {
+    for (sql_state, expected) in [
+        (
+            Some("28000".to_owned()),
+            b"\xff\x15\x04#28000Approval URL".as_slice(),
+        ),
+        (None, b"\xff\x15\x04Approval URL".as_slice()),
+    ] {
+        let packet = ErrPacket {
+            error_code: 1045,
+            sql_state,
+            error_message: "Approval URL".into(),
+        };
+        let mut wire = Vec::new();
+        packet.encode_with(&mut wire, ());
+        assert_eq!(wire, expected);
+    }
 }
