@@ -73,12 +73,21 @@ pub fn translate(input: &DesktopInput, ops: &mut Vec<Operation>) {
             }
         }
         DesktopInput::Wheel {
-            vertical, delta, ..
+            vertical,
+            delta,
+            units,
+            ..
         } => {
-            ops.push(Operation::WheelRotations(WheelRotations {
-                is_vertical: vertical,
-                rotation_units: delta.saturating_mul(WHEEL_UNITS_PER_NOTCH),
-            }));
+            // Pass a viewer's exact rotation through, so the target scrolls smoothly the
+            // way it would with that wheel attached locally.
+            let rotation_units =
+                units.unwrap_or_else(|| delta.saturating_mul(WHEEL_UNITS_PER_NOTCH));
+            if rotation_units != 0 {
+                ops.push(Operation::WheelRotations(WheelRotations {
+                    is_vertical: vertical,
+                    rotation_units,
+                }));
+            }
         }
         DesktopInput::Key {
             keysym,
@@ -315,5 +324,42 @@ mod tests {
         assert_eq!(xs(&hold.released().await), [1]);
         assert_eq!(started.elapsed(), TIMEOUT);
         assert_eq!(xs(&hold.admit(moves(&[2])).unwrap()), [2]);
+    }
+}
+
+#[cfg(test)]
+mod wheel_translate_tests {
+    use super::*;
+
+    fn rotation(units: Option<i16>, delta: i16) -> Vec<i16> {
+        let mut ops = Vec::new();
+        translate(
+            &DesktopInput::Wheel {
+                x: 0,
+                y: 0,
+                vertical: true,
+                delta,
+                units,
+            },
+            &mut ops,
+        );
+        ops.into_iter()
+            .filter_map(|op| match op {
+                Operation::WheelRotations(w) => Some(w.rotation_units),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn exact_units_win_over_notches() {
+        assert_eq!(rotation(Some(15), 0), vec![15]);
+        assert_eq!(rotation(Some(-240), -2), vec![-240]);
+    }
+
+    #[test]
+    fn notches_without_units_are_scaled() {
+        assert_eq!(rotation(None, 1), vec![120]);
+        assert!(rotation(None, 0).is_empty());
     }
 }
