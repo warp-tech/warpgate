@@ -555,6 +555,27 @@
                                             (10m).
                                         </small>
                                     </FormGroup>
+
+                                    <FormGroup
+                                        floating
+                                        label="Log query results"
+                                    >
+                                        <input
+                                            class="form-check-input"
+                                            type="checkbox"
+                                            bind:checked={target.options
+                                                .logQueryResults}
+                                            disabled={!$adminPermissions.targetsEdit}
+                                        >
+                                        <small class="form-text text-muted">
+                                            When enabled, the proxy logs the
+                                            results of database queries (rows
+                                            and column values) for auditing.
+                                            Preview is limited to up to 10 rows,
+                                            64 columns, 256 bytes per value, and
+                                            16 KiB total per result.
+                                        </small>
+                                    </FormGroup>
                                 {/if}
 
                                 <FormGroup
