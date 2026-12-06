@@ -316,6 +316,9 @@ pub struct Model {
     pub record_scp: bool,
     /// Whether keystrokes are kept in desktop session recordings.
     pub record_desktop_keyboard_input: bool,
+    /// Send RDP viewers the screen over the Graphics Pipeline (RemoteFX Progressive)
+    /// when they support it, instead of legacy bitmap updates.
+    pub rdp_graphics_pipeline: bool,
     pub tutorial_dismissed: bool,
     pub login_protection_enabled: bool,
     pub login_protection_retention_seconds: i32,
@@ -565,6 +568,7 @@ mod tests {
             max_api_token_duration_seconds: None,
             record_scp: true,
             record_desktop_keyboard_input: true,
+            rdp_graphics_pipeline: false,
             admin_approval_timeout_seconds: None,
             admin_approval_grace_period_seconds: None,
             tutorial_dismissed: false,
