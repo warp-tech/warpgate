@@ -8,6 +8,7 @@ macro_rules! with_every_entity {
         $callback![
             AdminRole,
             ApiToken,
+            AuditWebhook,
             CertificateCredential,
             CertificateRevocation,
             FailedLoginAttempt,

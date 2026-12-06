@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { adminPermissions } from 'admin/lib/store'
     import { useSidebar } from 'common/sidebarState.svelte'
     import Router from 'svelte-spa-router'
     import { wrap } from 'svelte-spa-router/wrap'
@@ -55,6 +56,18 @@
         '/tickets/create': wrap({
             asyncComponent: () => import('./CreateTicket.svelte'),
         }),
+        '/audit-webhooks/create': wrap({
+            asyncComponent: () =>
+                import('./audit-webhooks/CreateAuditWebhook.svelte'),
+        }),
+        '/audit-webhooks/:id': wrap({
+            asyncComponent: () =>
+                import('./audit-webhooks/AuditWebhook.svelte'),
+        }),
+        '/audit-webhooks': wrap({
+            asyncComponent: () =>
+                import('./audit-webhooks/AuditWebhooks.svelte'),
+        }),
         '/target-groups/create': wrap({
             asyncComponent: () =>
                 import('./target-groups/CreateTargetGroup.svelte'),
@@ -68,6 +81,9 @@
     }
 
     useSidebar(() => [
+        ...($adminPermissions.configEdit
+            ? [{ title: 'Audit webhooks', href: '/manage/audit-webhooks' }]
+            : []),
         {
             title: 'Targets',
             href: '/manage/targets',

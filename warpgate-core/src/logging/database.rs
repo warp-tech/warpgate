@@ -37,6 +37,7 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     ValuesLogLayer::new(|values, target| {
+        super::webhooks::enqueue(&values, &target);
         if let Some(entry) = values_to_log_entry_data(values, target) {
             let _ = QUEUE.sender.send(entry);
         }
@@ -44,6 +45,7 @@ where
 }
 
 pub fn install_database_logger(database: DatabaseConnection) {
+    super::webhooks::install(database.clone());
     tokio::spawn(async move {
         let mut receiver = QUEUE.receiver.lock().await;
         while let Some(entry) = receiver.recv().await {

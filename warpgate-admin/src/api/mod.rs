@@ -1,6 +1,7 @@
 use poem_openapi::OpenApi;
 
 mod admin_roles;
+mod audit_webhooks;
 mod certificate_credentials;
 pub mod cluster_notifications;
 pub mod cluster_proxy;
@@ -94,6 +95,10 @@ pub fn get() -> impl OpenApi {
             certificate_credentials::ListApi,
             certificate_credentials::DetailApi,
         ),
-        (secret_backends::Api, gitops::Api),
+        (
+            secret_backends::Api,
+            gitops::Api,
+            (audit_webhooks::ListApi, audit_webhooks::DetailApi),
+        ),
     )
 }

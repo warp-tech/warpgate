@@ -5539,6 +5539,190 @@
         ],
         "operationId": "get_gitops_history_latest"
       }
+    },
+    "/audit-webhooks": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuditWebhook"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_audit_webhooks"
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAuditWebhookRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditWebhook"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_audit_webhook"
+      }
+    },
+    "/audit-webhooks/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditWebhook"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_audit_webhook"
+      },
+      "put": {
+        "summary": "Partial update: omitted fields retain their stored values.",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAuditWebhookRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditWebhook"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_audit_webhook"
+      },
+      "delete": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "delete_audit_webhook"
+      }
     }
   },
   "components": {
@@ -5836,6 +6020,38 @@
           }
         }
       },
+      "AuditWebhook": {
+        "type": "object",
+        "title": "AuditWebhook",
+        "required": [
+          "id",
+          "enabled",
+          "events",
+          "url",
+          "has_secret"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "url": {
+            "type": "string"
+          },
+          "has_secret": {
+            "type": "boolean"
+          }
+        }
+      },
       "AutoCredentials": {
         "type": "object",
         "title": "AutoCredentials"
@@ -6088,6 +6304,34 @@
           },
           "remote_key_base64": {
             "type": "string"
+          }
+        }
+      },
+      "CreateAuditWebhookRequest": {
+        "type": "object",
+        "title": "CreateAuditWebhookRequest",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Required HTTP(S) URL, at most 8192 bytes. No userinfo or fragment."
+          },
+          "secret": {
+            "type": "string",
+            "description": "Write-only HMAC secret, at most 4096 bytes. Empty means no signature.",
+            "writeOnly": true
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "type": "array",
+            "description": "Exact versioned `_type` names; [] means all events, including future types.\nAt most 256 nonempty names of 256 bytes, without whitespace or controls.",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -9992,6 +10236,31 @@
           "ip": {
             "type": "string",
             "description": "IP address to unblock (IPv4 or IPv6)."
+          }
+        }
+      },
+      "UpdateAuditWebhookRequest": {
+        "type": "object",
+        "title": "UpdateAuditWebhookRequest",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Omitted keeps the URL; empty is invalid. Same validation as create."
+          },
+          "secret": {
+            "type": "string",
+            "description": "Omitted keeps the secret, empty removes it, nonempty replaces it.",
+            "writeOnly": true
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "type": "array",
+            "description": "Omitted keeps the filters; [] means all events. Same rules as create.",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
