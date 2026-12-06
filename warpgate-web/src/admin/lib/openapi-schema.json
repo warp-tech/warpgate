@@ -7341,6 +7341,9 @@
           "record_desktop_keyboard_input": {
             "type": "boolean"
           },
+          "rdp_graphics_pipeline": {
+            "type": "boolean"
+          },
           "login_protection_enabled": {
             "type": "boolean"
           },
@@ -7484,6 +7487,7 @@
           "password_policy",
           "record_scp",
           "record_desktop_keyboard_input",
+          "rdp_graphics_pipeline",
           "login_protection_enabled",
           "login_protection_retention_seconds",
           "lp_ip_max_attempts",
@@ -7580,6 +7584,9 @@
             "type": "boolean"
           },
           "record_desktop_keyboard_input": {
+            "type": "boolean"
+          },
+          "rdp_graphics_pipeline": {
             "type": "boolean"
           },
           "login_protection_enabled": {

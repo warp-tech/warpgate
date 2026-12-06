@@ -19,8 +19,9 @@ ironrdp-egfx = "0.5"
 ironrdp-graphics = "0.11"
 ironrdp-input = "0.9"
 ironrdp-pdu = "0.11"
-ironrdp-server = "0.14"
+ironrdp-server = { version = "0.14", features = ["egfx"] }
 ironrdp-session = "0.13"
+ironrdp-svc = "0.10"
 ironrdp-tokio = "0.12"
 libz-sys = { version = "1", features = ["static"] } # winscard (via sspi) links C zlib
 openssl = { version = "0.10", optional = true, features = ["vendored"] }

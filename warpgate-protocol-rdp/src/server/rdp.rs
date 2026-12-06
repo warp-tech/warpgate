@@ -28,6 +28,7 @@ use warpgate_core::{DesktopInput, Scancode};
 use warpgate_desktop_ui::DEFAULT_SIZE;
 
 use super::clipboard::ViewerClipboard;
+use super::egfx::{self, EncoderMsg};
 use super::protocol::{AuthVerdict, Event, Input};
 use crate::desktop_size::{MAX_DESKTOP_DIM, bound_desktop_size};
 #[cfg(test)]
@@ -54,6 +55,7 @@ pub fn run_on_thread<S>(
     size: (u16, u16),
     out_tx: mpsc::UnboundedSender<Event>,
     in_rx: mpsc::Receiver<Input>,
+    graphics_pipeline: bool,
 ) -> oneshot::Receiver<Result<()>>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
@@ -73,8 +75,18 @@ where
                 return;
             }
         };
-        let result =
-            runtime.block_on(run(stream, cert_pem, key_pem, size, out_tx, in_rx).instrument(span));
+        let result = runtime.block_on(
+            run(
+                stream,
+                cert_pem,
+                key_pem,
+                size,
+                out_tx,
+                in_rx,
+                graphics_pipeline,
+            )
+            .instrument(span),
+        );
         let _ = done_tx.send(result);
     });
     done_rx
@@ -88,6 +100,7 @@ async fn run<S>(
     size: (u16, u16),
     out_tx: mpsc::UnboundedSender<Event>,
     in_rx: mpsc::Receiver<Input>,
+    graphics_pipeline: bool,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
@@ -106,6 +119,17 @@ where
 
     let clipboard = ViewerClipboard::new(out_tx.clone());
 
+    // Graphics Pipeline output (RemoteFX Progressive) for viewers that open the EGFX
+    // channel; others keep receiving legacy bitmap updates.
+    let gfx = graphics_pipeline.then(egfx::Egfx::default);
+    let gfx_output = gfx
+        .as_ref()
+        .and_then(|gfx| egfx::EgfxOutput::spawn(gfx.clone()));
+    let gfx_factory = gfx_output
+        .as_ref()
+        .and(gfx.as_ref())
+        .map(egfx::Egfx::factory);
+
     let router = tokio::spawn(
         route_input(
             in_rx,
@@ -115,6 +139,7 @@ where
                 out: out_tx.clone(),
             },
             clipboard.clone(),
+            gfx_output,
         )
         .in_current_span(),
     );
@@ -153,6 +178,7 @@ where
         .with_cliprdr_factory(Some(Box::new(clipboard)))
         .with_max_static_channel_message_size(MAX_STATIC_CHANNEL_MESSAGE_SIZE)
         .with_max_dynamic_channel_message_size(MAX_DYNAMIC_CHANNEL_MESSAGE_SIZE)
+        .with_gfx_factory(gfx_factory)
         .build();
 
     if let Err(error) = server.run_connection(stream).await {
@@ -201,7 +227,9 @@ async fn route_input(
     frame_tx: mpsc::Sender<DisplayUpdate>,
     display: DisplayRouteState,
     clipboard: ViewerClipboard,
+    gfx: Option<egfx::EgfxOutput>,
 ) {
+    let mut gfx_size = (0u16, 0u16);
     while let Some(msg) = rx.recv().await {
         match msg {
             Input::Frame {
@@ -211,6 +239,31 @@ async fn route_input(
                 height,
                 data,
             } => {
+                if let Some(gfx) = &gfx {
+                    let size = {
+                        let size = display.size.lock().await;
+                        (size.width, size.height)
+                    };
+                    if size != gfx_size {
+                        gfx_size = size;
+                        gfx.send(EncoderMsg::Resize {
+                            width: size.0,
+                            height: size.1,
+                        });
+                    }
+                    gfx.send(EncoderMsg::Blit {
+                        x,
+                        y,
+                        width,
+                        height,
+                        data: data.clone(),
+                    });
+                    // Once the viewer draws from the graphics pipeline, legacy bitmaps
+                    // would only waste bandwidth.
+                    if gfx.is_active() {
+                        continue;
+                    }
+                }
                 if let Some(update) = frame_to_update(x, y, width, height, data)
                     && frame_tx.send(update).await.is_err()
                 {
