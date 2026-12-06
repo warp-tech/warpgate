@@ -225,6 +225,7 @@ pub struct AdminRole {
     pub sessions_view: bool,
     pub sessions_terminate: bool,
     pub approve_sessions: bool,
+    pub approve_sessions_limited_to_targets: bool,
 
     pub recordings_view: bool,
 
@@ -376,6 +377,7 @@ mod admin_permission_set_tests {
             sessions_view: false,
             sessions_terminate: false,
             approve_sessions: false,
+            approve_sessions_limited_to_targets: false,
             recordings_view: false,
             tickets_create: false,
             tickets_delete: false,

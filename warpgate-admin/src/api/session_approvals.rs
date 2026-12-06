@@ -4,18 +4,19 @@ use poem::{IntoResponse, handler};
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use time::OffsetDateTime;
 use warpgate_common::auth::ApprovalKind;
 use warpgate_common::{AdminPermission, UserSessionId, WarpgateError};
 use warpgate_common_http::AuthenticatedRequestContext;
 use warpgate_core::approvals::{ApprovalDecision, ApprovalScope};
 use warpgate_core::cluster::{ClusterNotification, refresh_notification_stream};
-use warpgate_db_entities::{Parameters, SessionApprovalRequest};
+use warpgate_db_entities::Parameters;
 
 use super::AdminContext;
 use crate::api::common::require_admin_permission;
-use crate::approvals::{Approver, find_pending_approval, resolve_pending_approval};
+use crate::approvals::{
+    Approver, find_pending_approval, resolve_pending_approval, visible_pending_approvals,
+};
 
 pub struct Api;
 
@@ -81,17 +82,8 @@ impl Api {
         operation_id = "get_session_approvals"
     )]
     async fn api_list(&self, admin: AdminContext) -> poem::Result<ListResponse> {
-        use SessionApprovalRequest as SAR;
-
         admin.require(AdminPermission::ApproveSessions)?;
-
-        let requests = SAR::Entity::find()
-            .filter(SAR::Column::Kind.eq(ApprovalKind::Admin))
-            .filter(SAR::Column::Status.eq(SAR::ApprovalRequestStatus::Pending))
-            .order_by_asc(SAR::Column::Started)
-            .all(&admin.services().db)
-            .await
-            .map_err(WarpgateError::from)?;
+        let requests = visible_pending_approvals(&admin).await?;
 
         let caching_grace_seconds = Parameters::Entity::get(&admin.services().db)
             .await

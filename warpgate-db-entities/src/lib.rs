@@ -7,6 +7,7 @@ macro_rules! with_every_entity {
     ($callback:ident) => {
         $callback![
             AdminRole,
+            AdminRoleApprovalTarget,
             ApiToken,
             CertificateCredential,
             CertificateRevocation,

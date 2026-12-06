@@ -706,6 +706,134 @@
         "operationId": "create_admin_role"
       }
     },
+    "/admin-roles/{id}/approval-targets": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_admin_role_approval_targets"
+      },
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_admin_role_approval_targets"
+      }
+    },
     "/admin-roles/{id}": {
       "get": {
         "parameters": [
@@ -5603,6 +5731,7 @@
           "sessions_view",
           "sessions_terminate",
           "approve_sessions",
+          "approve_sessions_limited_to_targets",
           "recordings_view",
           "tickets_create",
           "tickets_delete",
@@ -5661,6 +5790,9 @@
             "type": "boolean"
           },
           "approve_sessions": {
+            "type": "boolean"
+          },
+          "approve_sessions_limited_to_targets": {
             "type": "boolean"
           },
           "recordings_view": {
@@ -5752,6 +5884,9 @@
             "type": "boolean"
           },
           "approve_sessions": {
+            "type": "boolean"
+          },
+          "approve_sessions_limited_to_targets": {
             "type": "boolean"
           },
           "recordings_view": {

@@ -34,6 +34,7 @@ pub struct Model {
     pub sessions_view: bool,
     pub sessions_terminate: bool,
     pub approve_sessions: bool,
+    pub approve_sessions_limited_to_targets: bool,
 
     pub recordings_view: bool,
 
@@ -89,6 +90,7 @@ impl From<Model> for warpgate_common::AdminRole {
             sessions_view: model.sessions_view,
             sessions_terminate: model.sessions_terminate,
             approve_sessions: model.approve_sessions,
+            approve_sessions_limited_to_targets: model.approve_sessions_limited_to_targets,
             recordings_view: model.recordings_view,
             tickets_create: model.tickets_create,
             tickets_delete: model.tickets_delete,
