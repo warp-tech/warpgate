@@ -346,6 +346,46 @@
         target: string
     }
 
+    interface SftpEvent {
+        session: string
+        user_id: string
+        username: string
+        target_id: string
+        target_name: string
+        channel: string
+        result_code: string
+        path?: string
+    }
+
+    type SftpAuditEntry = SftpEvent &
+        (
+            | { _type: 'SftpFileOpened1'; flags: string }
+            | {
+                  _type: 'SftpFileClosed1'
+                  bytes_read: string
+                  bytes_written: string
+              }
+            | { _type: 'SftpPathRemoved1'; directory: string }
+            | { _type: 'SftpPathRenamed1'; new_path: string; posix: string }
+            | { _type: 'SftpDirCreated1'; mode?: string }
+            | { _type: 'SftpAttrsChanged1'; mode?: string }
+            | {
+                  _type: 'SftpLinkCreated1'
+                  target_path: string
+                  symbolic: string
+              }
+        )
+
+    const sftpOperationWording: Record<SftpAuditEntry['_type'], string> = {
+        SftpFileOpened1: 'opened file',
+        SftpFileClosed1: 'closed file',
+        SftpPathRemoved1: 'removed path',
+        SftpPathRenamed1: 'renamed path',
+        SftpDirCreated1: 'created directory',
+        SftpAttrsChanged1: 'changed attributes',
+        SftpLinkCreated1: 'created link',
+    }
+
     /** Identity every Kubernetes audit event carries. */
     interface KubernetesEvent {
         user_id: string
@@ -439,6 +479,7 @@
         | TicketCreated1
         | TicketDeleted1
         | WebApprovalBypassed1
+        | SftpAuditEntry
         | KubernetesExecStarted1
         | KubernetesAttachStarted1
         | KubernetesPortForwardStarted1
@@ -469,6 +510,13 @@
         'CredentialDeleted1',
         'TicketCreated1',
         'TicketDeleted1',
+        'SftpFileOpened1',
+        'SftpFileClosed1',
+        'SftpPathRemoved1',
+        'SftpPathRenamed1',
+        'SftpDirCreated1',
+        'SftpAttrsChanged1',
+        'SftpLinkCreated1',
         'KubernetesExecStarted1',
         'KubernetesAttachStarted1',
         'KubernetesPortForwardStarted1',
@@ -836,6 +884,73 @@
                                         />
                                         on
                                         <strong>{richEntry.target}</strong>
+                                    </div>
+                                {:else if richEntry?._type ===
+                                    'SftpFileOpened1' ||
+                                    richEntry?._type === 'SftpFileClosed1' ||
+                                    richEntry?._type === 'SftpPathRemoved1' ||
+                                    richEntry?._type === 'SftpPathRenamed1' ||
+                                    richEntry?._type === 'SftpDirCreated1' ||
+                                    richEntry?._type === 'SftpAttrsChanged1' ||
+                                    richEntry?._type === 'SftpLinkCreated1'}
+                                    <div class="rich-entry">
+                                        <UserBadge
+                                            id={richEntry.user_id}
+                                            name={richEntry.username}
+                                        />
+                                        SFTP
+                                        <strong
+                                            >{sftpOperationWording[
+                                                richEntry._type
+                                            ]}</strong
+                                        >
+                                        on
+                                        <TargetBadge
+                                            id={richEntry.target_id}
+                                            name={richEntry.target_name}
+                                        />
+                                        {#if richEntry.path !== undefined}
+                                            path
+                                            <strong>{richEntry.path}</strong>
+                                        {/if}
+                                        {#if richEntry._type ===
+                                            'SftpPathRenamed1'}
+                                            to
+                                            <strong
+                                                >{richEntry.new_path}</strong
+                                            >
+                                            (POSIX: {richEntry.posix})
+                                        {:else if richEntry._type ===
+                                            'SftpLinkCreated1'}
+                                            to
+                                            <strong
+                                                >{richEntry.target_path}</strong
+                                            >
+                                            (symbolic: {richEntry.symbolic})
+                                        {:else if richEntry._type ===
+                                            'SftpFileOpened1'}
+                                            flags:
+                                            <strong>{richEntry.flags}</strong>
+                                        {:else if richEntry._type ===
+                                            'SftpFileClosed1'}
+                                            read:
+                                            <strong
+                                                >{richEntry.bytes_read}</strong
+                                            >
+                                            bytes, written:
+                                            <strong
+                                                >{richEntry.bytes_written}</strong
+                                            >
+                                            bytes
+                                        {:else if richEntry._type ===
+                                            'SftpPathRemoved1'}
+                                            (directory: {richEntry.directory})
+                                        {:else if richEntry.mode !== undefined}
+                                            mode:
+                                            <strong>{richEntry.mode}</strong>
+                                        {/if}
+                                        status:
+                                        <strong>{richEntry.result_code}</strong>
                                     </div>
                                 {:else if richEntry?._type ===
                                     'KubernetesExecStarted1'}

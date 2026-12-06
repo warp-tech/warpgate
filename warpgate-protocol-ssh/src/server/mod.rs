@@ -7,6 +7,7 @@ mod russh_handler;
 mod service_output;
 mod session;
 mod session_handle;
+mod sftp_audit;
 mod target_menu;
 use std::borrow::Cow;
 use std::net::SocketAddr;

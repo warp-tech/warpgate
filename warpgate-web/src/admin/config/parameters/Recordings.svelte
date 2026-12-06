@@ -444,5 +444,21 @@
                 </HelpText>
             </Section>
         {/if}
+        <Section id="audit" title="Audit">
+            <label for="sftpAudit" class="d-flex align-items-center mt-2">
+                <Input
+                    id="sftpAudit"
+                    class="mb-0 me-2"
+                    type="switch"
+                    bind:checked={parameters.sftpAudit}
+                />
+                <div>Audit SFTP operations</div>
+            </label>
+            <HelpText>
+                Disabled by default. Log SFTP v3 file operations, paths and byte
+                counts without file contents. Works independently of session
+                recording and applies to new SFTP channels.
+            </HelpText>
+        </Section>
     {/snippet}
 </ParametersForm>

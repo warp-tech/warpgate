@@ -18,6 +18,7 @@ ratatui = { version = "0.30", default-features = false, features = [
     "unstable-backend-writer",
 ] }
 russh.workspace = true
+russh-sftp = { version = "=2.1.1", default-features = false }
 sea-orm.workspace = true
 serde.workspace = true
 termcolor = { version = "1", default-features = false }
