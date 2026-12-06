@@ -1,4 +1,5 @@
 <script lang="ts">
+    import InfoBox from 'common/InfoBox.svelte'
     import NavListItem from 'common/NavListItem.svelte'
     import { serverInfo } from 'gateway/lib/store'
 </script>
@@ -9,11 +10,15 @@
     {/if}
 </div>
 
-<NavListItem
-    title="API tokens"
-    description="Manage your API tokens"
-    href="/profile/api-tokens"
-/>
+{#if $serverInfo?.allowUserApiTokens}
+    <NavListItem
+        title="API tokens"
+        description="Manage your API tokens"
+        href="/profile/api-tokens"
+    />
+{:else if $serverInfo}
+    <InfoBox>User API tokens have been disabled by your administrator.</InfoBox>
+{/if}
 
 {#if $serverInfo}
     {#if $serverInfo.ownCredentialManagementAllowed}

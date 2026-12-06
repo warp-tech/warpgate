@@ -471,6 +471,13 @@ async fn cluster_request_authorization(
     let Some(header) = req.headers().get(&X_WARPGATE_CLUSTER_IDENTITY) else {
         return Ok(Some(RequestAuthorization::ClusterPeer));
     };
+    if req
+        .headers()
+        .contains_key(&X_WARPGATE_CLUSTER_IDENTITY_TOKEN)
+        && !ctx.parameters().await?.allow_user_api_tokens
+    {
+        return Ok(None);
+    }
     let Some(user_id) = header.to_str().ok().and_then(|s| s.parse::<Uuid>().ok()) else {
         return Ok(None);
     };
@@ -504,6 +511,9 @@ async fn user_for_api_token(
     ctx: &UnauthenticatedRequestContext,
     token: &str,
 ) -> Result<Option<warpgate_common::User>, WarpgateError> {
+    if !ctx.parameters().await?.allow_user_api_tokens {
+        return Ok(None);
+    }
     let services = ctx.services();
     let remote_ip = get_client_ip_addr(req, services).await;
 
@@ -673,6 +683,104 @@ pub async fn inject_request_authorization<E: Endpoint + 'static>(
 #[cfg(test)]
 mod tests {
     use super::{StatusCode, gateway_redirect, host_is_subdomain_of_or_equal};
+
+    async fn token_policy_context() -> super::UnauthenticatedRequestContext {
+        use std::sync::Arc;
+
+        use sea_orm::Database;
+        use tokio::sync::Mutex;
+        use warpgate_common::{GlobalParams, Secret, WarpgateConfig, WarpgateConfigStore};
+        use warpgate_core::cluster::Cluster;
+        use warpgate_core::login_protection::LoginProtectionService;
+        use warpgate_core::rate_limiting::RateLimiterRegistry;
+        use warpgate_core::recordings::SessionRecordings;
+        use warpgate_core::{
+            ApprovalRequestSink, AuthStateStore, DatabaseConfigProvider, SecretBackendRegistry,
+            Services, State,
+        };
+        use warpgate_db_entities::Parameters;
+
+        Parameters::set_config_migration_values(Parameters::ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        warpgate_db_migrations::migrate_database(&db).await.unwrap();
+        let params = GlobalParams::new(std::env::temp_dir().join("warpgate.yaml"), false).unwrap();
+        let cluster = Arc::new(Cluster::new(db.clone(), 0).await.unwrap());
+        let rate_limiter_registry = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
+        let services = Services {
+            db: db.clone(),
+            recordings: Arc::new(SessionRecordings::new(db.clone(), &params, cluster.node_id)),
+            config: Arc::new(Mutex::new(WarpgateConfig {
+                store: WarpgateConfigStore::default(),
+            })),
+            state: State::new(&db, &rate_limiter_registry, cluster.node_id),
+            auth_state_store: Arc::new(Mutex::new(AuthStateStore::new(ApprovalRequestSink {
+                db: db.clone(),
+                cluster: cluster.clone(),
+            }))),
+            cluster,
+            rate_limiter_registry,
+            config_provider: Arc::new(DatabaseConfigProvider::new(&db).into()),
+            admin_token: Arc::new(Some(Secret::new("admin-secret".into()))),
+            login_protection: Arc::new(LoginProtectionService::new(db.clone()).await.unwrap()),
+            global_params: Arc::new(params),
+            listener_status: Default::default(),
+            secret_backends: Arc::new(SecretBackendRegistry::new(db)),
+        };
+        super::UnauthenticatedRequestContext::new(services).await
+    }
+
+    #[tokio::test]
+    async fn cluster_identity_distinguishes_tokens_from_sessions() {
+        use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+        use serde_json::json;
+        use warpgate_common::UserId;
+        use warpgate_db_entities::{Parameters, User};
+
+        let ctx = token_policy_context().await;
+        let db = &ctx.services().db;
+        let user = User::ActiveModel {
+            id: Set(UserId(uuid::Uuid::new_v4())),
+            username: Set("cluster-user".into()),
+            description: Set(String::new()),
+            credential_policy: Set(json!(null)),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        for allowed in [true, false] {
+            let parameters = Parameters::Entity::get(db).await.unwrap();
+            let mut parameters = parameters.into_active_model();
+            parameters.allow_user_api_tokens = Set(allowed);
+            parameters.update(db).await.unwrap();
+            let req = poem::Request::builder()
+                .header("x-warpgate-cluster-identity", user.id.to_string())
+                .header("x-warpgate-cluster-identity-token", "true")
+                .finish();
+            assert_eq!(
+                super::cluster_request_authorization(&ctx.for_request(), &req)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                allowed
+            );
+            let req = poem::Request::builder()
+                .header("x-warpgate-cluster-identity", user.id.to_string())
+                .finish();
+            assert!(matches!(
+                super::cluster_request_authorization(&ctx.for_request(), &req)
+                    .await
+                    .unwrap(),
+                Some(super::RequestAuthorization::Session(_))
+            ));
+            assert!(matches!(
+                super::cluster_request_authorization(&ctx.for_request(), &poem::Request::default())
+                    .await
+                    .unwrap(),
+                Some(super::RequestAuthorization::ClusterPeer)
+            ));
+        }
+    }
 
     const BROWSER_ACCEPT: &str = "text/html,application/xhtml+xml,*/*;q=0.8";
 

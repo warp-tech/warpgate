@@ -134,6 +134,7 @@ struct ParameterValues {
     pub open_targets_in_new_tab: Parameters::OpenTargetsInNewTabMode,
     pub show_session_menu: bool,
     pub password_policy: PasswordPolicy,
+    pub allow_user_api_tokens: bool,
     pub max_api_token_duration_seconds: Option<i64>,
     pub record_scp: bool,
     pub record_desktop_keyboard_input: bool,
@@ -197,6 +198,7 @@ impl ParameterValues {
             open_targets_in_new_tab: parameters.open_targets_in_new_tab,
             show_session_menu: parameters.show_session_menu,
             password_policy: parameters.password_policy(),
+            allow_user_api_tokens: parameters.allow_user_api_tokens,
             max_api_token_duration_seconds: parameters.max_api_token_duration_seconds,
             record_scp: parameters.record_scp,
             record_desktop_keyboard_input: parameters.record_desktop_keyboard_input,
@@ -309,6 +311,7 @@ struct ParameterUpdate {
     pub open_targets_in_new_tab: Option<Parameters::OpenTargetsInNewTabMode>,
     pub show_session_menu: Option<bool>,
     pub password_policy: Option<PasswordPolicy>,
+    pub allow_user_api_tokens: Option<bool>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
     pub max_api_token_duration_seconds: Option<Option<i64>>,
     pub record_scp: Option<bool>,
@@ -542,6 +545,7 @@ impl Api {
         parameters.target_click_action = body.target_click_action.map_or(NotSet, Set);
         parameters.open_targets_in_new_tab = body.open_targets_in_new_tab.map_or(NotSet, Set);
         parameters.show_session_menu = body.show_session_menu.map_or(NotSet, Set);
+        parameters.allow_user_api_tokens = body.allow_user_api_tokens.map_or(NotSet, Set);
         parameters.max_api_token_duration_seconds =
             body.max_api_token_duration_seconds.map_or(NotSet, Set);
         parameters.record_scp = body.record_scp.map_or(NotSet, Set);

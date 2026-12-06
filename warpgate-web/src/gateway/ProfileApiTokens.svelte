@@ -4,11 +4,16 @@
         faFlaskVial,
     } from '@fortawesome/free-solid-svg-icons'
     import InfoBox from 'common/InfoBox.svelte'
+    import { serverInfo } from 'gateway/lib/store'
     import Fa from 'svelte-fa'
     import ApiTokenManager from './ApiTokenManager.svelte'
 </script>
 
-<ApiTokenManager />
+{#if $serverInfo?.allowUserApiTokens}
+    <ApiTokenManager />
+{:else if $serverInfo}
+    <InfoBox>User API tokens have been disabled by your administrator.</InfoBox>
+{/if}
 
 <div class="row mt-5">
     <div class="col">

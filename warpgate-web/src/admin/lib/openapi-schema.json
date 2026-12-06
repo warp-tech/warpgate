@@ -7330,6 +7330,9 @@
           "password_policy": {
             "$ref": "#/components/schemas/PasswordPolicy"
           },
+          "allow_user_api_tokens": {
+            "type": "boolean"
+          },
           "max_api_token_duration_seconds": {
             "type": "integer",
             "format": "int64",
@@ -7482,6 +7485,7 @@
           "open_targets_in_new_tab",
           "show_session_menu",
           "password_policy",
+          "allow_user_api_tokens",
           "record_scp",
           "record_desktop_keyboard_input",
           "login_protection_enabled",
@@ -7571,6 +7575,9 @@
           },
           "password_policy": {
             "$ref": "#/components/schemas/PasswordPolicy"
+          },
+          "allow_user_api_tokens": {
+            "type": "boolean"
           },
           "max_api_token_duration_seconds": {
             "type": "integer",
