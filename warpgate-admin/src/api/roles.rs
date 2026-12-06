@@ -13,7 +13,7 @@ use warpgate_core::resources::{Actor, ResourceError};
 use warpgate_db_entities::{Role, Target, User};
 
 use super::AdminContext;
-use super::targets::maybe_redacted_target;
+use super::targets::visible_targets;
 use crate::api::common::{audited, case_insensitive_search};
 
 #[derive(ApiResponse)]
@@ -222,10 +222,7 @@ impl DetailApi {
         let targets = role.find_related(Target::Entity).all(db).await?;
 
         Ok(GetRoleTargetsResponse::Ok(Json(
-            targets
-                .into_iter()
-                .map(|t| maybe_redacted_target(&admin, t))
-                .collect::<Result<Vec<_>, _>>()?,
+            visible_targets(&admin, targets).await?,
         )))
     }
 

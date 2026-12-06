@@ -11,10 +11,10 @@ use warpgate_common::{AdminPermission, UserSessionId, WarpgateError};
 use warpgate_common_http::AuthenticatedRequestContext;
 use warpgate_core::approvals::{ApprovalDecision, ApprovalScope};
 use warpgate_core::cluster::{ClusterNotification, refresh_notification_stream};
-use warpgate_db_entities::{Parameters, SessionApprovalRequest};
+use warpgate_db_entities::{Parameters, SessionApprovalRequest, Target};
 
 use super::AdminContext;
-use crate::api::common::require_admin_permission;
+use crate::api::common::{AdminTargetScope, require_admin_permission};
 use crate::approvals::{Approver, find_pending_approval, resolve_pending_approval};
 
 pub struct Api;
@@ -57,10 +57,22 @@ struct RejectSessionRequest {
 
 async fn resolve_inner(
     ctx: &AuthenticatedRequestContext,
+    scope: &AdminTargetScope,
     session_id: UserSessionId,
     target: &str, // target seen by the approval to ensure no TOCTOU
     decision: ApprovalDecision,
 ) -> poem::Result<ActionResponse> {
+    if !matches!(scope, AdminTargetScope::Global)
+        && Target::Entity::find()
+            .filter(Target::Column::Name.eq(target))
+            .filter(scope.condition(Target::Column::Id))
+            .one(&ctx.services().db)
+            .await
+            .map_err(WarpgateError::from)?
+            .is_none()
+    {
+        return Err(WarpgateError::NoAdminPermission(AdminPermission::ApproveSessions).into());
+    }
     let Some(pending) = find_pending_approval(ctx, session_id, ApprovalKind::Admin, target).await?
     else {
         return Ok(ActionResponse::NotFound);
@@ -83,10 +95,11 @@ impl Api {
     async fn api_list(&self, admin: AdminContext) -> poem::Result<ListResponse> {
         use SessionApprovalRequest as SAR;
 
-        admin.require(AdminPermission::ApproveSessions)?;
+        let scope = admin.target_scope(AdminPermission::ApproveSessions).await?;
 
         let requests = SAR::Entity::find()
             .filter(SAR::Column::Kind.eq(ApprovalKind::Admin))
+            .filter(scope.target_names(SAR::Column::Target))
             .filter(SAR::Column::Status.eq(SAR::ApprovalRequestStatus::Pending))
             .order_by_asc(SAR::Column::Started)
             .all(&admin.services().db)
@@ -125,9 +138,13 @@ impl Api {
         Path(id): Path<UserSessionId>,
         body: Json<ApproveSessionRequest>,
     ) -> poem::Result<ActionResponse> {
-        admin.require(AdminPermission::ApproveSessions)?;
+        let scope = admin.target_scope(AdminPermission::ApproveSessions).await?;
+        if body.scope == ApprovalScope::AllTargets && !matches!(scope, AdminTargetScope::Global) {
+            return Err(WarpgateError::NoAdminPermission(AdminPermission::ApproveSessions).into());
+        }
         resolve_inner(
             &admin,
+            &scope,
             id,
             &body.target,
             ApprovalDecision::Approved(body.scope),
@@ -146,8 +163,8 @@ impl Api {
         Path(id): Path<UserSessionId>,
         body: Json<RejectSessionRequest>,
     ) -> poem::Result<ActionResponse> {
-        admin.require(AdminPermission::ApproveSessions)?;
-        resolve_inner(&admin, id, &body.target, ApprovalDecision::Rejected).await
+        let scope = admin.target_scope(AdminPermission::ApproveSessions).await?;
+        resolve_inner(&admin, &scope, id, &body.target, ApprovalDecision::Rejected).await
     }
 }
 

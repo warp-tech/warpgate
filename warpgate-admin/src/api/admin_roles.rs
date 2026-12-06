@@ -1,12 +1,16 @@
+use std::collections::BTreeSet;
+
 use poem_openapi::param::{Path, Query};
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
-use sea_orm::{ActiveModelTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, NotSet, QueryFilter, QueryOrder, Set,
+};
 use uuid::Uuid;
-use warpgate_common::{AdminPermission, AdminRole as AdminRoleConfig, WarpgateError};
+use warpgate_common::{AdminPermission, AdminRole as AdminRoleConfig, TargetId, WarpgateError};
 use warpgate_common_http::errors::invalid_field;
 use warpgate_core::resources::audit;
-use warpgate_db_entities::{AdminRole, User};
+use warpgate_db_entities::{AdminRole, AdminRoleTarget, Target, User, begin_write};
 
 use super::AdminContext;
 use crate::api::common::{case_insensitive_search, is_unique_violation};
@@ -15,6 +19,7 @@ use crate::api::common::{case_insensitive_search, is_unique_violation};
 struct AdminRoleDataRequest {
     name: String,
     description: Option<String>,
+    limited_to_targets: Option<bool>,
 
     targets_create: bool,
     targets_edit: bool,
@@ -43,6 +48,22 @@ struct AdminRoleDataRequest {
     admin_roles_manage: bool,
 
     ticket_requests_manage: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Object)]
+struct AdminRoleTargets {
+    limited_to_targets: bool,
+    target_ids: Vec<TargetId>,
+}
+
+#[derive(ApiResponse)]
+enum AdminRoleTargetsResponse {
+    #[oai(status = 200)]
+    Ok(Json<AdminRoleTargets>),
+    #[oai(status = 400)]
+    BadRequest(Json<String>),
+    #[oai(status = 404)]
+    NotFound,
 }
 
 #[derive(ApiResponse)]
@@ -150,6 +171,7 @@ impl ListApi {
             name: Set(body.name.clone()),
             description: Set(body.description.clone().unwrap_or_default()),
             builtin: Set(false),
+            limited_to_targets: body.limited_to_targets.map_or(NotSet, Set),
             targets_create: Set(body.targets_create),
             targets_edit: Set(body.targets_edit),
             targets_delete: Set(body.targets_delete),
@@ -186,6 +208,86 @@ pub struct DetailApi;
 
 #[OpenApi]
 impl DetailApi {
+    #[oai(
+        path = "/admin-roles/:id/targets",
+        method = "get",
+        operation_id = "get_admin_role_targets"
+    )]
+    async fn api_get_admin_role_targets(
+        &self,
+        admin: AdminContext,
+        id: Path<Uuid>,
+    ) -> Result<AdminRoleTargetsResponse, WarpgateError> {
+        let db = &admin.services().db;
+        let Some(role) = AdminRole::Entity::find_by_id(id.0).one(db).await? else {
+            return Ok(AdminRoleTargetsResponse::NotFound);
+        };
+        let links = AdminRoleTarget::Entity::find()
+            .filter(AdminRoleTarget::Column::AdminRoleId.eq(id.0))
+            .order_by_asc(AdminRoleTarget::Column::TargetId)
+            .all(db)
+            .await?;
+        Ok(AdminRoleTargetsResponse::Ok(Json(AdminRoleTargets {
+            limited_to_targets: role.limited_to_targets,
+            target_ids: links.into_iter().map(|link| link.target_id).collect(),
+        })))
+    }
+
+    #[oai(
+        path = "/admin-roles/:id/targets",
+        method = "put",
+        operation_id = "update_admin_role_targets"
+    )]
+    async fn api_update_admin_role_targets(
+        &self,
+        admin: AdminContext,
+        id: Path<Uuid>,
+        body: Json<AdminRoleTargets>,
+    ) -> Result<AdminRoleTargetsResponse, WarpgateError> {
+        admin.require(AdminPermission::AdminRolesManage)?;
+        let db = &admin.services().db;
+        let tx = begin_write(db).await?;
+        let Some(role) = AdminRole::Entity::find_by_id(id.0).one(&tx).await? else {
+            return Ok(AdminRoleTargetsResponse::NotFound);
+        };
+        let ids: BTreeSet<_> = body.target_ids.iter().copied().collect();
+        if !ids.is_empty() {
+            let targets = Target::Entity::find()
+                .filter(Target::Column::Id.is_in(ids.iter().copied()))
+                .all(&tx)
+                .await?;
+            if targets.len() != ids.len() {
+                return Ok(AdminRoleTargetsResponse::BadRequest(invalid_field(
+                    "target_ids",
+                    "target does not exist",
+                )));
+            }
+        }
+        let mut model: AdminRole::ActiveModel = role.clone().into();
+        model.limited_to_targets = Set(body.limited_to_targets);
+        let updated = model.update(&tx).await?;
+        AdminRoleTarget::Entity::delete_many()
+            .filter(AdminRoleTarget::Column::AdminRoleId.eq(id.0))
+            .exec(&tx)
+            .await?;
+        if !ids.is_empty() {
+            AdminRoleTarget::Entity::insert_many(ids.iter().map(|target_id| {
+                AdminRoleTarget::ActiveModel {
+                    admin_role_id: Set(id.0),
+                    target_id: Set(*target_id),
+                }
+            }))
+            .exec(&tx)
+            .await?;
+        }
+        tx.commit().await?;
+        audit::updated(db, admin.changed_by(), &role, &updated).await;
+        Ok(AdminRoleTargetsResponse::Ok(Json(AdminRoleTargets {
+            limited_to_targets: updated.limited_to_targets,
+            target_ids: ids.into_iter().collect(),
+        })))
+    }
+
     #[oai(
         path = "/admin-roles/:id",
         method = "get",
@@ -235,6 +337,7 @@ impl DetailApi {
         }
 
         let mut model: AdminRole::ActiveModel = role.clone().into();
+        model.limited_to_targets = body.limited_to_targets.map_or(NotSet, Set);
         model.name = Set(body.name.clone());
         model.description = Set(body.description.clone().unwrap_or_default());
         model.targets_create = Set(body.targets_create);

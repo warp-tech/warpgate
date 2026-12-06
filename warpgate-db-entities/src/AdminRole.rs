@@ -17,6 +17,9 @@ pub struct Model {
     /// Created by Warpgate itself; cannot be renamed or deleted.
     pub builtin: bool,
 
+    /// Restricts target access to linked targets; true with no links denies all targets.
+    pub limited_to_targets: bool,
+
     // permissions
     pub targets_create: bool,
     pub targets_edit: bool,
@@ -49,6 +52,8 @@ pub struct Model {
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
+    #[sea_orm(has_many = "super::AdminRoleTarget::Entity")]
+    AdminRoleTarget,
     #[sea_orm(has_many = "super::UserAdminRoleAssignment::Entity")]
     UserAdminRoleAssignment,
 }
@@ -76,6 +81,7 @@ impl From<Model> for warpgate_common::AdminRole {
             name: model.name,
             description: model.description,
             builtin: model.builtin,
+            limited_to_targets: model.limited_to_targets,
             targets_create: model.targets_create,
             targets_edit: model.targets_edit,
             targets_delete: model.targets_delete,

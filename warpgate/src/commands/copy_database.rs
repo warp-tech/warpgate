@@ -41,6 +41,7 @@ macro_rules! with_every_table_in_order {
             Recording,
             TicketRequest,
             TargetRoleAssignment,
+            AdminRoleTarget,
             UserRoleAssignment,
             UserAdminRoleAssignment,
             ApiToken,

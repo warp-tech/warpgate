@@ -706,6 +706,116 @@
         "operationId": "create_admin_role"
       }
     },
+    "/admin-roles/{id}/targets": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRoleTargets"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_admin_role_targets"
+      },
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminRoleTargets"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRoleTargets"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_admin_role_targets"
+      }
+    },
     "/admin-roles/{id}": {
       "get": {
         "parameters": [
@@ -5590,6 +5700,7 @@
           "name",
           "description",
           "builtin",
+          "limited_to_targets",
           "targets_create",
           "targets_edit",
           "targets_delete",
@@ -5623,6 +5734,10 @@
           },
           "builtin": {
             "type": "boolean"
+          },
+          "limited_to_targets": {
+            "type": "boolean",
+            "description": "Restrict target access to the targets linked to this role."
           },
           "targets_create": {
             "type": "boolean"
@@ -5715,6 +5830,9 @@
           "description": {
             "type": "string"
           },
+          "limited_to_targets": {
+            "type": "boolean"
+          },
           "targets_create": {
             "type": "boolean"
           },
@@ -5771,6 +5889,26 @@
           },
           "ticket_requests_manage": {
             "type": "boolean"
+          }
+        }
+      },
+      "AdminRoleTargets": {
+        "type": "object",
+        "title": "AdminRoleTargets",
+        "required": [
+          "limited_to_targets",
+          "target_ids"
+        ],
+        "properties": {
+          "limited_to_targets": {
+            "type": "boolean"
+          },
+          "target_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         }
       },

@@ -17,14 +17,12 @@ use warpgate_common::auth::ApprovalKind;
 use warpgate_common::{AdminPermission, WarpgateError};
 use warpgate_common_http::AuthenticatedRequestContext;
 use warpgate_core::cluster::{ClusterNotification, refresh_notification_stream};
-use warpgate_core::{
-    SessionApprovalRequestSnapshot, SessionsFilter, TargetSessionSnapshot, UserSessionSnapshot,
-};
+use warpgate_core::{SessionApprovalRequestSnapshot, TargetSessionSnapshot, UserSessionSnapshot};
 use warpgate_db_entities::{Node, SessionApprovalRequest, Target, TargetSession, UserSession};
 
 use super::AdminContext;
 use super::pagination::PaginatedResponse;
-use crate::api::common::require_admin_permission;
+use crate::api::common::{AdminTargetScope, require_admin_permission};
 
 pub struct Api;
 
@@ -53,14 +51,15 @@ impl Api {
         logged_in_only: Query<Option<bool>>,
         username: Query<Option<String>>,
     ) -> poem::Result<GetSessionsResponse> {
-        admin.require(AdminPermission::SessionsView)?;
+        let scope = admin.target_scope(AdminPermission::SessionsView).await?;
 
         let db = &admin.services().db;
 
         // sort by both as a sorting tiebreaker
         let mut q = UserSession::Entity::find()
             .order_by_desc(UserSession::Column::Started)
-            .order_by_desc(UserSession::Column::Id);
+            .order_by_desc(UserSession::Column::Id)
+            .filter(scope.user_sessions(false));
 
         if active_only.unwrap_or(false) {
             q = q.filter(UserSession::Column::Ended.is_null());
@@ -84,7 +83,7 @@ impl Api {
             .all(db)
             .await
             .map_err(WarpgateError::from)?;
-        let snapshots = user_session_snapshots(db, parents).await?;
+        let snapshots = user_session_snapshots(db, parents, &scope).await?;
 
         Ok(GetSessionsResponse::Ok(Json(
             PaginatedResponse::from_parts(snapshots, offset, total),
@@ -101,13 +100,10 @@ impl Api {
         admin: AdminContext,
         session: &Session,
     ) -> poem::Result<CloseAllSessionsResponse> {
-        admin.require(AdminPermission::SessionsTerminate)?;
-
-        admin
-            .services()
-            .close_sessions(SessionsFilter::All)
-            .await
-            .map_err(poem::error::InternalServerError)?;
+        let scope = admin
+            .target_scope(AdminPermission::SessionsTerminate)
+            .await?;
+        super::common::close_scoped_sessions(&admin, &scope, None).await?;
 
         session.purge();
 
@@ -118,6 +114,7 @@ impl Api {
 pub(super) async fn user_session_snapshots(
     db: &DatabaseConnection,
     parents: Vec<UserSession::Model>,
+    scope: &AdminTargetScope,
 ) -> Result<Vec<UserSessionSnapshot>, WarpgateError> {
     let parent_ids = parents.iter().map(|session| session.id).collect::<Vec<_>>();
 
@@ -127,6 +124,7 @@ pub(super) async fn user_session_snapshots(
         SessionApprovalRequest::Entity::find()
             .filter(SessionApprovalRequest::Column::SessionId.is_in(parent_ids.clone()))
             .filter(SessionApprovalRequest::Column::Kind.eq(ApprovalKind::Admin))
+            .filter(scope.target_names(SessionApprovalRequest::Column::Target))
             .all(db)
             .await?
     };
@@ -152,6 +150,7 @@ pub(super) async fn user_session_snapshots(
     } else {
         TargetSession::Entity::find()
             .filter(TargetSession::Column::UserSessionId.is_in(parent_ids.clone()))
+            .filter(scope.condition(TargetSession::Column::TargetId))
             .order_by_desc(TargetSession::Column::Started)
             .all(db)
             .await?
@@ -278,7 +277,7 @@ mod tests {
             .unwrap();
         }
 
-        let snapshot = user_session_snapshots(&db, vec![parent])
+        let snapshot = user_session_snapshots(&db, vec![parent], &AdminTargetScope::Global)
             .await
             .unwrap()
             .into_iter()

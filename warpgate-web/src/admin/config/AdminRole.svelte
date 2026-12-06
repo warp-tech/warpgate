@@ -1,6 +1,12 @@
 <script lang="ts">
     import { Alert, FormGroup, Input, Tooltip } from '@sveltestrap/sveltestrap'
-    import { type AdminRole, api, type User } from 'admin/lib/api'
+    import {
+        type AdminRole,
+        type AdminRoleTargets,
+        api,
+        type Target,
+        type User,
+    } from 'admin/lib/api'
     import AsyncButton from 'common/AsyncButton.svelte'
     import { stringifyError } from 'common/errors'
     import ItemList, { type PaginatedResponse } from 'common/ItemList.svelte'
@@ -23,13 +29,23 @@
 
     let error: string | null = $state(null)
     let role: AdminRole | undefined = $state()
+    let targetScope: AdminRoleTargets = $state({
+        limitedToTargets: false,
+        targetIds: [],
+    })
+    let targets: Target[] = $state([])
     setCurrentSidebarSubtitle(() => role?.name)
     const initPromise = init()
 
     let disabled = $state(false)
 
     async function init() {
-        role = await api.getAdminRole({ id: params.id })
+        ;[role, targetScope, targets] = await Promise.all([
+            api.getAdminRole({ id: params.id }),
+            api.getAdminRoleTargets({ id: params.id }),
+            api.getTargets(),
+        ])
+        targets.sort((a, b) => a.name.localeCompare(b.name))
         disabled = role.builtin || !$adminPermissions.adminRolesManage
         return role
     }
@@ -123,10 +139,20 @@
     async function update() {
         if (!role) return
         try {
+            error = null
             normalizePermissions(role)
             role = await api.updateAdminRole({
                 id: params.id,
                 adminRoleDataRequest: role,
+            })
+            targetScope = await api.updateAdminRoleTargets({
+                id: params.id,
+                adminRoleTargets: {
+                    limitedToTargets: targetScope.limitedToTargets,
+                    targetIds: targetScope.limitedToTargets
+                        ? targetScope.targetIds
+                        : [],
+                },
             })
         } catch (err) {
             error = await stringifyError(err)
@@ -159,6 +185,53 @@
             <FormGroup floating label="Description">
                 <Input bind:value={role.description} {disabled} />
             </FormGroup>
+
+            <FormGroup tag="fieldset">
+                <legend class="col-form-label">Target scope</legend>
+                <label class="form-check">
+                    <input
+                        class="form-check-input"
+                        type="radio"
+                        name="target-scope"
+                        checked={!targetScope.limitedToTargets}
+                        onchange={() => (targetScope.limitedToTargets = false)}
+                        {disabled}
+                    >
+                    <span class="form-check-label">All targets</span>
+                </label>
+                <label class="form-check">
+                    <input
+                        class="form-check-input"
+                        type="radio"
+                        name="target-scope"
+                        checked={targetScope.limitedToTargets}
+                        onchange={() => (targetScope.limitedToTargets = true)}
+                        {disabled}
+                    >
+                    <span class="form-check-label">Selected targets</span>
+                </label>
+            </FormGroup>
+
+            {#if targetScope.limitedToTargets}
+                <FormGroup>
+                    <label class="form-label" for="role-targets">Targets</label>
+                    <select
+                        id="role-targets"
+                        class="form-control"
+                        multiple
+                        bind:value={targetScope.targetIds}
+                        {disabled}
+                    >
+                        {#each targets as target (target.id)}
+                            <option value={target.id}>{target.name}</option>
+                        {/each}
+                    </select>
+                    <small class="text-muted">
+                        Select multiple targets with Ctrl (Cmd on Mac). An empty
+                        selection gives this role access to no targets.
+                    </small>
+                </FormGroup>
+            {/if}
 
             <h4 class="mt-4">Permissions</h4>
             <div class="row g-3">

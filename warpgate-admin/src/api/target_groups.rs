@@ -1,13 +1,13 @@
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, OpenApi};
-use sea_orm::{EntityTrait, QueryOrder};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use tracing::warn;
 use warpgate_common::{AdminPermission, TargetGroupId, WarpgateError};
 use warpgate_common_http::errors::invalid_field;
 use warpgate_core::resources::target_groups::{self as store, TargetGroupDataRequest};
 use warpgate_core::resources::{Actor, ResourceError};
-use warpgate_db_entities::TargetGroup;
+use warpgate_db_entities::{Target, TargetGroup, begin_write};
 
 use super::AdminContext;
 use super::common::audited;
@@ -181,10 +181,27 @@ impl DetailApi {
         admin: AdminContext,
         id: Path<TargetGroupId>,
     ) -> Result<DeleteTargetGroupResponse, WarpgateError> {
-        admin.require(AdminPermission::TargetsDelete)?;
+        let scope = admin.target_scope(AdminPermission::TargetsDelete).await?;
+        let txn = begin_write(&admin.services().db).await?;
+        match store::lock_membership(&txn, id.0).await {
+            Ok(_) => {}
+            Err(ResourceError::NotFound) => return Ok(DeleteTargetGroupResponse::NotFound),
+            Err(err) => return Err(err.into()),
+        }
+        let targets = Target::Entity::find()
+            .filter(Target::Column::GroupId.eq(id.0))
+            .all(&txn)
+            .await?;
+        for target in targets {
+            scope.require_target(
+                target.id,
+                WarpgateError::NoAdminPermission(AdminPermission::TargetsDelete),
+            )?;
+        }
 
-        match store::delete(&admin.services().db, Actor::Admin, id.0).await {
+        match store::delete(&txn, Actor::Admin, id.0).await {
             Ok(group) => {
+                txn.commit().await?;
                 audited(&admin, group).await;
                 Ok(DeleteTargetGroupResponse::Deleted)
             }

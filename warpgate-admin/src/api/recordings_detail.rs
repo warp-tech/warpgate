@@ -12,7 +12,7 @@ use poem::web::{Data, Redirect, StaticFileRequest};
 use poem::{IntoResponse, handler};
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, OpenApi};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::EntityTrait;
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, BufReader};
 use tokio::sync::broadcast;
@@ -26,7 +26,9 @@ use warpgate_db_entities::TargetSession;
 
 use super::ClusterOrAdminContext;
 use crate::api::cluster_proxy::{Owner, proxy_or_serve, proxy_or_serve_websocket};
-use crate::api::common::require_cluster_or_admin_permission;
+use crate::api::common::{
+    AdminTargetScope, admin_target_scope, require_cluster_or_admin_permission,
+};
 
 pub struct Api;
 
@@ -50,7 +52,7 @@ impl Api {
         admin: ClusterOrAdminContext,
         id: poem_openapi::param::Path<Uuid>,
     ) -> poem::Result<GetRecordingResponse> {
-        admin.require(AdminPermission::RecordingsView)?;
+        let scope = admin.target_scope(AdminPermission::RecordingsView).await?;
 
         let db = &admin.services().db;
 
@@ -60,7 +62,10 @@ impl Api {
             .map_err(InternalServerError)?;
 
         match recording {
-            Some(recording) => Ok(GetRecordingResponse::Ok(Json(recording))),
+            Some(recording) => {
+                require_recording_access(&admin, &scope, &recording).await?;
+                Ok(GetRecordingResponse::Ok(Json(recording)))
+            }
             None => Ok(GetRecordingResponse::NotFound),
         }
     }
@@ -71,14 +76,43 @@ async fn find_recording(
     id: Uuid,
     kind: Option<RecordingKind>,
 ) -> poem::Result<Recording::Model> {
-    let mut q = Recording::Entity::find_by_id(id);
-    if let Some(kind) = kind {
-        q = q.filter(Recording::Column::Kind.eq(kind));
-    }
-    q.one(&ctx.services().db)
+    require_cluster_or_admin_permission(ctx, AdminPermission::RecordingsView).await?;
+    let scope = if ctx.auth.is_cluster_peer() {
+        AdminTargetScope::Global
+    } else {
+        admin_target_scope(ctx, AdminPermission::RecordingsView).await?
+    };
+    let recording = Recording::Entity::find_by_id(id)
+        .one(&ctx.services().db)
         .await
         .map_err(InternalServerError)?
-        .ok_or_else(|| NotFoundError.into())
+        .ok_or_else(|| poem::Error::from(NotFoundError))?;
+    require_recording_access(ctx, &scope, &recording).await?;
+    if kind.is_some_and(|kind| recording.kind != kind) {
+        return Err(NotFoundError.into());
+    }
+    Ok(recording)
+}
+
+/// All byte/WS paths call this before routing to an owner or opening storage.
+async fn require_recording_access(
+    ctx: &AuthenticatedRequestContext,
+    scope: &AdminTargetScope,
+    recording: &Recording::Model,
+) -> Result<(), WarpgateError> {
+    if matches!(scope, AdminTargetScope::Global) {
+        return Ok(());
+    }
+    let session = TargetSession::Entity::find_by_id(recording.session_id)
+        .one(&ctx.services().db)
+        .await?;
+    if session.is_some_and(|s| scope.contains(s.target_id)) {
+        Ok(())
+    } else {
+        Err(WarpgateError::NoAdminPermission(
+            AdminPermission::RecordingsView,
+        ))
+    }
 }
 
 #[handler]
@@ -88,8 +122,6 @@ pub async fn api_get_recording_tcpdump(
     static_req: StaticFileRequest,
     req: &poem::Request,
 ) -> poem::Result<poem::Response> {
-    require_cluster_or_admin_permission(&ctx, AdminPermission::RecordingsView).await?;
-
     let recording = find_recording(&ctx, id.0, Some(RecordingKind::Traffic)).await?;
     let owner = recording_owner(&ctx, &recording).await?;
     proxy_or_serve(&ctx, req, owner, None::<&()>, || {
@@ -111,8 +143,6 @@ pub async fn api_get_recording_data(
     static_req: StaticFileRequest,
     req: &poem::Request,
 ) -> poem::Result<poem::Response> {
-    require_cluster_or_admin_permission(&ctx, AdminPermission::RecordingsView).await?;
-
     let recording = find_recording(&ctx, id.0, None).await?;
     let owner = recording_owner(&ctx, &recording).await?;
     proxy_or_serve(&ctx, req, owner, None::<&()>, || {
@@ -134,8 +164,6 @@ pub async fn api_get_recording_index(
     static_req: StaticFileRequest,
     req: &poem::Request,
 ) -> poem::Result<poem::Response> {
-    require_cluster_or_admin_permission(&ctx, AdminPermission::RecordingsView).await?;
-
     let recording = find_recording(&ctx, id.0, None).await?;
     let owner = recording_owner(&ctx, &recording).await?;
     proxy_or_serve(&ctx, req, owner, None::<&()>, || {
@@ -454,8 +482,6 @@ pub async fn api_get_recording_stream(
     id: poem::web::Path<Uuid>,
     req: &poem::Request,
 ) -> poem::Result<poem::Response> {
-    require_cluster_or_admin_permission(&ctx, AdminPermission::RecordingsView).await?;
-
     let recording = find_recording(&ctx, id.0, None).await?;
     let owner = recording_owner(&ctx, &recording).await?;
 
