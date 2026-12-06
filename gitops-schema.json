@@ -695,6 +695,10 @@
             "null"
           ]
         },
+        "log_query_results": {
+          "default": false,
+          "type": "boolean"
+        },
         "port": {
           "default": 5432,
           "format": "uint16",

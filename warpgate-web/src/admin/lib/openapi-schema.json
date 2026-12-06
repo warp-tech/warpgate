@@ -9547,6 +9547,10 @@
           },
           "protocol_version": {
             "$ref": "#/components/schemas/PostgresProtocolVersion"
+          },
+          "log_query_results": {
+            "type": "boolean",
+            "default": false
           }
         }
       },
