@@ -800,6 +800,14 @@
         "host": {
           "type": "string"
         },
+        "inactivity_timeout": {
+          "default": null,
+          "description": "Shorter inactivity timeout for this target; cannot exceed the global SSH inactivity timeout.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "jump_host": {
           "default": null,
           "type": [

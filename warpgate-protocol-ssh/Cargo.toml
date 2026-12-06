@@ -12,6 +12,7 @@ bytes.workspace = true
 curve25519-dalek = { version = "5.0.0", default-features = false } # pin due to build fail on x86
 ed25519-dalek = { version = "3.0.0", default-features = false } # pin due to build fail on x86 in 2.1
 futures.workspace = true
+humantime = { version = "2.1", default-features = false }
 natord = { version = "1.0", default-features = false }
 ratatui = { version = "0.30", default-features = false, features = [
     "crossterm",
@@ -42,4 +43,5 @@ warpgate-tls = { path = "../warpgate-tls" }
 zeroize = { version = "^1.5", default-features = false }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 warpgate-db-migrations = { path = "../warpgate-db-migrations", features = ["sqlite"] }

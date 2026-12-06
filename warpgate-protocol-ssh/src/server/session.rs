@@ -147,6 +147,55 @@ pub enum TrafficRecorderKey {
     Socket(String),
 }
 
+/// The event loop owns inactivity enforcement; every event starts a new wait.
+struct InactivityPolicy {
+    global: Duration,
+    target: Option<Duration>,
+    warned_long_override: bool,
+}
+
+impl InactivityPolicy {
+    fn set_target(&mut self, options: &TargetSSHOptions) {
+        self.target = options
+            .inactivity_timeout
+            .as_deref()
+            .map(str::trim)
+            .and_then(|value| match humantime::parse_duration(value) {
+                Ok(duration) => {
+                    if duration > self.global && !self.warned_long_override {
+                        warn!(
+                            timeout_string = %value,
+                            "Target inactivity_timeout exceeds global SSH timeout, limiting to global timeout"
+                        );
+                        self.warned_long_override = true;
+                    }
+                    Some(duration.min(self.global))
+                }
+                Err(error) => {
+                    warn!(
+                        timeout_string = %value,
+                        error = %error,
+                        "Invalid inactivity_timeout value, falling back to global SSH timeout"
+                    );
+                    None
+                }
+            });
+    }
+
+    async fn wait<F: Future>(
+        &self,
+        awaiting_approval: bool,
+        next_event: F,
+    ) -> Result<F::Output, tokio::time::error::Elapsed> {
+        if awaiting_approval {
+            // Approval suspends this policy; the transport global timeout still applies.
+            Ok(next_event.await)
+        } else {
+            tokio::time::timeout(self.target.unwrap_or(self.global), next_event).await
+        }
+    }
+}
+
 pub struct ServerSession {
     pub id: UserSessionId,
     user_info: Option<AuthStateUserInfo>,
@@ -170,6 +219,7 @@ pub struct ServerSession {
     services: Services,
     server_handle: Arc<Mutex<WarpgateServerHandle>>,
     target: TargetSelection,
+    inactivity: InactivityPolicy,
     target_session: TargetSessionState,
     hub: EventHub<Event>,
     event_sender: EventSender<Event>,
@@ -334,6 +384,11 @@ impl ServerSession {
             services: services.clone(),
             server_handle,
             target: TargetSelection::None,
+            inactivity: InactivityPolicy {
+                global: services.config.lock().await.store.ssh.inactivity_timeout,
+                target: None,
+                warned_long_override: false,
+            },
             target_session: TargetSessionState::Awaiting {
                 recordings: vec![],
                 direct_opens: vec![],
@@ -418,23 +473,15 @@ impl ServerSession {
             }
         })?;
 
-        let inactivity_timeout = services.config.lock().await.store.ssh.inactivity_timeout;
-
         Ok(async move {
             let result = loop {
-                let inactivity_timeout = if matches!(this.target, TargetSelection::AwaitingApproval)
-                {
-                    // Session waiting for approval will produce no events either way
-                    // and we don't want to kill it
-                    None
-                } else {
-                    Some(inactivity_timeout)
-                };
-                let next_event_fut = this.intake.next();
-                let next_event = match inactivity_timeout {
-                    Some(timeout) => tokio::time::timeout(timeout, next_event_fut).await,
-                    None => Ok(next_event_fut.await),
-                };
+                let next_event = this
+                    .inactivity
+                    .wait(
+                        matches!(this.target, TargetSelection::AwaitingApproval),
+                        this.intake.next(),
+                    )
+                    .await;
                 match next_event {
                     Ok(Some(event)) => {
                         if let Err(error) = this.handle_event(event).await {
@@ -1071,6 +1118,7 @@ impl ServerSession {
         &mut self,
         admitted: AdmittedTarget<TargetSSHOptions>,
     ) -> Result<()> {
+        self.inactivity.set_target(admitted.options());
         let awaiting = std::mem::replace(
             &mut self.target_session,
             TargetSessionState::Stamped(StampedTargetSession {
@@ -2802,5 +2850,81 @@ impl Drop for ServerSession {
         let _ = self.rc_abort_tx.send(());
         info!("Closed session");
         debug!("Dropped");
+    }
+}
+
+#[cfg(test)]
+mod inactivity_tests {
+    use tokio::sync::Semaphore;
+    use tokio::time::{Instant, sleep};
+
+    use super::*;
+
+    async fn intake() -> (
+        EventHub<&'static str>,
+        EventSender<&'static str>,
+        EventIntake<&'static str>,
+    ) {
+        let (hub, sender) = EventHub::setup(4);
+        let control = hub.subscribe(|_| true).await;
+        let target = hub.subscribe(|_| false).await;
+        let intake = EventIntake::new(control, target, Arc::new(Semaphore::new(1)));
+        (hub, sender, intake)
+    }
+
+    fn options(target: Option<&str>) -> TargetSSHOptions {
+        TargetSSHOptions {
+            host: "host".into(),
+            port: 22,
+            username: String::new(),
+            allow_insecure_algos: false,
+            auth: Default::default(),
+            jump_host: None,
+            inactivity_timeout: target.map(str::to_owned),
+        }
+    }
+
+    fn policy(target: Option<&str>) -> InactivityPolicy {
+        let mut policy = InactivityPolicy {
+            global: Duration::from_secs(10),
+            target: None,
+            warned_long_override: false,
+        };
+        policy.set_target(&options(target));
+        policy
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn target_timeout_and_fallback_enforce_event_waits() {
+        for (override_timeout, expected) in [
+            (Some("2s"), Duration::from_secs(2)),
+            (None, Duration::from_secs(10)),
+            (Some("30s"), Duration::from_secs(10)),
+            (Some("not a duration"), Duration::from_secs(10)),
+            (Some(""), Duration::from_secs(10)),
+            (Some("   "), Duration::from_secs(10)),
+        ] {
+            let policy = policy(override_timeout);
+            let (_hub, _sender, mut intake) = intake().await;
+            let start = Instant::now();
+            // Exercise the same wait as the production loop, including EventIntake.
+            assert!(policy.wait(false, intake.next()).await.is_err());
+            assert_eq!(start.elapsed(), expected);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn approval_suspends_timeout_until_events_resume() {
+        let policy = policy(Some("2s"));
+        let (_hub, sender, mut intake) = intake().await;
+        let send = async {
+            sleep(Duration::from_secs(60)).await;
+            assert!(sender.send_once("approved").await.is_ok());
+        };
+        let (event, ()) = tokio::join!(policy.wait(true, intake.next()), send);
+        assert!(matches!(event, Ok(Some("approved"))));
+        let start = Instant::now();
+        assert!(policy.wait(false, intake.next()).await.is_err());
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
     }
 }

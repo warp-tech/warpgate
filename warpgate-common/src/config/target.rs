@@ -32,6 +32,9 @@ impl Default for KubernetesTargetCertificateAuth {
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, JsonSchema)]
 pub struct TargetSSHOptions {
     pub host: String,
+    /// Shorter inactivity timeout for this target; cannot exceed the global SSH inactivity timeout.
+    #[serde(default)]
+    pub inactivity_timeout: Option<String>,
     #[serde(default = "_default_ssh_port")]
     #[oai(validator(minimum(value = "1")))]
     #[schemars(range(min = 1))]
@@ -685,6 +688,45 @@ mod tests {
         TargetSSHOptions, Tls,
     };
     use crate::StoredSecrets;
+
+    #[test]
+    fn ssh_inactivity_timeout_round_trips_through_serde_and_openapi()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use poem_openapi::types::{ParseFromJSON, ToJSON};
+
+        let defaults: TargetSSHOptions = serde_json::from_str(r#"{"host":"h"}"#)?;
+        for (value, expected) in [
+            (None, None),
+            (Some(serde_json::Value::Null), None),
+            (Some(serde_json::json!("2s")), Some("2s")),
+        ] {
+            let mut serde_json = serde_json::to_value(&defaults)?;
+            let mut api_json = defaults.to_json().ok_or("expected API JSON")?;
+            for json in [&mut serde_json, &mut api_json] {
+                let object = json.as_object_mut().ok_or("expected JSON object")?;
+                object.remove("inactivity_timeout");
+                if let Some(value) = &value {
+                    object.insert("inactivity_timeout".into(), value.clone());
+                }
+            }
+            let options: TargetSSHOptions = serde_json::from_value(serde_json)?;
+            assert_eq!(options.inactivity_timeout.as_deref(), expected);
+            let api = TargetSSHOptions::parse_from_json(Some(api_json))
+                .map_err(|error| error.into_message())?;
+            assert_eq!(api.inactivity_timeout.as_deref(), expected);
+            assert_eq!(api, options);
+            assert_eq!(
+                serde_json::from_value::<TargetSSHOptions>(serde_json::to_value(&options)?)?,
+                options
+            );
+            assert_eq!(
+                TargetSSHOptions::parse_from_json(api.to_json())
+                    .map_err(|error| error.into_message())?,
+                api
+            );
+        }
+        Ok(())
+    }
 
     const REFERENCE: &str = "secret://vault-prod/secret/db#password";
 

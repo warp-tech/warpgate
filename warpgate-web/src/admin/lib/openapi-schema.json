@@ -9617,6 +9617,10 @@
           "host": {
             "type": "string"
           },
+          "inactivity_timeout": {
+            "type": "string",
+            "description": "Shorter inactivity timeout for this target; cannot exceed the global SSH inactivity timeout."
+          },
           "port": {
             "type": "integer",
             "format": "uint16",
