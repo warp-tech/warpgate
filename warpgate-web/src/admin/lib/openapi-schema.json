@@ -6853,7 +6853,8 @@
         "enum": [
           "Off",
           "AllowAll",
-          "WarpgateUsername"
+          "WarpgateUsername",
+          "WarpgateUsernameAndRoles"
         ]
       },
       "KubernetesTargetAuth": {

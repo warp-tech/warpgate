@@ -180,6 +180,30 @@ def test_impersonation_modes(shared_wg, ticket_setup, echo_server_port):
         assert {k: v for k, v in sent.items() if k.startswith("impersonate-")} == expected
 
 
+def test_impersonation_with_roles(shared_wg, ticket_setup, echo_server_port):
+    api, user, target = ticket_setup
+    role, token = role_access_token(shared_wg, api, user, target)
+    api.update_target(target.id, target_request(
+        target.name, echo_server_port,
+        impersonation=sdk.KubernetesImpersonation.WARPGATEUSERNAMEANDROLES,
+    ))
+    response = requests.get(
+        f"https://localhost:{shared_wg.kubernetes_port}/{target.name}/api",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Impersonate-User": "root",
+            "Impersonate-Group": "system:masters",
+        },
+        verify=False, timeout=10,
+    )
+    assert response.status_code == 200, response.text
+    sent = [(k.lower(), v) for k, v in response.json()["headers"] if k.lower().startswith("impersonate-")]
+    assert sorted(sent) == [
+        ("impersonate-group", role.name),
+        ("impersonate-user", user.username),
+    ]
+
+
 def test_ticket_revocation_applies_to_cached_session(shared_wg, ticket_setup):
     ticket = create_ticket(ticket_setup)
     assert request(shared_wg, ticket.secret).status_code == 200

@@ -113,11 +113,15 @@ pub async fn map_sso_result(client: &SsoClient, result: SsoResult) -> SsoLoginRe
                 &result,
                 config.roles_claim(),
                 config.role_mappings().is_some(),
+                config.require_roles_claim(),
             ),
+            // Admin roles keep the previous behaviour: a missing claim
+            // leaves them alone rather than stripping admin access.
             extract_groups(
                 &result,
                 config.admin_roles_claim(),
                 config.admin_role_mappings().is_some(),
+                false,
             ),
         ),
         Err(e) => {
@@ -152,7 +156,12 @@ pub async fn map_sso_result(client: &SsoClient, result: SsoResult) -> SsoLoginRe
 /// for a user who has none, so a login without it has no groups. That only
 /// holds once userinfo was read as well: a failed userinfo request must not
 /// take roles away.
-fn extract_groups(result: &SsoResult, claim: &str, mapped: bool) -> Option<Vec<String>> {
+fn extract_groups(
+    result: &SsoResult,
+    claim: &str,
+    mapped: bool,
+    required: bool,
+) -> Option<Vec<String>> {
     let userinfo_claims = result
         .userinfo_claims
         .as_ref()
@@ -164,6 +173,12 @@ fn extract_groups(result: &SsoResult, claim: &str, mapped: bool) -> Option<Vec<S
         .get(claim)
         .or_else(|| userinfo_claims.and_then(|c| c.get(claim)))
     else {
+        // A provider that always emits the claim only omits it for a user with
+        // no groups, so an absent claim means "no roles" rather than "unknown".
+        if required {
+            debug!("Claim {claim:?} not found - required, so the user has no groups");
+            return Some(Vec::new());
+        }
         if !mapped {
             return None;
         }
@@ -237,6 +252,63 @@ mod tests {
         assert_eq!(
             response.preferred_username.as_deref(),
             Some("alice@example.com")
+        );
+    }
+
+    fn result_with(claims: serde_json::Value) -> crate::SsoResult {
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let key =
+            jsonwebtoken::EncodingKey::from_ec_pem(key_pair.serialize_pem().as_bytes()).unwrap();
+        let token = jsonwebtoken::encode(&jsonwebtoken::Header::new(jsonjwt_alg()), &claims, &key)
+            .unwrap()
+            .parse()
+            .unwrap();
+        crate::SsoResult {
+            token,
+            claims: serde_json::from_value(claims).unwrap(),
+            userinfo_claims: None,
+        }
+    }
+
+    fn jsonjwt_alg() -> jsonwebtoken::Algorithm {
+        jsonwebtoken::Algorithm::ES256
+    }
+
+    fn base_claims() -> serde_json::Value {
+        json!({
+            "iss": "https://idp.example.com", "sub": "alice",
+            "aud": "warpgate", "iat": 1, "exp": 2,
+        })
+    }
+
+    /// A login that could not read the claim must not keep the stored roles
+    /// when the provider is known to always send it. Otherwise a user removed
+    /// from a group keeps every role that group granted.
+    #[test]
+    fn required_claim_missing_syncs_no_roles() {
+        let result = result_with(base_claims());
+        assert_eq!(
+            super::extract_groups(&result, "groups", false, true),
+            Some(vec![])
+        );
+    }
+
+    /// Without that flag the previous behaviour stands: the claim is
+    /// indistinguishable from "not fetched", so roles are left alone.
+    #[test]
+    fn optional_claim_missing_leaves_roles_alone() {
+        let result = result_with(base_claims());
+        assert_eq!(super::extract_groups(&result, "groups", false, false), None);
+    }
+
+    #[test]
+    fn present_claim_is_returned() {
+        let mut claims = base_claims();
+        claims["groups"] = json!(["TeamA", "TeamB"]);
+        let result = result_with(claims);
+        assert_eq!(
+            super::extract_groups(&result, "groups", false, false),
+            Some(vec!["TeamA".to_owned(), "TeamB".to_owned()])
         );
     }
 }

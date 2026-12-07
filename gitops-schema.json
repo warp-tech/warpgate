@@ -79,6 +79,11 @@
           "const": "warpgate_username",
           "description": "`Impersonate-User` is set to the Warpgate username; client-supplied\nimpersonation headers are dropped",
           "type": "string"
+        },
+        {
+          "const": "warpgate_username_and_roles",
+          "description": "`Impersonate-User` is set to the Warpgate username and one\n`Impersonate-Group` to each of the user's active access roles, which\nwith SSO role sync are their identity provider groups. Client-supplied\nimpersonation headers are dropped.",
+          "type": "string"
         }
       ]
     },
