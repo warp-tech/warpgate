@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-18-ge419220fe-modified"
+    "version": "v0.31.1-10-g00b74ac3-modified"
   },
   "servers": [
     {
@@ -6768,7 +6768,8 @@
         "enum": [
           "Off",
           "AllowAll",
-          "WarpgateUsername"
+          "WarpgateUsername",
+          "WarpgateUsernameAndRoles"
         ]
       },
       "KubernetesTargetAuth": {

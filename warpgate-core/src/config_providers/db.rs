@@ -923,6 +923,27 @@ impl ConfigProvider for DatabaseConfigProvider {
             .map_err(Into::into)
     }
 
+    async fn user_role_names(&self, user_id: UserId) -> Result<Vec<String>, WarpgateError> {
+        let role_ids: Vec<_> = entities::UserRoleAssignment::Entity::find_active()
+            .filter(entities::UserRoleAssignment::Column::UserId.eq(user_id))
+            .all(&self.db)
+            .await?
+            .into_iter()
+            .map(|assignment| assignment.role_id)
+            .collect();
+        if role_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        Ok(entities::Role::Entity::find()
+            .filter(entities::Role::Column::Id.is_in(role_ids))
+            .order_by_asc(entities::Role::Column::Name)
+            .all(&self.db)
+            .await?
+            .into_iter()
+            .map(|role| role.name)
+            .collect())
+    }
+
     async fn apply_sso_role_mappings(
         &self,
         username: &str,
@@ -1139,6 +1160,7 @@ impl ConfigProvider for DatabaseConfigProvider {
 mod tests {
     use sea_orm::ActiveValue::Set;
     use sea_orm::{ActiveModelTrait, Database};
+    use warpgate_common::RoleId;
     use warpgate_common::auth::{CredentialPolicyResponse, StoredCredentials};
     use warpgate_common::helpers::hash::hash_password;
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
@@ -1739,5 +1761,61 @@ mod tests {
             };
             assert_eq!(needed, [expected].into_iter().collect(), "user: {username}");
         }
+    }
+
+    async fn role_named(db: &DatabaseConnection, name: &str) -> RoleId {
+        entities::Role::ActiveModel {
+            id: Set(RoleId(Uuid::new_v4())),
+            name: Set(name.to_owned()),
+            description: Set(String::new()),
+            is_default: Set(false),
+            provider: Set(None),
+        }
+        .insert(db)
+        .await
+        .unwrap()
+        .id
+    }
+
+    /// These names become impersonated Kubernetes groups, so a role the user
+    /// has lost must not keep granting cluster access.
+    #[tokio::test]
+    async fn user_role_names_omits_revoked_and_expired_roles() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        let user_id = user_named(&db, "dev").await;
+        let team_b = role_named(&db, "TeamB").await;
+        let team_a = role_named(&db, "TeamA").await;
+        let revoked = role_named(&db, "Revoked").await;
+        let expired = role_named(&db, "Expired").await;
+        role_named(&db, "Unassigned").await;
+
+        for role in [team_b, team_a, revoked, expired] {
+            entities::UserRoleAssignment::Entity::idempotent_grant(&db, user_id, role, None)
+                .await
+                .unwrap();
+        }
+        let assignment = |role| {
+            entities::UserRoleAssignment::Entity::find_active()
+                .filter(entities::UserRoleAssignment::Column::UserId.eq(user_id))
+                .filter(entities::UserRoleAssignment::Column::RoleId.eq(role))
+        };
+        let mut model: entities::UserRoleAssignment::ActiveModel =
+            assignment(revoked).one(&db).await.unwrap().unwrap().into();
+        model.revoked_at = Set(Some(OffsetDateTime::now_utc()));
+        model.update(&db).await.unwrap();
+        let mut model: entities::UserRoleAssignment::ActiveModel =
+            assignment(expired).one(&db).await.unwrap().unwrap().into();
+        model.expires_at = Set(Some(OffsetDateTime::UNIX_EPOCH));
+        model.update(&db).await.unwrap();
+
+        let provider = DatabaseConfigProvider::new(&db);
+        assert_eq!(
+            provider.user_role_names(user_id).await.unwrap(),
+            ["TeamA", "TeamB"],
+        );
+        let nobody = user_named(&db, "nobody").await;
+        assert!(provider.user_role_names(nobody).await.unwrap().is_empty());
     }
 }

@@ -85,6 +85,9 @@
             <option value={KubernetesImpersonation.WarpgateUsername}>
                 Auto-impersonate under Warpgate username
             </option>
+            <option value={KubernetesImpersonation.WarpgateUsernameAndRoles}>
+                Auto-impersonate under Warpgate username and roles
+            </option>
         </select>
     </FormGroup>
     {#if options.impersonation === KubernetesImpersonation.AllowAll}
@@ -97,6 +100,15 @@
         <InfoBox>
             Sets Impersonate-User to the user's username. The target credential
             needs the impersonate RBAC verb.
+        </InfoBox>
+    {/if}
+    {#if options.impersonation === KubernetesImpersonation.WarpgateUsernameAndRoles}
+        <InfoBox>
+            Sets Impersonate-User to the user's username and one
+            Impersonate-Group per access role, which with SSO role sync are
+            their identity provider groups. Cluster RBAC on those groups decides
+            what the user may do, so the target credential needs the impersonate
+            verb on users and groups.
         </InfoBox>
     {/if}
 </Section>
