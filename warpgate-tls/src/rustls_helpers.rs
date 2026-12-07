@@ -399,6 +399,21 @@ pub fn configure_http_tls_connector(
     Ok(config)
 }
 
+/// The TLS setup for an HTTP client at `crypto_level`. `None` keeps the
+/// library's own setup, which is enough without a restriction
+pub fn configure_http_tls_override(
+    accept_invalid_certs: bool,
+    crypto_level: TlsCryptoLevel,
+    http1_only: bool,
+) -> Result<Option<ClientConfig>, RustlsSetupError> {
+    match crypto_level {
+        TlsCryptoLevel::Normal => Ok(None),
+        TlsCryptoLevel::PostQuantumOnly => {
+            configure_http_tls_connector(accept_invalid_certs, crypto_level, http1_only).map(Some)
+        }
+    }
+}
+
 /// Makes a finished client config present this certificate
 pub fn set_client_certificate(
     config: &mut ClientConfig,

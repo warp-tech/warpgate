@@ -6,6 +6,7 @@
         Protocol,
     } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
+    import { withMember } from 'common/helpers'
     import { TARGET_KIND_LABELS } from 'common/targetKinds'
     import { untrack } from 'svelte'
     import { link } from 'svelte-spa-router'
@@ -60,15 +61,6 @@
     const httpClientsLockOut = $derived(
         !httpClientsSaved && !connection?.postQuantum,
     )
-
-    function withProtocol<P extends Protocol>(
-        protocols: P[],
-        protocol: P,
-        included: boolean,
-    ): P[] {
-        const others = protocols.filter(p => p !== protocol)
-        return included ? [...others, protocol] : others
-    }
 </script>
 
 <table class="table table-sm align-middle w-auto mb-2">
@@ -101,7 +93,7 @@
                             checked={clients.includes(protocol)}
                             disabled={lockOut}
                             onchange={e => {
-                                clients = withProtocol(
+                                clients = withMember(
                                     clients,
                                     protocol,
                                     e.currentTarget.checked,
@@ -119,7 +111,7 @@
                                 aria-label="Require post-quantum key exchange to {label} targets"
                                 checked={targets.includes(target)}
                                 onchange={e => {
-                                    targets = withProtocol(
+                                    targets = withMember(
                                         targets,
                                         target,
                                         e.currentTarget.checked,

@@ -10,7 +10,7 @@ use tracing::{error, info, info_span, trace, warn};
 use url::Url;
 use warpgate_common::auth::{AuthSelector, redacted_selector};
 use warpgate_common::helpers::rng::get_crypto_rng;
-use warpgate_common::{Protocol, Secret, TargetMySqlOptions, UserSessionId};
+use warpgate_common::{PostQuantumService, Protocol, Secret, TargetMySqlOptions, UserSessionId};
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::{
     AdmittedTarget, ApprovedTarget, AuthOkPermit, DbAuthTransport, Services, WarpgateServerHandle,
@@ -299,6 +299,9 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MySqlSession<S> {
                 capabilities: self.capabilities,
             },
             &*self.services.secret_backends,
+            self.services
+                .service_crypto_level(PostQuantumService::Aws)
+                .await?,
         )
         .await
         {

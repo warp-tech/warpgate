@@ -18,8 +18,9 @@ use warpgate_common::auth::{
 use warpgate_common::helpers::hash::{hash_secret, verify_password_hash};
 use warpgate_common::helpers::otp::verify_totp;
 use warpgate_common::{
-    PostQuantumPolicy, Protocol, Target, TargetId, User, UserAuthCredential, UserId,
-    UserPublicKeyCredential, UserRequireCredentialsPolicy, UserSsoCredential, WarpgateError,
+    PostQuantumPolicy, PostQuantumService, Protocol, Target, TargetId, User, UserAuthCredential,
+    UserId, UserPublicKeyCredential, UserRequireCredentialsPolicy, UserSsoCredential,
+    WarpgateError,
 };
 use warpgate_db_entities as entities;
 use warpgate_sso::SsoProviderConfig;
@@ -234,6 +235,14 @@ impl DatabaseConfigProvider {
             .collect()
     }
 
+    async fn ldap_crypto_level(&self) -> Result<warpgate_tls::TlsCryptoLevel, WarpgateError> {
+        Ok(self
+            .post_quantum_policy
+            .get()
+            .await?
+            .service_level(PostQuantumService::Ldap))
+    }
+
     async fn sync_ldap_ssh_keys(
         &self,
         db: &DatabaseConnection,
@@ -257,7 +266,7 @@ impl DatabaseConfigProvider {
             return Ok(());
         }
 
-        let ldap_config = warpgate_ldap::LdapConfig::try_from(&ldap_server)?;
+        let ldap_config = ldap_server.ldap_config(self.ldap_crypto_level().await?)?;
 
         // Find user in LDAP by object UUID
         let ldap_user = warpgate_ldap::find_user_by_uuid(&ldap_config, ldap_object_uuid).await?;
@@ -351,8 +360,9 @@ impl DatabaseConfigProvider {
         let mut ldap_server_id = None;
         let mut ldap_object_uuid = None;
 
+        let crypto_level = self.ldap_crypto_level().await?;
         for ldap_server in ldap_servers {
-            let ldap_config = warpgate_ldap::LdapConfig::try_from(&ldap_server).map_err(|e| {
+            let ldap_config = ldap_server.ldap_config(crypto_level).map_err(|e| {
                 warn!(
                     "Failed to parse LDAP config for server {}: {}",
                     ldap_server.name, e

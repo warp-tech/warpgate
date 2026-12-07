@@ -13,8 +13,9 @@ use serde_json::Value;
 use warpgate_aws::S3Storage;
 use warpgate_azure::AzureBlobStorage;
 use warpgate_common::{
-    AdminPermission, PasswordPolicy, PostQuantumPolicy, PostQuantumTargetProtocol, Protocol,
-    StoredSecret, StoredSecrets, UserRequireCredentialsPolicy, WarpgateError,
+    AdminPermission, PasswordPolicy, PostQuantumPolicy, PostQuantumService,
+    PostQuantumTargetProtocol, Protocol, StoredSecret, StoredSecrets, UserRequireCredentialsPolicy,
+    WarpgateError,
 };
 use warpgate_common_http::{TlsConnectionInfo, tls_connection_info};
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
@@ -175,6 +176,8 @@ struct ParameterValues {
     pub post_quantum_only_clients: Vec<Protocol>,
     /// Protocols whose targets must be reached with a post-quantum key exchange
     pub post_quantum_only_targets: Vec<PostQuantumTargetProtocol>,
+    /// Services that Warpgate must reach with a post-quantum key exchange
+    pub post_quantum_only_services: Vec<PostQuantumService>,
     pub logo_etag: Option<String>,
     pub web_auth_max_age_seconds: Option<i64>,
     pub web_approval_grace_period_seconds: Option<i64>,
@@ -250,6 +253,7 @@ impl ParameterValues {
                 .iter()
                 .filter_map(PostQuantumTargetProtocol::of)
                 .collect(),
+            post_quantum_only_services: post_quantum_policy.services.iter().collect(),
             web_auth_max_age_seconds: parameters.web_auth_max_age_seconds,
             web_approval_grace_period_seconds: parameters.web_approval_grace_period_seconds,
             admin_approval_timeout_seconds: parameters.admin_approval_timeout_seconds,
@@ -381,6 +385,7 @@ struct ParameterUpdate {
     pub web_clients_enabled: Option<bool>,
     pub post_quantum_only_clients: Option<Vec<Protocol>>,
     pub post_quantum_only_targets: Option<Vec<PostQuantumTargetProtocol>>,
+    pub post_quantum_only_services: Option<Vec<PostQuantumService>>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
     pub web_auth_max_age_seconds: Option<Option<i64>>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
@@ -646,6 +651,12 @@ impl Api {
                         protocols.iter().copied().map(Protocol::from).collect(),
                     ))
                 });
+        parameters.post_quantum_only_services = body
+            .post_quantum_only_services
+            .as_ref()
+            .map_or(NotSet, |services| {
+                Set(Some(services.iter().copied().collect()))
+            });
         parameters.web_auth_max_age_seconds = body.web_auth_max_age_seconds.map_or(NotSet, Set);
         parameters.web_approval_grace_period_seconds =
             body.web_approval_grace_period_seconds.map_or(NotSet, Set);
@@ -749,15 +760,20 @@ impl Api {
         // The UI never receives the stored secret, so fill it back in before testing.
         let config = merge_secret(body.0, &current.recordings_storage_config()?)?;
 
+        let crypto_level = current
+            .post_quantum_policy()
+            .service_level(PostQuantumService::RecordingStorage);
         let error = match config {
-            RecordingsStorageConfig::S3(s3) => match S3Storage::new(&s3).await {
+            RecordingsStorageConfig::S3(s3) => match S3Storage::new(&s3, crypto_level).await {
                 Ok(storage) => storage.test().await.err().map(|e| e.to_string()),
                 Err(e) => Some(e.to_string()),
             },
-            RecordingsStorageConfig::Azure(azure) => match AzureBlobStorage::new(&azure) {
-                Ok(storage) => storage.test().await.err().map(|e| e.to_string()),
-                Err(e) => Some(e.to_string()),
-            },
+            RecordingsStorageConfig::Azure(azure) => {
+                match AzureBlobStorage::new(&azure, crypto_level) {
+                    Ok(storage) => storage.test().await.err().map(|e| e.to_string()),
+                    Err(e) => Some(e.to_string()),
+                }
+            }
             // Disk is always reachable; nothing to test.
             RecordingsStorageConfig::Disk(_) => None,
         };

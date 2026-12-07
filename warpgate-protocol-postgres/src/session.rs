@@ -15,7 +15,8 @@ use tracing::{debug, error, info, info_span, warn};
 use url::Url;
 use warpgate_common::auth::{AuthSelector, redacted_selector};
 use warpgate_common::{
-    PostgresProtocolVersion, Protocol, Secret, TargetPostgresOptions, UserSessionId, WarpgateError,
+    PostQuantumService, PostgresProtocolVersion, Protocol, Secret, TargetPostgresOptions,
+    UserSessionId, WarpgateError,
 };
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::{
@@ -359,6 +360,9 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
                 parameters: startup.parameters,
             },
             &*self.services.secret_backends,
+            self.services
+                .service_crypto_level(PostQuantumService::Aws)
+                .await?,
         )
         .await
         {

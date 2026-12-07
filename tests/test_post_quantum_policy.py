@@ -72,11 +72,15 @@ def test_policy_applies_per_protocol_and_direction(
         api.update_parameters(sdk.ParameterUpdate(
             post_quantum_only_clients=[sdk.Protocol.KUBERNETES],
             post_quantum_only_targets=[sdk.PostQuantumTargetProtocol.SSH],
+            post_quantum_only_services=[sdk.PostQuantumService.GITOPS],
         ))
         parameters = api.get_parameters()
         assert parameters.post_quantum_only_clients == [sdk.Protocol.KUBERNETES]
         assert parameters.post_quantum_only_targets == [
             sdk.PostQuantumTargetProtocol.SSH
+        ]
+        assert parameters.post_quantum_only_services == [
+            sdk.PostQuantumService.GITOPS
         ]
     # One policy read lifts the client requirement and adds the target
     # requirement. Until then the old client requirement refuses everything

@@ -12,6 +12,7 @@ use warpgate_common::{
     Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, StoredSecret,
     VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth, VaultTokenAuth,
 };
+use warpgate_tls::{TlsCryptoLevel, configure_http_tls_override};
 
 type SecretDataMap = std::collections::HashMap<String, serde_json::Value>;
 
@@ -42,7 +43,10 @@ pub struct VaultBackend {
 }
 
 impl VaultBackend {
-    pub async fn new(config: &SecretBackendConfig) -> Result<Self, SecretError> {
+    pub async fn new(
+        config: &SecretBackendConfig,
+        crypto_level: TlsCryptoLevel,
+    ) -> Result<Self, SecretError> {
         if !config.address.starts_with("https://") {
             warn!(
                 address = %config.address,
@@ -71,6 +75,17 @@ impl VaultBackend {
 
         let mut client = VaultClient::new(settings)
             .map_err(|e| SecretError::Backend(format!("create Vault client: {e}")))?;
+        // vaultrs has no TLS setting beyond certificate checking
+        if let Some(tls) = configure_http_tls_override(config.tls_skip_verify, crypto_level, false)
+            .map_err(|e| SecretError::Backend(format!("set up Vault TLS: {e}")))?
+        {
+            client.http.http = reqwest::Client::builder()
+                .timeout(REQUEST_TIMEOUT)
+                .tls_backend_preconfigured(tls)
+                .https_only(true)
+                .build()
+                .map_err(|e| SecretError::Backend(format!("create Vault client: {e}")))?;
+        }
 
         let initial_lease = match authenticate(&mut client, &config.auth).await {
             Ok(lease) => lease,

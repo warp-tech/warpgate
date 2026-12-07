@@ -3,19 +3,22 @@
 
 use std::num::NonZeroU32;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::{fs, io};
 
 use data_encoding::HEXLOWER;
 use gix::credentials::helper::Action;
 use gix::credentials::protocol::Outcome;
+use gix::error::{ErrorExt, message};
+use gix::protocol::transport::client::blocking_io::{Transport, http};
 use gix::remote::fetch::{Shallow, Tags};
 use gix::remote::{Direction, ref_map};
 use gix::sec::identity::Account;
 use sha2::{Digest, Sha256};
 use warpgate_common::Secret;
 use warpgate_db_entities::Parameters::{GitopsGitSource, GitopsSource};
+use warpgate_tls::{TlsCryptoLevel, configure_http_tls_override};
 
 use crate::read_files;
 
@@ -50,6 +53,7 @@ pub fn checkout(
     source: &GitopsSource,
     password: Option<Secret<String>>,
     held: Option<Arc<Checkout>>,
+    crypto_level: TlsCryptoLevel,
     interrupt: &AtomicBool,
 ) -> Result<Arc<Checkout>, SourceError> {
     match source {
@@ -63,17 +67,20 @@ pub fn checkout(
         GitopsSource::Git(git) => {
             let inner = inner_path(git.path.as_deref())?;
             let account = account(git.username.as_deref(), password);
+            let tls = tls_backend(crypto_level)?;
             let scratch = tempfile::tempdir()?;
             if let Some(held) = held {
                 let probe = scratch.path().join("probe");
                 fs::create_dir(&probe)?;
-                if remote_tip(git, account.as_ref(), &probe)?.as_deref() == Some(&held.revision) {
+                if remote_tip(git, account.as_ref(), tls.clone(), &probe)?.as_deref()
+                    == Some(&held.revision)
+                {
                     return Ok(held);
                 }
             }
             let worktree = scratch.path().join("worktree");
             fs::create_dir(&worktree)?;
-            let revision = clone(git, account, &worktree, interrupt)?;
+            let revision = clone(git, account, tls, &worktree, interrupt)?;
             Ok(Arc::new(Checkout {
                 revision,
                 files: read_relative(&worktree.join(inner))?,
@@ -125,6 +132,7 @@ fn credentials(action: Action, account: Option<&Account>) -> Option<Outcome> {
 fn remote_tip(
     git: &GitopsGitSource,
     account: Option<&Account>,
+    tls: Option<TlsBackend>,
     scratch: &Path,
 ) -> Result<Option<String>, SourceError> {
     let reference = git.reference.as_str();
@@ -149,6 +157,9 @@ fn remote_tip(
         .with_fetch_tags(Tags::None);
     let mut connection = remote.connect(Direction::Fetch).map_err(git_error)?;
     connection.set_credentials(|action| Ok(credentials(action, account)));
+    if let Some(tls) = tls {
+        use_tls_backend(&mut connection, tls).map_err(git_error)?;
+    }
     let wanted = gix::refspec::parse(reference.into(), gix::refspec::parse::Operation::Fetch)
         .map_err(git_error)?
         .to_owned();
@@ -186,6 +197,7 @@ fn remote_tip(
 fn clone(
     git: &GitopsGitSource,
     account: Option<Account>,
+    tls: Option<TlsBackend>,
     into: &Path,
     interrupt: &AtomicBool,
 ) -> Result<String, SourceError> {
@@ -206,6 +218,9 @@ fn clone(
     .configure_connection(move |connection| {
         let account = account.clone();
         connection.set_credentials(move |action| Ok(credentials(action, account.as_ref())));
+        if let Some(tls) = &tls {
+            use_tls_backend(connection, tls.clone())?;
+        }
         Ok(())
     });
     let reference = git.reference.as_str();
@@ -223,6 +238,52 @@ fn clone(
         .main_worktree(gix::progress::Discard, interrupt)
         .map_err(git_error)?;
     Ok(repo.head_id().map_err(git_error)?.to_string())
+}
+
+type TlsBackend = Arc<Mutex<dyn std::any::Any + Send + Sync>>;
+
+/// The reqwest options that restrict HTTPS to `crypto_level`. `None` keeps
+/// reqwest's own TLS setup
+fn tls_backend(crypto_level: TlsCryptoLevel) -> Result<Option<TlsBackend>, SourceError> {
+    let Some(tls) = configure_http_tls_override(false, crypto_level, false)
+        .map_err(|e| SourceError::Git(e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let options = http::reqwest::Options {
+        configure_client: Some(Box::new(move |builder| {
+            Ok(builder
+                .tls_backend_preconfigured(tls.clone())
+                .https_only(true))
+        })),
+        configure_request: None,
+    };
+    Ok(Some(Arc::new(Mutex::new(options))))
+}
+
+/// The repository's own transport options, with `tls` as the HTTP backend's.
+/// A `file://` source has no HTTP options to change
+fn use_tls_backend(
+    connection: &mut gix::remote::Connection<'_, '_, '_, Box<dyn Transport + Send>>,
+    tls: TlsBackend,
+) -> gix::Result<()> {
+    let Some(url) = connection.remote().url(Direction::Fetch) else {
+        return Err(message("the remote has no fetch URL").raise());
+    };
+    let url = url.to_bstring();
+    let Some(mut options) = connection
+        .remote()
+        .repo
+        .transport_options(url.as_slice(), None)?
+    else {
+        return Ok(());
+    };
+    let Some(http_options) = options.downcast_mut::<http::Options>() else {
+        return Err(message("unexpected transport options for an HTTP remote").raise());
+    };
+    http_options.backend = Some(tls);
+    connection.set_transport_options(options);
+    Ok(())
 }
 
 fn git_error(error: impl std::fmt::Display) -> SourceError {
@@ -350,17 +411,21 @@ mod tests {
             path: dir.path().display().to_string(),
         });
 
-        let first = checkout(&source, None, None, &NEVER).unwrap();
+        let first = checkout(&source, None, None, TlsCryptoLevel::Normal, &NEVER).unwrap();
         assert_eq!(first.files, [(PathBuf::from("roles.yaml"), ROLE.into())]);
         assert_eq!(
             first.revision,
-            checkout(&source, None, None, &NEVER).unwrap().revision
+            checkout(&source, None, None, TlsCryptoLevel::Normal, &NEVER)
+                .unwrap()
+                .revision
         );
 
         fs::write(dir.path().join("roles.yaml"), format!("{ROLE}# edited\n")).unwrap();
         assert_ne!(
             first.revision,
-            checkout(&source, None, None, &NEVER).unwrap().revision
+            checkout(&source, None, None, TlsCryptoLevel::Normal, &NEVER)
+                .unwrap()
+                .revision
         );
     }
 
@@ -376,6 +441,7 @@ mod tests {
             &source(repo.path(), "main", Some("warpgate")),
             None,
             None,
+            TlsCryptoLevel::Normal,
             &NEVER,
         )
         .unwrap();
@@ -392,6 +458,7 @@ mod tests {
             &source(repo.path(), &first, Some("warpgate")),
             None,
             None,
+            TlsCryptoLevel::Normal,
             &NEVER,
         )
         .unwrap();
@@ -406,11 +473,18 @@ mod tests {
         commit(repo.path(), "roles.yaml", ROLE);
         git(repo.path(), &["tag", "v1"]);
         let again = |source: &GitopsSource, held: &Arc<Checkout>| {
-            checkout(source, None, Some(held.clone()), &NEVER).unwrap()
+            checkout(
+                source,
+                None,
+                Some(held.clone()),
+                TlsCryptoLevel::Normal,
+                &NEVER,
+            )
+            .unwrap()
         };
 
         let main = source(repo.path(), "main", None);
-        let first = checkout(&main, None, None, &NEVER).unwrap();
+        let first = checkout(&main, None, None, TlsCryptoLevel::Normal, &NEVER).unwrap();
         assert!(Arc::ptr_eq(&first, &again(&main, &first)));
         let tag = source(repo.path(), "v1", None);
         assert!(Arc::ptr_eq(&first, &again(&tag, &first)));
@@ -441,7 +515,14 @@ mod tests {
         .unwrap();
         commit(repo.path(), "roles.yaml", ROLE);
 
-        let main = checkout(&source(repo.path(), "main", None), None, None, &NEVER).unwrap();
+        let main = checkout(
+            &source(repo.path(), "main", None),
+            None,
+            None,
+            TlsCryptoLevel::Normal,
+            &NEVER,
+        )
+        .unwrap();
         let (_, link) = main
             .files
             .iter()
@@ -457,6 +538,7 @@ mod tests {
                 &source(repo.path(), "main", Some("../x")),
                 None,
                 None,
+                TlsCryptoLevel::Normal,
                 &NEVER
             ),
             Err(SourceError::PathOutside(_))

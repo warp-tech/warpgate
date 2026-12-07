@@ -5,7 +5,7 @@ use reqwest::Url;
 use reqwest::redirect::Policy;
 use warpgate_common::TargetHTTPOptions;
 use warpgate_common_cache::Cache;
-use warpgate_tls::{TlsCryptoLevel, TlsMode, configure_http_tls_connector};
+use warpgate_tls::{TlsMode, configure_http_tls_override};
 
 const HTTP_CLIENT_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -34,18 +34,12 @@ pub fn build_client(options: &TargetHTTPOptions) -> Result<reqwest::Client> {
         client = client.https_only(true);
     }
 
-    match options.tls.crypto_level {
-        TlsCryptoLevel::Normal => {
-            if !options.tls.verify {
-                client = client.danger_accept_invalid_certs(true);
-            }
-        }
-        level @ TlsCryptoLevel::PostQuantumOnly => {
-            client = client.tls_backend_preconfigured(
-                configure_http_tls_connector(!options.tls.verify, level, false)
-                    .context("Could not set up TLS for the HTTP target client")?,
-            );
-        }
+    match configure_http_tls_override(!options.tls.verify, options.tls.crypto_level, false)
+        .context("Could not set up TLS for the HTTP target client")?
+    {
+        Some(tls) => client = client.tls_backend_preconfigured(tls),
+        None if !options.tls.verify => client = client.danger_accept_invalid_certs(true),
+        None => {}
     }
 
     client.build().context("Could not build HTTP target client")

@@ -8592,12 +8592,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "seahash"
-version = "4.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
-
-[[package]]
 name = "sec1"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10627,6 +10621,7 @@ dependencies = [
  "http",
  "poem-openapi",
  "reqwest 0.13.5",
+ "rustls",
  "serde",
  "thiserror 2.0.21",
  "tokio",
@@ -10634,6 +10629,7 @@ dependencies = [
  "url",
  "warpgate-common",
  "warpgate-common-cache",
+ "warpgate-tls",
 ]
 
 [[package]]
@@ -10657,6 +10653,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "warpgate-common",
+ "warpgate-tls",
 ]
 
 [[package]]
@@ -10933,6 +10930,7 @@ dependencies = [
  "warpgate-common",
  "warpgate-db-entities",
  "warpgate-resources",
+ "warpgate-tls",
 ]
 
 [[package]]
@@ -11223,6 +11221,7 @@ name = "warpgate-secrets-vault"
 version = "0.31.1"
 dependencies = [
  "async-trait",
+ "reqwest 0.13.5",
  "rustls",
  "serde",
  "serde_json",
@@ -11231,6 +11230,7 @@ dependencies = [
  "tracing",
  "vaultrs",
  "warpgate-common",
+ "warpgate-tls",
 ]
 
 [[package]]
@@ -11253,7 +11253,7 @@ dependencies = [
  "tokio",
  "tracing",
  "warpgate-common-cache",
- "yup-oauth2",
+ "warpgate-tls",
 ]
 
 [[package]]
@@ -12136,31 +12136,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure 0.14.0",
-]
-
-[[package]]
-name = "yup-oauth2"
-version = "12.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef19a12dfb29fe39f78e1547e1be49717b84aef8762a4001359ed4f94d3accc1"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "http",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
- "log",
- "percent-encoding",
- "rustls",
- "seahash",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "url",
 ]
 
 [[package]]

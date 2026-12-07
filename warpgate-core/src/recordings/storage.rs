@@ -9,7 +9,7 @@ use tracing::error;
 use warpgate_aws::{S3MultipartUpload, S3Storage};
 use warpgate_azure::{AzureBlobStorage, AzureBlockUpload};
 use warpgate_common::helpers::fs::secure_file;
-use warpgate_common::{GlobalParams, TargetSessionId};
+use warpgate_common::{GlobalParams, PostQuantumService, TargetSessionId};
 use warpgate_db_entities::Parameters::RecordingsStorageConfig;
 use warpgate_db_entities::{Parameters, Recording};
 
@@ -243,6 +243,9 @@ impl Storage {
         let p = Parameters::Entity::get(db).await?;
         let mut local_root = params.paths_relative_to().clone();
 
+        let crypto_level = p
+            .post_quantum_policy()
+            .service_level(PostQuantumService::RecordingStorage);
         let backend = match p.recordings_storage_config()? {
             RecordingsStorageConfig::Disk(disk) => {
                 local_root.push(&disk.path);
@@ -250,11 +253,14 @@ impl Storage {
             }
             RecordingsStorageConfig::S3(s3) => {
                 local_root.push(s3.scratch_path.as_deref().unwrap_or(SCRATCH_SUBDIR));
-                Backend::Remote(RemoteStorage::S3(S3Storage::new(&s3).await?))
+                Backend::Remote(RemoteStorage::S3(S3Storage::new(&s3, crypto_level).await?))
             }
             RecordingsStorageConfig::Azure(azure) => {
                 local_root.push(azure.scratch_path.as_deref().unwrap_or(SCRATCH_SUBDIR));
-                Backend::Remote(RemoteStorage::Azure(AzureBlobStorage::new(&azure)?))
+                Backend::Remote(RemoteStorage::Azure(AzureBlobStorage::new(
+                    &azure,
+                    crypto_level,
+                )?))
             }
         };
 

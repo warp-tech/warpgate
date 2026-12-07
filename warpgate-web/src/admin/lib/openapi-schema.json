@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-8-g9c6fff2e0-modified"
+    "version": "v0.31.1-10-g3c4db8081-modified"
   },
   "servers": [
     {
@@ -6186,7 +6186,9 @@
           "port": {
             "type": "integer",
             "format": "int32",
-            "default": 389
+            "default": 389,
+            "maximum": 65535.0,
+            "minimum": 1.0
           },
           "bind_dn": {
             "type": "string"
@@ -7514,6 +7516,12 @@
               "$ref": "#/components/schemas/PostQuantumTargetProtocol"
             }
           },
+          "post_quantum_only_services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostQuantumService"
+            }
+          },
           "web_auth_max_age_seconds": {
             "type": "integer",
             "format": "int64",
@@ -7613,6 +7621,7 @@
           "web_clients_enabled",
           "post_quantum_only_clients",
           "post_quantum_only_targets",
+          "post_quantum_only_services",
           "analytics_consent",
           "analytics_normal",
           "recordings_enable",
@@ -7778,6 +7787,13 @@
             "description": "Protocols whose targets must be reached with a post-quantum key exchange",
             "items": {
               "$ref": "#/components/schemas/PostQuantumTargetProtocol"
+            }
+          },
+          "post_quantum_only_services": {
+            "type": "array",
+            "description": "Services that Warpgate must reach with a post-quantum key exchange",
+            "items": {
+              "$ref": "#/components/schemas/PostQuantumService"
             }
           },
           "logo_etag": {
@@ -8005,6 +8021,18 @@
           "from": {},
           "to": {}
         }
+      },
+      "PostQuantumService": {
+        "type": "string",
+        "description": "A service that Warpgate itself connects to",
+        "enum": [
+          "Ldap",
+          "Sso",
+          "SecretBackends",
+          "RecordingStorage",
+          "Aws",
+          "Gitops"
+        ]
       },
       "PostQuantumTargetProtocol": {
         "type": "string",
@@ -9911,7 +9939,9 @@
           },
           "port": {
             "type": "integer",
-            "format": "int32"
+            "format": "int32",
+            "maximum": 65535.0,
+            "minimum": 1.0
           },
           "bind_dn": {
             "type": "string"
@@ -10227,7 +10257,9 @@
           },
           "port": {
             "type": "integer",
-            "format": "int32"
+            "format": "int32",
+            "maximum": 65535.0,
+            "minimum": 1.0
           },
           "bind_dn": {
             "type": "string"

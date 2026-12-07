@@ -1855,6 +1855,33 @@ def test_approval_parameters_can_be_cleared_and_reject_nonsense(
         ), f"{field} must reject a negative window"
 
 
+def test_ldap_server_port_must_be_in_range(pg_wg: WarpgateProcess):
+    # The generated SDK refuses these ports before sending them
+    session = requests.Session()
+    session.verify = False
+    session.headers["X-Warpgate-Token"] = "token-value"
+    api = f"https://localhost:{pg_wg.http_port}/@warpgate/admin/api"
+    body = {
+        "host": "127.0.0.1",
+        "bind_dn": "cn=admin,dc=example,dc=org",
+        "bind_password": "pass",
+        "tls_mode": "Disabled",
+        "tls_verify": False,
+    }
+
+    for port in (0, 65536):
+        assert (
+            session.post(f"{api}/ldap-servers/test", json={**body, "port": port}).status_code
+            == 400
+        )
+        assert (
+            session.post(
+                f"{api}/ldap-servers",
+                json={**body, "port": port, "name": f"ldap-{uuid4()}"},
+            ).status_code
+            == 400
+        )
+
 def test_update_target_rejects_duplicate_name(admin_client: sdk.DefaultApi):
     first = admin_client.create_target(_ssh_target_request(f"dup-a-{uuid4()}"))
     second = admin_client.create_target(_ssh_target_request(f"dup-b-{uuid4()}"))

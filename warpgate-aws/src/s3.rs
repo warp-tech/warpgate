@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tracing::error;
 use warpgate_common::StoredSecret;
 use warpgate_common::helpers::object_key;
+use warpgate_tls::TlsCryptoLevel;
 
 use crate::AwsError;
 
@@ -127,12 +128,22 @@ pub struct S3Storage {
 }
 
 impl S3Storage {
-    pub async fn new(config: &S3StorageConfig) -> Result<Self, AwsError> {
+    pub async fn new(
+        config: &S3StorageConfig,
+        crypto_level: TlsCryptoLevel,
+    ) -> Result<Self, AwsError> {
+        if let Some(endpoint) = &config.endpoint
+            && crypto_level == TlsCryptoLevel::PostQuantumOnly
+            && !endpoint.starts_with("https://")
+        {
+            return Err(AwsError::PlainTextEndpoint(endpoint.clone()));
+        }
+
         let mut loader = aws_config::defaults(aws_config::BehaviorVersion::latest())
             .region(aws_sdk_s3::config::Region::new(config.region.clone()));
         loader = config.credentials.setup_config_loader(loader)?;
 
-        let sdk_config = crate::load_config(loader).await;
+        let sdk_config = crate::load_config(loader, crypto_level).await?;
 
         let mut builder = aws_sdk_s3::config::Builder::from(&sdk_config);
         if let Some(endpoint) = &config.endpoint {
@@ -394,6 +405,16 @@ mod tests {
             scratch_path: None,
             serve_through_warpgate: false,
         }
+    }
+
+    #[tokio::test]
+    async fn a_post_quantum_only_level_refuses_a_plain_text_endpoint() {
+        let result = S3Storage::new(
+            &config(Some("http://minio.example.com:9000"), true),
+            TlsCryptoLevel::PostQuantumOnly,
+        )
+        .await;
+        assert!(matches!(result, Err(AwsError::PlainTextEndpoint(_))));
     }
 
     #[test]

@@ -29,8 +29,8 @@ use tracing::*;
 use uuid::Uuid;
 use warpgate_aws::AwsError;
 use warpgate_common::{
-    FromTargetOptions, SSHTargetAuth, SshCryptoLevel, TargetId, TargetSSHOptions, UserFacingReason,
-    UserSessionId, WarpgateError, io_connect_reason,
+    FromTargetOptions, PostQuantumService, SSHTargetAuth, SshCryptoLevel, TargetId,
+    TargetSSHOptions, UserFacingReason, UserSessionId, WarpgateError, io_connect_reason,
 };
 use warpgate_core::{AdmittedTarget, ConfigProvider, Services};
 
@@ -1147,7 +1147,12 @@ impl Connector {
                 }
             }
             SSHTargetAuth::IamRole(_) => {
-                let instance_info = warpgate_aws::find_instance_by_ip(host).await?;
+                let aws_crypto_level = self
+                    .services
+                    .service_crypto_level(PostQuantumService::Aws)
+                    .await?;
+                let instance_info =
+                    warpgate_aws::find_instance_by_ip(host, aws_crypto_level).await?;
 
                 let key =
                     load_client_keys(&self.services.db, None, &*self.services.secret_backends)
@@ -1169,6 +1174,7 @@ impl Connector {
                     &instance_info.region,
                     username,
                     &pub_key_str,
+                    aws_crypto_level,
                 )
                 .await?;
 

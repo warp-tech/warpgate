@@ -1,8 +1,10 @@
 use tokio::sync::OnceCell;
+use warpgate_tls::TlsCryptoLevel;
 
 mod ec2;
 mod eks;
 mod error;
+mod http_client;
 mod rds;
 mod region;
 mod s3;
@@ -19,8 +21,14 @@ pub use s3::{
 
 /// Boxed: `ConfigLoader::load` is an ~11 KB future that would otherwise be
 /// inlined into every caller up to the protocol auth paths.
-async fn load_config(loader: aws_config::ConfigLoader) -> aws_config::SdkConfig {
-    Box::pin(loader.load()).await
+async fn load_config(
+    mut loader: aws_config::ConfigLoader,
+    crypto_level: TlsCryptoLevel,
+) -> Result<aws_config::SdkConfig, AwsError> {
+    if let Some(client) = http_client::http_client(crypto_level)? {
+        loader = loader.http_client(client);
+    }
+    Ok(Box::pin(loader.load()).await)
 }
 
 /// Cached EC2 detection result

@@ -13,7 +13,7 @@ use url::form_urlencoded;
 use uuid::Uuid;
 use warpgate_admin::api::admin_permission_set;
 use warpgate_common::auth::{AuthCredential, SsoIdentity, SsoIdentityError, SubmitOutcome};
-use warpgate_common::{AdminPermission, WarpgateError};
+use warpgate_common::{AdminPermission, PostQuantumService, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_common_http::logging::get_client_ip_addr;
@@ -285,7 +285,12 @@ impl Api {
 
         let response = context
             .request
-            .verify_code((*code).clone())
+            .verify_code(
+                (*code).clone(),
+                services
+                    .service_crypto_level(PostQuantumService::Sso)
+                    .await?,
+            )
             .await
             .inspect_err(|e| {
                 warn!("Failed to verify SSO code: {e:?}");
@@ -456,7 +461,12 @@ impl Api {
             return Ok(StartSloResponse::NotFound);
         };
 
-        let client = SsoClient::new(provider_config.provider.clone())?;
+        let client = SsoClient::new(
+            provider_config.provider.clone(),
+            ctx.services()
+                .service_crypto_level(PostQuantumService::Sso)
+                .await?,
+        )?;
         let logout_url = client.logout(state.token, return_url).await?;
 
         logout(session, &mut *session_middleware.lock().await);

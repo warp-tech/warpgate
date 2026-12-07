@@ -22,6 +22,8 @@ pub enum SsoError {
     Signing(#[from] SigningError),
     #[error("reqwest: {0}")]
     Reqwest(#[from] reqwest::Error),
+    #[error("TLS setup: {0}")]
+    Tls(#[from] warpgate_tls::RustlsSetupError),
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("JWT error: {0}")]

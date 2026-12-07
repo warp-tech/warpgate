@@ -3,7 +3,7 @@ use std::str::FromStr;
 use poem_openapi::Enum;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use warpgate_tls::TlsMode;
+use warpgate_tls::{TlsCryptoLevel, TlsMode};
 
 #[derive(Debug, Clone, Copy, Enum)]
 pub enum LdapUsernameAttribute {
@@ -54,6 +54,17 @@ pub struct LdapConfig {
     pub username_attribute: LdapUsernameAttribute,
     pub ssh_key_attribute: String,
     pub uuid_attribute: Option<String>,
+    pub crypto_level: TlsCryptoLevel,
+}
+
+impl LdapConfig {
+    /// A post-quantum only level has no plain-text fallback
+    pub(crate) const fn effective_tls_mode(&self) -> TlsMode {
+        match self.crypto_level {
+            TlsCryptoLevel::PostQuantumOnly => TlsMode::Required,
+            TlsCryptoLevel::Normal => self.tls_mode,
+        }
+    }
 }
 
 impl std::fmt::Debug for LdapConfig {
@@ -70,6 +81,7 @@ impl std::fmt::Debug for LdapConfig {
             .field("username_attribute", &self.username_attribute)
             .field("ssh_key_attribute", &self.ssh_key_attribute)
             .field("uuid_attribute", &self.uuid_attribute)
+            .field("crypto_level", &self.crypto_level)
             .finish()
     }
 }

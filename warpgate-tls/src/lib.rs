@@ -16,6 +16,7 @@ pub use rustls_helpers::{
     ClusterPeerVerifier, DummyTlsVerifier, HandshakeFuture, PossessionOnlyClientCertVerifier,
     PostQuantumPreferringServerConfig, ResolveServerCert, SniCertResolver, accept_with_config_for,
     cluster_identity_certified_key, configure_cluster_tls_connector, configure_http_tls_connector,
-    configure_tls_connector, is_post_quantum_group, set_client_certificate,
+    configure_http_tls_override, configure_tls_connector, is_post_quantum_group,
+    set_client_certificate,
 };
 pub use rustls_root_certs::{ROOT_CERT_STORE, native_root_certificates};

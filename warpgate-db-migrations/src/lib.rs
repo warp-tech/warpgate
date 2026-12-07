@@ -115,6 +115,7 @@ mod m00107_preauth_limits;
 mod m00108_ssh_post_quantum_host_key;
 mod m00109_post_quantum_policy;
 mod m00110_ssh_post_quantum_client_key;
+mod m00111_post_quantum_services;
 
 pub(crate) mod helpers;
 
@@ -234,6 +235,7 @@ impl MigratorTrait for Migrator {
             Box::new(m00108_ssh_post_quantum_host_key::Migration),
             Box::new(m00109_post_quantum_policy::Migration),
             Box::new(m00110_ssh_post_quantum_client_key::Migration),
+            Box::new(m00111_post_quantum_services::Migration),
         ]
     }
 }

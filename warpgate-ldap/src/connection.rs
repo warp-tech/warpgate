@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Scope, SearchEntry};
 use tracing::{debug, info, warn};
-use warpgate_tls::{TlsCryptoLevel, TlsMode, configure_tls_connector};
+use warpgate_tls::{TlsMode, configure_tls_connector};
 
 use crate::error::{LdapError, Result};
 use crate::types::LdapConfig;
@@ -16,13 +16,16 @@ pub async fn connect(config: &LdapConfig) -> Result<Ldap> {
         !config.tls_verify,
         false,
         None,
-        TlsCryptoLevel::Normal,
+        config.crypto_level,
     )?);
 
     // Configure connection settings based on TLS mode
     let settings = LdapConnSettings::new()
         .set_starttls(
-            matches!(config.tls_mode, TlsMode::Preferred | TlsMode::Required) && config.port != 636,
+            matches!(
+                config.effective_tls_mode(),
+                TlsMode::Preferred | TlsMode::Required
+            ) && config.port != 636,
         )
         .set_conn_timeout(Duration::from_secs(10))
         .set_no_tls_verify(!config.tls_verify)
@@ -100,11 +103,45 @@ pub async fn discover_base_dns(config: &LdapConfig) -> Result<Vec<String>> {
 }
 
 fn build_ldap_url(config: &LdapConfig) -> String {
-    let scheme = match (&config.tls_mode, config.port) {
+    let scheme = match (config.effective_tls_mode(), config.port) {
         (TlsMode::Disabled, _) => "ldap",
         (_, 636) => "ldaps",
         _ => "ldap",
     };
 
     format!("{}://{}:{}", scheme, config.host, config.port)
+}
+
+#[cfg(test)]
+mod tests {
+    use warpgate_tls::{TlsCryptoLevel, TlsMode};
+
+    use super::build_ldap_url;
+    use crate::types::{LdapConfig, LdapUsernameAttribute};
+
+    #[test]
+    fn a_post_quantum_only_level_never_connects_in_plain_text() {
+        let config = |crypto_level| LdapConfig {
+            host: "ldap.example.com".into(),
+            port: 636,
+            bind_dn: String::new(),
+            bind_password: String::new(),
+            tls_mode: TlsMode::Disabled,
+            tls_verify: true,
+            base_dns: vec![],
+            user_filter: String::new(),
+            username_attribute: LdapUsernameAttribute::Cn,
+            ssh_key_attribute: String::new(),
+            uuid_attribute: None,
+            crypto_level,
+        };
+        assert_eq!(
+            build_ldap_url(&config(TlsCryptoLevel::Normal)),
+            "ldap://ldap.example.com:636"
+        );
+        assert_eq!(
+            build_ldap_url(&config(TlsCryptoLevel::PostQuantumOnly)),
+            "ldaps://ldap.example.com:636"
+        );
+    }
 }

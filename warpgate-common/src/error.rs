@@ -207,7 +207,7 @@ impl UserFacingReason for SsoError {
             | Self::Signing(_)
             | Self::Jwt(_)
             | Self::SignatureVerification(_) => "SSO token verification failed".into(),
-            Self::Reqwest(_) | Self::Io(_) => "SSO provider request failed".into(),
+            Self::Reqwest(_) | Self::Io(_) | Self::Tls(_) => "SSO provider request failed".into(),
             Self::GoogleDirectory(_) => "Google Directory API error".into(),
         }
     }

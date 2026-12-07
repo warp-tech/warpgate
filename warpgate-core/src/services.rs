@@ -16,15 +16,15 @@ use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::auth::{AuthState, CredentialKind};
 use warpgate_common::{
-    GlobalParams, PostQuantumPolicy, Protocol, Secret, TargetId, UserId, UserSessionId,
-    WarpgateConfig, WarpgateError,
+    GlobalParams, PostQuantumPolicy, PostQuantumService, Protocol, Secret, TargetId, UserId,
+    UserSessionId, WarpgateConfig, WarpgateError,
 };
 use warpgate_db_entities::Parameters::MfaEnforcement;
 use warpgate_db_entities::{
     OtpCredential, Parameters, SsoCredential, TargetSession, Ticket, TicketRequest, UserSession,
     begin_write,
 };
-use warpgate_tls::HandshakeFuture;
+use warpgate_tls::{HandshakeFuture, TlsCryptoLevel};
 
 use crate::auth_state_store::ApprovalRequestSink;
 use crate::cluster::{Cluster, ClusterNotification, REAP_INTERVAL};
@@ -335,6 +335,13 @@ impl Services {
     /// restart
     pub async fn post_quantum_policy(&self) -> Result<PostQuantumPolicy, WarpgateError> {
         self.post_quantum_policy.get().await
+    }
+
+    pub async fn service_crypto_level(
+        &self,
+        service: PostQuantumService,
+    ) -> Result<TlsCryptoLevel, WarpgateError> {
+        Ok(self.post_quantum_policy().await?.service_level(service))
     }
 
     /// A predicate for `protocol`'s listener. It is true while clients

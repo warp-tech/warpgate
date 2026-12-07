@@ -3,13 +3,18 @@
     import Section from 'admin/lib/Section.svelte'
     import ParametersForm from './ParametersForm.svelte'
     import PostQuantumPolicy from './PostQuantumPolicy.svelte'
+    import PostQuantumServices from './PostQuantumServices.svelte'
 
     let parameters: ParameterValues | undefined = $state()
 </script>
 
 <ParametersForm
     title="cryptography"
-    fields={['postQuantumOnlyClients', 'postQuantumOnlyTargets']}
+    fields={[
+        'postQuantumOnlyClients',
+        'postQuantumOnlyTargets',
+        'postQuantumOnlyServices',
+    ]}
     bind:parameters
 >
     {#snippet children(parameters)}
@@ -22,6 +27,9 @@
                 bind:clients={parameters.postQuantumOnlyClients}
                 bind:targets={parameters.postQuantumOnlyTargets}
                 sshPostQuantumHostKey={parameters.sshPostQuantumHostKeyEnabled}
+            />
+            <PostQuantumServices
+                bind:services={parameters.postQuantumOnlyServices}
             />
         </Section>
     {/snippet}

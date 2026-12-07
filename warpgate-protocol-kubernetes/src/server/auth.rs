@@ -13,8 +13,8 @@ use warpgate_aws::EksClusterInfo;
 use warpgate_ca::{deserialize_certificate, serialize_certificate_serial};
 use warpgate_common::auth::{AuthResult, AuthState, AuthStateUserInfo, CredentialKind};
 use warpgate_common::{
-    Protocol, Secret, Target, TargetKubernetesOptions, TargetOptions, User, UserSessionId,
-    WarpgateError,
+    PostQuantumService, Protocol, Secret, Target, TargetKubernetesOptions, TargetOptions, User,
+    UserSessionId, WarpgateError,
 };
 use warpgate_common_http::authorization_token;
 use warpgate_common_http::logging::get_client_ip_addr;
@@ -24,7 +24,7 @@ use warpgate_core::{
     authorize_for_target, validate_ticket, vet_credential_bearer, wait_for_auth_completion,
 };
 use warpgate_db_entities::{CertificateCredential, CertificateRevocation, Parameters};
-use warpgate_tls::{TlsCryptoLevel, configure_http_tls_connector, set_client_certificate};
+use warpgate_tls::{TlsCryptoLevel, configure_http_tls_override, set_client_certificate};
 
 use crate::server::client_certs::RequestCertificateExt;
 
@@ -380,7 +380,12 @@ async fn authenticate(
                 continue;
             }
 
-            let client = match warpgate_sso::SsoClient::new(provider_config.provider.clone()) {
+            let client = match warpgate_sso::SsoClient::new(
+                provider_config.provider.clone(),
+                services
+                    .service_crypto_level(PostQuantumService::Sso)
+                    .await?,
+            ) {
                 Ok(c) => c,
                 Err(e) => {
                     debug!(provider = %provider_config.name, error = %e, "Skipping SSO provider (client init failed)");
@@ -513,13 +518,12 @@ pub async fn create_authenticated_client(
 
     // This config replaces reqwest's own TLS setup. Certificate checking and
     // the client certificate must be set on it, not on the builder
-    let mut preconfigured_tls = match k8s_options.tls.crypto_level {
-        TlsCryptoLevel::Normal => None,
-        level @ TlsCryptoLevel::PostQuantumOnly => Some(
-            configure_http_tls_connector(!k8s_options.tls.verify, level, http1_only)
-                .context("setting up TLS for the Kubernetes upstream")?,
-        ),
-    };
+    let mut preconfigured_tls = configure_http_tls_override(
+        !k8s_options.tls.verify,
+        k8s_options.tls.crypto_level,
+        http1_only,
+    )
+    .context("setting up TLS for the Kubernetes upstream")?;
 
     if preconfigured_tls.is_none() && !k8s_options.tls.verify {
         client_builder = client_builder.danger_accept_invalid_certs(true);
@@ -571,12 +575,15 @@ pub async fn create_authenticated_client(
         }
         warpgate_common::KubernetesTargetAuth::IamRole(_) => {
             // EKS IAM role authentication: generate a token from the cluster URL
+            let aws_crypto_level = services
+                .service_crypto_level(PostQuantumService::Aws)
+                .await?;
             let EksClusterInfo { name, region } =
-                warpgate_aws::find_eks_cluster_by_url(&k8s_options.cluster_url)
+                warpgate_aws::find_eks_cluster_by_url(&k8s_options.cluster_url, aws_crypto_level)
                     .await
                     .context("EKS cluster lookup")?;
 
-            let token = warpgate_aws::generate_eks_token(&name, &region)
+            let token = warpgate_aws::generate_eks_token(&name, &region, aws_crypto_level)
                 .await
                 .context("EKS token generation")?;
 

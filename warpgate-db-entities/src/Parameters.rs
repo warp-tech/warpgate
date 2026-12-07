@@ -13,7 +13,8 @@ use warpgate_aws::S3StorageConfig;
 use warpgate_azure::AzureBlobConfig;
 use warpgate_common::auth::CredentialKind;
 use warpgate_common::{
-    MaybeSecretRef, PasswordPolicy, PostQuantumPolicy, Protocol, ProtocolSet, SshHostKeyKind,
+    MaybeSecretRef, PasswordPolicy, PostQuantumPolicy, Protocol, ProtocolSet, ServiceSet,
+    SshHostKeyKind,
     StoredSecret, StoredSecrets, UserAuthCredential, UserRequireCredentialsPolicy,
 };
 
@@ -342,6 +343,8 @@ pub struct Model {
     pub post_quantum_only_clients: Option<ProtocolSet>,
     #[sea_orm(column_type = "Json", nullable)]
     pub post_quantum_only_targets: Option<ProtocolSet>,
+    #[sea_orm(column_type = "Json", nullable)]
+    pub post_quantum_only_services: Option<ServiceSet>,
     pub analytics_consent: AnalyticsConsent,
     pub analytics_normal: bool,
     pub analytics_instance_id: String,
@@ -405,6 +408,7 @@ impl Model {
         post_quantum_policy(
             self.post_quantum_only_clients.clone(),
             self.post_quantum_only_targets.clone(),
+            self.post_quantum_only_services.clone(),
         )
     }
 
@@ -540,15 +544,16 @@ impl Entity {
     /// Reads only the policy columns, for frequent readers. The full row
     /// includes the logo and the host keys
     pub async fn post_quantum_policy(db: &DatabaseConnection) -> Result<PostQuantumPolicy, DbErr> {
-        let (clients, targets) = Self::find()
+        let (clients, targets, services) = Self::find()
             .select_only()
             .column(Column::PostQuantumOnlyClients)
             .column(Column::PostQuantumOnlyTargets)
+            .column(Column::PostQuantumOnlyServices)
             .into_tuple()
             .one(db)
             .await?
             .ok_or_else(missing_row)?;
-        Ok(post_quantum_policy(clients, targets))
+        Ok(post_quantum_policy(clients, targets, services))
     }
 }
 
@@ -559,10 +564,12 @@ fn missing_row() -> DbErr {
 fn post_quantum_policy(
     clients: Option<ProtocolSet>,
     targets: Option<ProtocolSet>,
+    services: Option<ServiceSet>,
 ) -> PostQuantumPolicy {
     PostQuantumPolicy {
         clients: clients.unwrap_or_default(),
         targets: targets.unwrap_or_default(),
+        services: services.unwrap_or_default(),
     }
 }
 
@@ -649,6 +656,7 @@ mod tests {
             web_clients_enabled: true,
             post_quantum_only_clients: None,
             post_quantum_only_targets: None,
+            post_quantum_only_services: None,
             analytics_consent: AnalyticsConsent::Undecided,
             analytics_normal: false,
             analytics_instance_id: "".into(),

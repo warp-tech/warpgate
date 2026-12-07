@@ -18,6 +18,7 @@ use openidconnect::{
 };
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
+use warpgate_tls::{TlsCryptoLevel, configure_http_tls_override};
 
 use crate::config::SsoInternalProviderConfig;
 use crate::request::SsoLoginRequest;
@@ -233,11 +234,26 @@ async fn make_client(
 }
 
 impl SsoClient {
-    pub fn new(config: SsoInternalProviderConfig) -> Result<Self, SsoError> {
+    pub fn new(
+        config: SsoInternalProviderConfig,
+        crypto_level: TlsCryptoLevel,
+    ) -> Result<Self, SsoError> {
+        let mut http_client = reqwest::ClientBuilder::new();
+        if let Some(tls) = configure_http_tls_override(false, crypto_level, false)? {
+            http_client = http_client.use_preconfigured_tls(tls).https_only(true);
+        }
         Ok(Self {
             config,
-            http_client: reqwest::ClientBuilder::new().build()?,
+            http_client: http_client.build()?,
         })
+    }
+
+    pub(crate) const fn config(&self) -> &SsoInternalProviderConfig {
+        &self.config
+    }
+
+    pub(crate) const fn http_client(&self) -> &reqwest::Client {
+        &self.http_client
     }
 
     /// Run `verify` against `metadata` and retry once with refreshed metadata if the token is signed with unknown (rotated) key
@@ -472,7 +488,7 @@ impl SsoClient {
         id_token_str: &str,
     ) -> Result<crate::SsoLoginResponse, SsoError> {
         let result = self.verify_id_token(id_token_str).await?;
-        Ok(crate::request::map_sso_result(&self.config, result).await)
+        Ok(crate::request::map_sso_result(self, result).await)
     }
 
     pub async fn logout(&self, token: WarpgateIdToken, redirect_url: Url) -> Result<Url, SsoError> {

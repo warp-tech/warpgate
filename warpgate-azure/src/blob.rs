@@ -2,16 +2,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use azure_core::credentials::{Secret, TokenCredential};
-use azure_core::http::RequestContent;
+use azure_core::http::{ClientOptions, RequestContent, Transport};
 use azure_core::time::OffsetDateTime;
 use azure_identity::{
-    ClientSecretCredential, DeveloperToolsCredential, ManagedIdentityCredential,
-    ManagedIdentityCredentialOptions, UserAssignedId, WorkloadIdentityCredential,
+    ClientAssertionCredentialOptions, ClientSecretCredential, ClientSecretCredentialOptions,
+    DeveloperToolsCredential, ManagedIdentityCredential, ManagedIdentityCredentialOptions,
+    UserAssignedId, WorkloadIdentityCredential, WorkloadIdentityCredentialOptions,
 };
 use azure_storage_blob::models::{
     BlobClientDownloadOptions, BlobClientGetPropertiesResultHeaders, BlockLookupList, KeyInfo,
 };
-use azure_storage_blob::{BlobContainerClient, BlobServiceClient, BlockBlobClient};
+use azure_storage_blob::{
+    BlobContainerClient, BlobServiceClient, BlobServiceClientOptions, BlockBlobClient,
+};
 use azure_storage_common::models::UserDelegationKey;
 use azure_storage_sas::SasBuilder;
 use futures::TryStreamExt;
@@ -21,6 +24,7 @@ use tokio::sync::RwLock;
 use tracing::error;
 use warpgate_common::StoredSecret;
 use warpgate_common::helpers::object_key;
+use warpgate_tls::{TlsCryptoLevel, configure_http_tls_override};
 
 use crate::AzureError;
 
@@ -98,19 +102,25 @@ pub struct ServicePrincipalCredentials {
 pub struct DeveloperToolsCredentials {}
 
 impl AzureCredentials {
-    fn build(&self) -> Result<Arc<dyn TokenCredential>, AzureError> {
+    fn build(
+        &self,
+        client_options: &ClientOptions,
+    ) -> Result<Arc<dyn TokenCredential>, AzureError> {
+        let client_options = client_options.clone();
         match self {
             Self::ManagedIdentity(mi) => {
-                let options = mi
-                    .client_id
-                    .as_ref()
-                    .map(|id| ManagedIdentityCredentialOptions {
-                        user_assigned_id: Some(UserAssignedId::ClientId(id.clone())),
-                        ..Default::default()
-                    });
-                Ok(ManagedIdentityCredential::new(options)?)
+                let options = ManagedIdentityCredentialOptions {
+                    user_assigned_id: mi.client_id.clone().map(UserAssignedId::ClientId),
+                    client_options,
+                };
+                Ok(ManagedIdentityCredential::new(Some(options))?)
             }
-            Self::WorkloadIdentity(_) => Ok(WorkloadIdentityCredential::new(None)?),
+            Self::WorkloadIdentity(_) => Ok(WorkloadIdentityCredential::new(Some(
+                WorkloadIdentityCredentialOptions {
+                    credential_options: ClientAssertionCredentialOptions { client_options },
+                    ..Default::default()
+                },
+            ))?),
             Self::ServicePrincipal(sp) => {
                 let secret = sp
                     .client_secret
@@ -120,7 +130,7 @@ impl AzureCredentials {
                     &sp.tenant_id,
                     sp.client_id.clone(),
                     Secret::new(secret.expose_secret().clone()),
-                    None,
+                    Some(ClientSecretCredentialOptions { client_options }),
                 )?)
             }
             Self::DeveloperTools(_) => Ok(DeveloperToolsCredential::new(None)?),
@@ -211,6 +221,28 @@ fn checked_service_url(url: &str) -> Result<azure_core::http::Url, AzureError> {
     Ok(url)
 }
 
+/// The SDK's own HTTP client at `crypto_level`. Managed identity reaches IMDS
+/// over plain HTTP, so it is not limited to HTTPS
+fn client_options(crypto_level: TlsCryptoLevel) -> Result<ClientOptions, AzureError> {
+    let Some(tls) = configure_http_tls_override(false, crypto_level, false)
+        .map_err(|e| AzureError::Config(format!("TLS setup: {e}")))?
+    else {
+        return Ok(ClientOptions::default());
+    };
+    // The timeouts and redirect policy of the SDK's default client
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
+        .tls_backend_preconfigured(tls)
+        .build()
+        .map_err(|e| AzureError::Config(format!("HTTP client: {e}")))?;
+    Ok(ClientOptions {
+        transport: Some(Transport::new(Arc::new(client))),
+        ..Default::default()
+    })
+}
+
 /// How long a fetched user-delegation key is requested for.
 ///
 /// Seven days is Azure's maximum. The key is only the signing material — each
@@ -252,10 +284,18 @@ pub struct AzureBlobStorage {
 }
 
 impl AzureBlobStorage {
-    pub fn new(config: &AzureBlobConfig) -> Result<Self, AzureError> {
+    pub fn new(config: &AzureBlobConfig, crypto_level: TlsCryptoLevel) -> Result<Self, AzureError> {
         let url = checked_service_url(&config.service_url())?;
 
-        let service = BlobServiceClient::new(url, Some(config.credentials.build()?), None)?;
+        let client_options = client_options(crypto_level)?;
+        let service = BlobServiceClient::new(
+            url,
+            Some(config.credentials.build(&client_options)?),
+            Some(BlobServiceClientOptions {
+                client_options,
+                ..Default::default()
+            }),
+        )?;
         let container = service.blob_container_client(&config.container);
 
         Ok(Self {

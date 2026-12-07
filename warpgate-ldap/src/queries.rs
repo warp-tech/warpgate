@@ -329,7 +329,7 @@ pub async fn find_user_by_uuid(
 
 #[cfg(test)]
 mod tests {
-    use warpgate_tls::TlsMode;
+    use warpgate_tls::{TlsCryptoLevel, TlsMode};
 
     use super::username_filter;
     use crate::types::{LdapConfig, LdapUsernameAttribute};
@@ -347,6 +347,7 @@ mod tests {
             username_attribute: LdapUsernameAttribute::Cn,
             ssh_key_attribute: "sshPublicKey".into(),
             uuid_attribute: None,
+            crypto_level: TlsCryptoLevel::Normal,
         }
     }
 
