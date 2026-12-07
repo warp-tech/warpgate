@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::aws_lc_rs::kx_group;
+use rustls::crypto::aws_lc_rs::{cipher_suite, kx_group};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
@@ -47,6 +47,12 @@ impl TlsCryptoLevel {
         let mut provider = rustls::crypto::aws_lc_rs::default_provider();
         if self == Self::PostQuantumOnly {
             provider.kx_groups = post_quantum_groups().to_vec();
+            // Grover's algorithm halves the strength of a cipher key. AES-128 is
+            // left with 64 bits
+            provider.cipher_suites = vec![
+                cipher_suite::TLS13_AES_256_GCM_SHA384,
+                cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+            ];
         }
         Arc::new(provider)
     }
@@ -742,6 +748,8 @@ mod tests {
             handshake(&mut client, &mut server).unwrap();
             let group = client.negotiated_key_exchange_group().unwrap().name();
             assert!(is_post_quantum_group(group), "{group:?}");
+            let suite = client.negotiated_cipher_suite().unwrap().suite();
+            assert_ne!(suite, rustls::CipherSuite::TLS13_AES_128_GCM_SHA256);
             assert_eq!(
                 client.protocol_version(),
                 Some(rustls::ProtocolVersion::TLSv1_3)
@@ -885,6 +893,23 @@ mod tests {
         provider.kx_groups = classical;
         let mut client = client_at(TlsCryptoLevel::PostQuantumOnly);
         let mut server = server_with(Arc::new(provider), rustls::DEFAULT_VERSIONS);
+        assert!(handshake(&mut client, &mut server).is_err());
+
+        let mut aes_128_only = rustls::crypto::aws_lc_rs::default_provider();
+        aes_128_only.cipher_suites = vec![cipher_suite::TLS13_AES_128_GCM_SHA256];
+        let mut client = ClientConnection::new(
+            Arc::new(
+                ClientConfig::builder_with_provider(Arc::new(aes_128_only))
+                    .with_protocol_versions(&[&rustls::version::TLS13])
+                    .unwrap()
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(DummyTlsVerifier))
+                    .with_no_client_auth(),
+            ),
+            ServerName::try_from("target").unwrap(),
+        )
+        .unwrap();
+        let mut server = server_at(TlsCryptoLevel::PostQuantumOnly);
         assert!(handshake(&mut client, &mut server).is_err());
     }
 

@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use russh::keys::{Algorithm, HashAlg, PrivateKey};
-use russh::{MethodKind, MethodSet, Preferred, kex};
+use russh::{MethodKind, MethodSet, Preferred};
 pub use russh_handler::ServerHandler;
 pub use session::ServerSession;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -30,6 +30,7 @@ use warpgate_core::{Services, State, UserSessionStateInit};
 use warpgate_db_entities::Parameters;
 
 use crate::keys::load_host_keys;
+use crate::post_quantum_only_algorithms;
 use crate::server::session_handle::SSHSessionHandle;
 
 const CLASSICAL_HOST_KEY_ALGORITHMS: &[Algorithm] = &[
@@ -56,11 +57,11 @@ fn host_key_algorithms(post_quantum: bool) -> Cow<'static, [Algorithm]> {
     }
 }
 
-fn key_exchanges(post_quantum_only: bool) -> Cow<'static, [kex::Name]> {
+fn algorithms_for_clients(post_quantum_only: bool) -> Preferred {
     if post_quantum_only {
-        Preferred::POST_QUANTUM.kex
+        post_quantum_only_algorithms()
     } else {
-        Preferred::DEFAULT.kex
+        Preferred::DEFAULT
     }
 }
 
@@ -164,14 +165,13 @@ async fn _handle_connection(
             nodelay: true,
             preferred: Preferred {
                 key: host_key_algorithms(parameters.ssh_post_quantum_host_key_enabled),
-                kex: key_exchanges(
+                ..algorithms_for_clients(
                     services
                         .post_quantum_policy()
                         .await?
                         .clients
                         .contains(Protocol::Ssh),
-                ),
-                ..<_>::default()
+                )
             },
             ..<_>::default()
         }
@@ -279,7 +279,7 @@ mod tests {
     use russh::keys::{Algorithm, PublicKeyOrCertificate, decode_secret_key};
     use warpgate_common::SshHostKeyKind;
 
-    use super::{host_key_algorithms, key_exchanges};
+    use super::{algorithms_for_clients, host_key_algorithms};
 
     struct NoAuthServer;
 
@@ -350,17 +350,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_without_a_post_quantum_key_exchange_is_refused_when_required() {
-        let server = |post_quantum_only| Preferred {
-            kex: key_exchanges(post_quantum_only),
-            ..<_>::default()
-        };
+        let server = algorithms_for_clients;
         let classical_client = || Preferred {
             kex: Cow::Borrowed(&[russh::kex::CURVE25519]),
+            ..<_>::default()
+        };
+        let aes_128_client = || Preferred {
+            cipher: Cow::Borrowed(&[russh::cipher::AES_128_CTR]),
             ..<_>::default()
         };
 
         assert!(handshake(server(false), classical_client()).await.is_ok());
         assert!(handshake(server(true), classical_client()).await.is_err());
+        assert!(handshake(server(true), aes_128_client()).await.is_err());
         assert!(handshake(server(true), Preferred::default()).await.is_ok());
     }
 

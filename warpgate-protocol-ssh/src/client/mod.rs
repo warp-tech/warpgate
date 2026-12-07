@@ -36,7 +36,10 @@ use warpgate_core::{AdmittedTarget, ConfigProvider, Services};
 
 use self::handler::ClientHandlerEvent;
 use super::{ChannelOperation, DirectTCPIPParams};
-use crate::{ForwardedStreamlocalParams, ForwardedTcpIpParams, load_client_keys};
+use crate::{
+    ForwardedStreamlocalParams, ForwardedTcpIpParams, load_client_keys,
+    post_quantum_only_algorithms,
+};
 
 const MAX_KEYBOARD_INTERACTIVE_ROUNDS: usize = 10;
 
@@ -756,14 +759,13 @@ impl RemoteClient {
 }
 
 fn preferred_algos(level: SshCryptoLevel) -> Preferred {
-    let post_quantum = Preferred::POST_QUANTUM;
     if level == SshCryptoLevel::PostQuantumOnly {
-        return post_quantum;
+        return post_quantum_only_algorithms();
     }
 
     // Each next level starts expands on the previous one
 
-    let mut kex = post_quantum.kex.into_owned();
+    let mut kex = Preferred::POST_QUANTUM.kex.into_owned();
     let classical: Vec<_> = Preferred::DEFAULT
         .kex
         .iter()
@@ -1522,7 +1524,8 @@ mod tests {
         let insecure = preferred_algos(SshCryptoLevel::AllowLegacy);
         assert!(secure.kex.starts_with(&post_quantum.kex));
         assert_eq!(secure.key, post_quantum.key);
-        assert_eq!(secure.cipher, post_quantum.cipher);
+        assert!(secure.cipher.starts_with(&post_quantum.cipher));
+        assert!(!post_quantum.cipher.contains(&russh::cipher::AES_128_CTR));
         assert_eq!(secure.mac, post_quantum.mac);
         assert!(secure.kex.contains(&russh::kex::CURVE25519));
         assert!(secure.kex.contains(&russh::kex::ECDH_SHA2_NISTP256));
