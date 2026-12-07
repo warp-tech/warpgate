@@ -2004,7 +2004,9 @@
         "type": "object",
         "title": "ExistingSsoCredential",
         "required": [
-          "id"
+          "id",
+          "provider",
+          "claim"
         ],
         "properties": {
           "id": {
@@ -2014,11 +2016,8 @@
           "provider": {
             "type": "string"
           },
-          "email": {
-            "type": "string"
-          },
-          "subject": {
-            "type": "string"
+          "claim": {
+            "$ref": "#/components/schemas/SsoCredentialClaim"
           }
         }
       },
@@ -2513,6 +2512,24 @@
           }
         }
       },
+      "SsoCredentialClaim": {
+        "type": "object",
+        "title": "SsoCredentialClaim",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
       "SsoKubernetesConfigDescription": {
         "type": "object",
         "title": "SsoKubernetesConfigDescription",
@@ -2565,8 +2582,8 @@
           "kind": {
             "$ref": "#/components/schemas/SsoProviderKind"
           },
-          "supports_subject_matching": {
-            "type": "boolean"
+          "matching_claim": {
+            "type": "string"
           }
         }
       },

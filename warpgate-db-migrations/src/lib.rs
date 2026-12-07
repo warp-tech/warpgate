@@ -110,6 +110,9 @@ mod m00102_recording_node_id;
 mod m00103_ldap_object_uuid_type;
 mod m00104_ticket_origin;
 mod m00105_sso_credential_subject;
+mod m00106_sso_credential_claim;
+mod m00107_unify_sso_credential_claims;
+mod m00108_scope_sso_credentials;
 
 pub(crate) mod helpers;
 
@@ -224,6 +227,9 @@ impl MigratorTrait for Migrator {
             Box::new(m00103_ldap_object_uuid_type::Migration),
             Box::new(m00104_ticket_origin::Migration),
             Box::new(m00105_sso_credential_subject::Migration),
+            Box::new(m00106_sso_credential_claim::Migration),
+            Box::new(m00107_unify_sso_credential_claims::Migration),
+            Box::new(m00108_scope_sso_credentials::Migration),
         ]
     }
 }

@@ -3,7 +3,9 @@ use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, Set};
 use uuid::Uuid;
-use warpgate_common::{AdminPermission, UserId, UserSsoCredential, WarpgateError};
+use warpgate_common::{
+    AdminPermission, SsoCredentialClaim, UserId, UserSsoCredential, WarpgateError,
+};
 use warpgate_core::logging::CredentialChange;
 use warpgate_db_entities::{SsoCredential, User};
 
@@ -13,27 +15,25 @@ use super::{AdminContext, guard_user_mutation};
 #[derive(Object)]
 struct ExistingSsoCredential {
     id: Uuid,
-    provider: Option<String>,
-    email: Option<String>,
-    subject: Option<String>,
+    provider: String,
+    claim: SsoCredentialClaim,
 }
 
 #[derive(Object)]
 struct NewSsoCredential {
-    provider: Option<String>,
-    #[oai(validator(min_length = 1, max_length = 255))]
-    email: Option<String>,
-    #[oai(validator(min_length = 1, max_length = 255))]
-    subject: Option<String>,
+    #[oai(validator(min_length = 1))]
+    provider: String,
+    claim: SsoCredentialClaim,
 }
 
 impl From<SsoCredential::Model> for ExistingSsoCredential {
     fn from(credential: SsoCredential::Model) -> Self {
+        let id = credential.id;
+        let credential = UserSsoCredential::from(credential);
         Self {
-            id: credential.id,
-            email: credential.email,
+            id,
             provider: credential.provider,
-            subject: credential.subject,
+            claim: credential.claim,
         }
     }
 }
@@ -41,9 +41,8 @@ impl From<SsoCredential::Model> for ExistingSsoCredential {
 impl From<&NewSsoCredential> for UserSsoCredential {
     fn from(credential: &NewSsoCredential) -> Self {
         Self {
-            email: credential.email.clone(),
             provider: credential.provider.clone(),
-            subject: credential.subject.clone(),
+            claim: credential.claim.clone(),
         }
     }
 }
@@ -78,8 +77,19 @@ enum UpdateSsoCredentialResponse {
     Conflict(Json<String>),
 }
 
-const SUBJECT_TAKEN: &str = "Another SSO credential has this subject at this provider";
-const NOTHING_TO_MATCH: &str = "An SSO credential needs an e-mail or a subject";
+impl NewSsoCredential {
+    fn validation_error(&self) -> Option<&'static str> {
+        if !self.claim.is_valid() {
+            return Some("An SSO claim needs a non-empty name and value");
+        }
+        if self.provider.trim().is_empty() || self.provider.contains('\0') {
+            return Some("An SSO credential needs a specific provider");
+        }
+        None
+    }
+}
+
+const CLAIM_TAKEN: &str = "Another SSO credential has this claim value at this provider";
 
 pub struct ListApi;
 
@@ -122,9 +132,9 @@ impl ListApi {
         user_id: Path<UserId>,
     ) -> Result<CreateSsoCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
-        if body.email.is_none() && body.subject.is_none() {
+        if let Some(message) = body.validation_error() {
             return Ok(CreateSsoCredentialResponse::BadRequest(Json(
-                NOTHING_TO_MATCH.into(),
+                message.into(),
             )));
         }
 
@@ -141,7 +151,7 @@ impl ListApi {
             Ok(object) => object,
             Err(e) if is_unique_violation(&e) => {
                 return Ok(CreateSsoCredentialResponse::Conflict(Json(
-                    SUBJECT_TAKEN.into(),
+                    CLAIM_TAKEN.into(),
                 )));
             }
             Err(e) => return Err(e.into()),
@@ -189,9 +199,9 @@ impl DetailApi {
         id: Path<Uuid>,
     ) -> Result<UpdateSsoCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
-        if body.email.is_none() && body.subject.is_none() {
+        if let Some(message) = body.validation_error() {
             return Ok(UpdateSsoCredentialResponse::BadRequest(Json(
-                NOTHING_TO_MATCH.into(),
+                message.into(),
             )));
         }
 
@@ -213,7 +223,7 @@ impl DetailApi {
             Ok(updated) => updated,
             Err(e) if is_unique_violation(&e) => {
                 return Ok(UpdateSsoCredentialResponse::Conflict(Json(
-                    SUBJECT_TAKEN.into(),
+                    CLAIM_TAKEN.into(),
                 )));
             }
             Err(e) => return Err(e.into()),

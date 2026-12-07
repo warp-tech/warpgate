@@ -10,29 +10,31 @@
         ModalFooter,
     } from '@sveltestrap/sveltestrap'
     import Loadable from 'common/Loadable.svelte'
-    import { api } from 'gateway/lib/api'
-    import type { ExistingSsoCredential } from './lib/api'
+    import { api, type SsoProviderDescription } from 'gateway/lib/api'
+    import type { ExistingSsoCredential, NewSsoCredential } from './lib/api'
 
     interface Props {
         isOpen: boolean
         instance: ExistingSsoCredential | null
-        save: (
-            provider: string | null,
-            email: string | null,
-            subject: string | null,
-        ) => void
+        save: (credential: NewSsoCredential) => void
     }
 
     let { isOpen = $bindable(true), instance, save }: Props = $props()
 
-    let provider: string | null = $state(null)
-    let email: string = $state('')
-    let subject: string = $state('')
+    let provider = $state('')
+    let claimValue = $state('')
     let validated = $state(false)
+    let providers = $state<SsoProviderDescription[]>()
+    const providersRequest = api.getSsoProviders()
+    const selectedProvider = $derived(providers?.find(p => p.name === provider))
+    const claimName = $derived(instance?.claim.name ?? selectedProvider?.matchingClaim ?? 'email')
 
     function _save() {
         isOpen = false
-        save(provider, email.trim() || null, subject.trim() || null)
+        save({
+            provider,
+            claim: { name: claimName, value: claimValue },
+        })
     }
 
     function _cancel() {
@@ -44,11 +46,8 @@
     toggle={_cancel}
     {isOpen}
     on:open={() => {
-        if (instance) {
-            provider = instance.provider ?? null
-            email = instance.email ?? ''
-            subject = instance.subject ?? ''
-        }
+        provider = instance?.provider ?? ''
+        claimValue = instance?.claim.value ?? ''
     }}
 >
     <Form
@@ -59,11 +58,8 @@
         }}
     >
         <ModalBody>
-            <Loadable promise={api.getSsoProviders()}>
+            <Loadable promise={providersRequest} bind:value={providers}>
                 {#snippet children(providers)}
-                    {@const matchesBySubject = providers.find(
-                        p => p.name === provider,
-                    )?.supportsSubjectMatching}
                     {#if !providers.length}
                         <Alert color="warning">
                             You don't have any SSO providers configured. Add
@@ -71,8 +67,18 @@
                         </Alert>
                     {/if}
                     <FormGroup floating label="SSO provider">
-                        <Input bind:value={provider} type="select">
-                            <option value={null} selected>Any</option>
+                        <Input
+                            bind:value={provider}
+                            type="select"
+                            required
+                            on:change={() => {
+                                if (!instance) claimValue = ''
+                            }}
+                        >
+                            <option value="" disabled>Select a provider</option>
+                            {#if instance?.provider && !providers.some(p => p.name === instance?.provider)}
+                                <option value={instance.provider}>{instance.provider}</option>
+                            {/if}
                             {#each providers as provider (provider.name)}
                                 <option value={provider.name}>
                                     {provider.label ?? provider.name}
@@ -81,24 +87,16 @@
                         </Input>
                     </FormGroup>
 
-                    <FormGroup floating label="E-mail">
+                    <FormGroup
+                        floating
+                        label={claimName === 'email' ? 'E-mail' : claimName}
+                    >
                         <Input
-                            type="email"
-                            required={!matchesBySubject}
-                            bind:value={email}
+                            type={claimName === 'email' ? 'email' : 'text'}
+                            required
+                            bind:value={claimValue}
                         />
                     </FormGroup>
-
-                    {#if matchesBySubject}
-                        <FormGroup floating label="Subject (sub)" spacing="0">
-                            <Input
-                                type="text"
-                                required
-                                maxlength={255}
-                                bind:value={subject}
-                            />
-                        </FormGroup>
-                    {/if}
                 {/snippet}
             </Loadable>
         </ModalBody>
@@ -107,6 +105,7 @@
                 type="submit"
                 color="primary"
                 class="modal-button"
+                disabled={!providers || !provider}
                 on:click={() => (validated = true)}
             >
                 Save

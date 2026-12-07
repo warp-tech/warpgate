@@ -40,12 +40,16 @@ impl SsoLoginRequest {
         &self.redirect_url
     }
 
-    pub async fn verify_code(self, code: String) -> Result<SsoLoginResponse, SsoError> {
+    pub async fn verify_code(
+        self,
+        code: String,
+        claim_name: &str,
+    ) -> Result<SsoLoginResponse, SsoError> {
         let config = self.config.clone();
         let result = SsoClient::new(config.clone())?
             .finish_login(self.pkce_verifier, self.redirect_url, &self.nonce, code)
             .await?;
-        Ok(map_sso_result(&config, result).await)
+        Ok(map_sso_result(&config, result, claim_name).await)
     }
 }
 
@@ -54,6 +58,7 @@ impl SsoLoginRequest {
 pub async fn map_sso_result(
     config: &SsoInternalProviderConfig,
     result: SsoResult,
+    claim_name: &str,
 ) -> SsoLoginResponse {
     debug!("OIDC claims: {:?}", result.claims);
     debug!("OIDC userinfo claims: {:?}", result.userinfo_claims);
@@ -119,6 +124,7 @@ pub async fn map_sso_result(
         };
 
     SsoLoginResponse {
+        matching_claim: matching_claim(&result, claim_name),
         preferred_username,
         name,
         email,
@@ -134,6 +140,26 @@ pub async fn map_sso_result(
             .get("sid")
             .and_then(|sid| sid.as_str())
             .map(ToString::to_string),
+    }
+}
+
+fn matching_claim(result: &SsoResult, name: &str) -> Option<(String, String)> {
+    if name.trim().is_empty() || name.contains('\0') {
+        return None;
+    }
+
+    // Both standard and additional claims are serialized under their OIDC names.
+    // Only fall back to UserInfo if the ID token did not provide the claim.
+    let claims = serde_json::to_value(&result.claims).ok()?;
+    let value = claims.get(name).cloned().or_else(|| {
+        let userinfo = serde_json::to_value(result.userinfo_claims.as_ref()?).ok()?;
+        userinfo.get(name).cloned()
+    })?;
+    match value {
+        serde_json::Value::String(value) if !value.trim().is_empty() && !value.contains('\0') => {
+            Some((name.to_owned(), value))
+        }
+        _ => None,
     }
 }
 
@@ -193,6 +219,9 @@ mod tests {
             "iss": "https://idp.example.com", "sub": "alice",
             "aud": "warpgate", "iat": 1, "exp": 2,
             "preferred_username": "",
+            "employee_id": ["123"],
+            "account": "alice-id-token",
+            "subject": "distinct-from-sub",
         });
         let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let key =
@@ -212,6 +241,8 @@ mod tests {
                 openidconnect::UserInfoClaims::from_json::<std::io::Error>(
                     &serde_json::to_vec(&json!({
                         "sub": "alice", "email": "alice@example.com", "email_verified": true,
+                        "username": "alice-userinfo", "employee_id": "123",
+                        "account": "alice-userinfo",
                     }))
                     .unwrap(),
                     None,
@@ -224,10 +255,32 @@ mod tests {
             "issuer_url": "https://idp.example.com", "scopes": [],
         }))
         .unwrap();
-        let response = super::map_sso_result(&config, result).await;
+        assert_eq!(
+            super::matching_claim(&result, "username"),
+            Some(("username".into(), "alice-userinfo".into()))
+        );
+        assert_eq!(
+            super::matching_claim(&result, "account"),
+            Some(("account".into(), "alice-id-token".into()))
+        );
+        assert_eq!(super::matching_claim(&result, "employee_id"), None);
+        assert_eq!(
+            super::matching_claim(&result, "subject"),
+            Some(("subject".into(), "distinct-from-sub".into()))
+        );
+        assert_eq!(
+            super::matching_claim(&result, "sub"),
+            Some(("sub".into(), "alice".into()))
+        );
+        assert_eq!(
+            super::matching_claim(&result, "email"),
+            Some(("email".into(), "alice@example.com".into()))
+        );
+        let response = super::map_sso_result(&config, result, "preferred_username").await;
         assert_eq!(
             response.preferred_username.as_deref(),
             Some("alice@example.com")
         );
+        assert_eq!(response.matching_claim, None);
     }
 }

@@ -372,7 +372,10 @@ impl SsoClient {
             .await?;
 
         let user_info_req = client
-            .user_info(token_response.access_token().to_owned(), None)
+            .user_info(
+                token_response.access_token().to_owned(),
+                Some(claims.subject().clone()),
+            )
             .map_err(|err| {
                 debug!("Provider has no usable userinfo endpoint: {err}");
                 err
@@ -470,9 +473,10 @@ impl SsoClient {
     pub async fn verify_id_token_to_response(
         &self,
         id_token_str: &str,
+        claim_name: &str,
     ) -> Result<crate::SsoLoginResponse, SsoError> {
         let result = self.verify_id_token(id_token_str).await?;
-        Ok(crate::request::map_sso_result(&self.config, result).await)
+        Ok(crate::request::map_sso_result(&self.config, result, claim_name).await)
     }
 
     pub async fn logout(&self, token: WarpgateIdToken, redirect_url: Url) -> Result<Url, SsoError> {

@@ -20,7 +20,7 @@ use warpgate_common_http::logging::get_client_ip_addr;
 use warpgate_common_http::{AuthenticatedRequestContext, warpgate_csp_with_script_nonce};
 use warpgate_core::ConfigProvider;
 use warpgate_core::auth::submit_credential;
-use warpgate_sso::{SsoClient, SsoInternalProviderConfig, SsoMatchBy};
+use warpgate_sso::{SsoClient, SsoInternalProviderConfig};
 
 use super::sso_provider_detail::{SSO_CONTEXT_SESSION_KEY, SsoContext};
 use crate::SsoLoginState;
@@ -47,7 +47,7 @@ pub struct SsoProviderDescription {
     pub label: String,
     pub kind: SsoProviderKind,
     // None for non-admin users
-    pub supports_subject_matching: Option<bool>,
+    pub matching_claim: Option<String>,
 }
 
 #[derive(ApiResponse)]
@@ -182,8 +182,7 @@ impl Api {
                         SsoInternalProviderConfig::Azure { .. } => SsoProviderKind::Azure,
                         SsoInternalProviderConfig::Custom { .. } => SsoProviderKind::Custom,
                     },
-                    supports_subject_matching: can_edit_users
-                        .then_some(p.match_by == SsoMatchBy::Subject),
+                    matching_claim: can_edit_users.then_some(p.match_by),
                 })
                 .collect(),
         )))
@@ -283,14 +282,6 @@ impl Api {
             return Ok(Err("Invalid SSO state parameter".to_string()));
         }
 
-        let response = context
-            .request
-            .verify_code((*code).clone())
-            .await
-            .inspect_err(|e| {
-                warn!("Failed to verify SSO code: {e:?}");
-            })?;
-
         let providers_config = ctx
             .services()
             .config
@@ -303,8 +294,16 @@ impl Api {
         let Some(provider_config) = iter.find(|x| x.name == context.provider) else {
             return Ok(Err(format!("No provider matching {}", context.provider)));
         };
+        let claim_name = &provider_config.match_by;
+        let response = context
+            .request
+            .verify_code((*code).clone(), claim_name)
+            .await
+            .inspect_err(|e| {
+                warn!("Failed to verify SSO code: {e:?}");
+            })?;
 
-        let identity = match SsoIdentity::from_sso_response(provider_config.match_by, &response) {
+        let identity = match SsoIdentity::from_sso_response(claim_name, &response) {
             Ok(identity) => identity,
             Err(SsoIdentityError::EmailNotVerified) => {
                 error!(
@@ -318,6 +317,11 @@ impl Api {
             }
             Err(SsoIdentityError::NoEmail) => {
                 return Ok(Err("No e-mail information in the SSO response".to_string()));
+            }
+            Err(SsoIdentityError::InvalidClaim) => {
+                return Ok(Err(format!(
+                    "The SSO response did not contain a usable {claim_name:?} claim"
+                )));
             }
         };
         let login = identity.matched_value().to_owned();

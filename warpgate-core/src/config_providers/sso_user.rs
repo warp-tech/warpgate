@@ -13,13 +13,21 @@ pub async fn resolve_and_map_sso_user<C: ConfigProvider + Send + ?Sized>(
     provider_config: &SsoProviderConfig,
     response: &SsoLoginResponse,
 ) -> Result<Option<String>, WarpgateError> {
-    let identity = match SsoIdentity::from_sso_response(provider_config.match_by, response) {
+    let identity = match SsoIdentity::from_sso_response(&provider_config.match_by, response) {
         Ok(identity) => identity,
         Err(SsoIdentityError::EmailNotVerified) => {
             tracing::warn!("Rejecting SSO user with explicitly unverified email");
             return Ok(None);
         }
         Err(SsoIdentityError::NoEmail) => return Ok(None),
+        Err(SsoIdentityError::InvalidClaim) => {
+            tracing::warn!(
+                provider = %provider_config.name,
+                claim = %provider_config.match_by,
+                "Rejecting SSO login without a usable matching claim"
+            );
+            return Ok(None);
+        }
     };
     let cred = AuthCredential::Sso {
         provider: provider_config.name.clone(),

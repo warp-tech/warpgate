@@ -11,8 +11,8 @@ use sea_orm::{
 use time::OffsetDateTime;
 use uuid::Uuid;
 use warpgate_common::{
-    PasswordPolicy, PasswordPolicyViolation, User, UserPasswordCredential,
-    UserRequireCredentialsPolicy, WarpgateError, validate_password,
+    PasswordPolicy, PasswordPolicyViolation, SsoCredentialClaim, User, UserPasswordCredential,
+    UserRequireCredentialsPolicy, UserSsoCredential, WarpgateError, validate_password,
 };
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_core::logging::CredentialChange;
@@ -37,18 +37,18 @@ enum PasswordState {
 #[derive(Object)]
 struct ExistingSsoCredential {
     id: Uuid,
-    provider: Option<String>,
-    email: Option<String>,
-    subject: Option<String>,
+    provider: String,
+    claim: SsoCredentialClaim,
 }
 
 impl From<entities::SsoCredential::Model> for ExistingSsoCredential {
     fn from(credential: entities::SsoCredential::Model) -> Self {
+        let id = credential.id;
+        let credential = UserSsoCredential::from(credential);
         Self {
-            id: credential.id,
+            id,
             provider: credential.provider,
-            email: credential.email,
-            subject: credential.subject,
+            claim: credential.claim,
         }
     }
 }

@@ -6,9 +6,9 @@ use sea_orm::sea_query::StringLen;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
-use warpgate_sso::{SsoLoginResponse, SsoMatchBy};
+use warpgate_sso::SsoLoginResponse;
 
-use crate::{Secret, UserCertificateCredential};
+use crate::{Secret, SsoCredentialClaim, UserCertificateCredential};
 
 #[derive(
     Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Enum,
@@ -86,17 +86,10 @@ pub enum AuthCredential {
     WebUserApproval,
 }
 
-/// A verified SSO login. The variant is the provider's `match_by`
+/// The configured claim from a verified SSO login
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SsoIdentity {
-    Email {
-        email: String,
-        subject: String,
-    },
-    Subject {
-        subject: String,
-        email: Option<String>,
-    },
+pub struct SsoIdentity {
+    pub claim: SsoCredentialClaim,
 }
 
 /// Why a verified SSO response cannot be turned into an identity
@@ -106,55 +99,43 @@ pub enum SsoIdentityError {
     NoEmail,
     /// The provider matches by e-mail and the IdP reported it as unverified
     EmailNotVerified,
+    /// The configured claim was absent or did not contain a usable string
+    InvalidClaim,
 }
 
 impl SsoIdentity {
     pub fn from_sso_response(
-        match_by: SsoMatchBy,
+        claim_name: &str,
         response: &SsoLoginResponse,
     ) -> Result<Self, SsoIdentityError> {
-        let email = response.email.clone().filter(|e| !e.is_empty());
-        let subject = response.subject.clone();
-        match match_by {
-            SsoMatchBy::Email => {
-                let Some(email) = email else {
-                    return Err(SsoIdentityError::NoEmail);
-                };
-                if response.email_verified == Some(false) {
-                    return Err(SsoIdentityError::EmailNotVerified);
-                }
-                Ok(Self::Email { email, subject })
-            }
-            SsoMatchBy::Subject => Ok(Self::Subject { subject, email }),
+        let is_email = claim_name == "email";
+        let Some((name, value)) = response
+            .matching_claim
+            .as_ref()
+            .filter(|(name, _)| name == claim_name)
+        else {
+            return Err(if is_email {
+                SsoIdentityError::NoEmail
+            } else {
+                SsoIdentityError::InvalidClaim
+            });
+        };
+        if is_email && response.email_verified == Some(false) {
+            return Err(SsoIdentityError::EmailNotVerified);
         }
-    }
-
-    pub const fn match_by(&self) -> SsoMatchBy {
-        match self {
-            Self::Email { .. } => SsoMatchBy::Email,
-            Self::Subject { .. } => SsoMatchBy::Subject,
+        let claim = SsoCredentialClaim {
+            name: name.clone(),
+            value: value.clone(),
+        };
+        if !claim.is_valid() {
+            return Err(SsoIdentityError::InvalidClaim);
         }
+        Ok(Self { claim })
     }
 
     /// The claim value the provider matches by
     pub fn matched_value(&self) -> &str {
-        match self {
-            Self::Email { email, .. } => email,
-            Self::Subject { subject, .. } => subject,
-        }
-    }
-
-    pub fn subject(&self) -> &str {
-        match self {
-            Self::Email { subject, .. } | Self::Subject { subject, .. } => subject,
-        }
-    }
-
-    pub fn email(&self) -> Option<&str> {
-        match self {
-            Self::Email { email, .. } => Some(email),
-            Self::Subject { email, .. } => email.as_deref(),
-        }
+        &self.claim.value
     }
 }
 
@@ -334,8 +315,42 @@ impl From<AuthCredential> for Option<UserCertificateCredential> {
 
 #[cfg(test)]
 mod tests {
+    use data_encoding::BASE64URL_NOPAD;
+
     use super::*;
     use crate::auth::StoredCredentials;
+
+    #[test]
+    fn explicitly_unverified_email_only_blocks_matching_by_email() {
+        let header = BASE64URL_NOPAD.encode(br#"{"alg":"RS256"}"#);
+        let payload = BASE64URL_NOPAD.encode(
+            br#"{"iss":"https://idp.example","aud":"warpgate","sub":"alice","iat":1,"exp":2}"#,
+        );
+        let mut response = SsoLoginResponse {
+            name: None,
+            email: Some("alice@example.com".into()),
+            email_verified: Some(false),
+            access_roles: None,
+            admin_roles: None,
+            id_token: format!("{header}.{payload}.AA").parse().unwrap(),
+            subject: "alice".into(),
+            sid: None,
+            preferred_username: None,
+            matching_claim: Some(("email".into(), "alice@example.com".into())),
+        };
+        assert_eq!(
+            SsoIdentity::from_sso_response("email", &response),
+            Err(SsoIdentityError::EmailNotVerified)
+        );
+
+        response.matching_claim = Some(("sub".into(), "alice".into()));
+        assert_eq!(
+            SsoIdentity::from_sso_response("sub", &response)
+                .unwrap()
+                .matched_value(),
+            "alice"
+        );
+    }
 
     fn digest(credential: StoredCredential) -> String {
         StoredCredentials::new(vec![credential]).digest()

@@ -157,14 +157,14 @@ impl Default for RecordingsStorageConfig {
     }
 }
 
-/// The config-file settings that have since moved into the parameters row,
-/// published by the process before migrations run so that the migrations can
-/// copy them into the row.
+/// Config-file settings published before database migrations run.
 #[derive(Default)]
 pub struct ConfigMigrationValues {
     pub recordings_enable: bool,
     pub recordings_path: String,
     pub ssh_host_key_verification: SshHostKeyVerificationMode,
+    /// Providers eligible to inherit an existing providerless e-mail credential.
+    pub email_sso_providers: Vec<String>,
 }
 
 impl ConfigMigrationValues {
@@ -174,6 +174,17 @@ impl ConfigMigrationValues {
             recordings_enable: recordings.enable,
             recordings_path: recordings.path,
             ssh_host_key_verification: config.store.ssh.host_key_verification.into(),
+            email_sso_providers: config
+                .store
+                .sso_providers
+                .iter()
+                .filter(|provider| {
+                    provider.match_by == "email"
+                        && !provider.name.trim().is_empty()
+                        && !provider.name.contains('\0')
+                })
+                .map(|provider| provider.name.clone())
+                .collect(),
         }
     }
 }
@@ -189,7 +200,7 @@ pub fn get_config_migration_values() -> &'static ConfigMigrationValues {
     #[allow(clippy::expect_used, reason = "must be set before migrations run")]
     CONFIG_MIGRATION_VALUES
         .get()
-        .expect("recordings migration values must be set before migrations run")
+        .expect("config migration values must be set before migrations run")
 }
 
 pub struct LogoImage {
@@ -508,7 +519,7 @@ impl Entity {
 
 #[cfg(test)]
 mod tests {
-    use warpgate_common::{Secret, UserSsoCredential, UserTotpCredential};
+    use warpgate_common::{Secret, SsoCredentialClaim, UserSsoCredential, UserTotpCredential};
 
     use super::*;
 
@@ -520,9 +531,11 @@ mod tests {
 
     fn sso_credential() -> UserAuthCredential {
         UserAuthCredential::Sso(UserSsoCredential {
-            provider: None,
-            email: Some("user@example.com".into()),
-            subject: None,
+            provider: "idp".into(),
+            claim: SsoCredentialClaim {
+                name: "email".into(),
+                value: "user@example.com".into(),
+            },
         })
     }
 

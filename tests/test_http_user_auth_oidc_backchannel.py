@@ -65,7 +65,10 @@ def _setup_sso_user(wg_url):
         user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
         api.create_sso_credential(
             user.id,
-            sdk.NewSsoCredential(email="sam.tailor@gmail.com", provider="test-oidc"),
+            sdk.NewSsoCredential(
+                claim=sdk.SsoCredentialClaim(name="email", value="sam.tailor@gmail.com"),
+                provider="test-oidc",
+            ),
         )
     return user
 
