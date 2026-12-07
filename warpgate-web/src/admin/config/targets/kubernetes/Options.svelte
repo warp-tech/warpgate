@@ -102,7 +102,8 @@
             needs the impersonate RBAC verb.
         </InfoBox>
     {/if}
-    {#if options.impersonation === KubernetesImpersonation.WarpgateUsernameAndRoles}
+    {#if options.impersonation ===
+        KubernetesImpersonation.WarpgateUsernameAndRoles}
         <InfoBox>
             Sets Impersonate-User to the user's username and one
             Impersonate-Group per access role, which with SSO role sync are
