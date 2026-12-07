@@ -11,4 +11,5 @@ pub struct SsoLoginResponse {
     pub subject: String,
     pub sid: Option<String>,
     pub preferred_username: Option<String>,
+    pub matching_claim: Option<(String, String)>,
 }

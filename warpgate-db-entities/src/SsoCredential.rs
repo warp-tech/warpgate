@@ -1,10 +1,12 @@
+use data_encoding::HEXLOWER;
 use sea_orm::entity::prelude::*;
 use sea_orm::sea_query::ForeignKeyAction;
 use sea_orm::{Condition, Set};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use warpgate_common::auth::SsoIdentity;
-use warpgate_common::{UserAuthCredential, UserId, UserSsoCredential};
+use warpgate_common::{SsoCredentialClaim, UserAuthCredential, UserId, UserSsoCredential};
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize)]
 #[sea_orm(table_name = "credentials_sso")]
@@ -12,9 +14,11 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: Uuid,
     pub user_id: UserId,
-    pub provider: Option<String>,
-    pub email: Option<String>,
-    pub subject: Option<String>,
+    pub provider: String,
+    pub claim_name: String,
+    pub claim_value: String,
+    #[serde(skip)]
+    pub claim_key: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter)]
@@ -46,8 +50,10 @@ impl From<Model> for UserSsoCredential {
     fn from(credential: Model) -> Self {
         Self {
             provider: credential.provider,
-            email: credential.email,
-            subject: credential.subject,
+            claim: SsoCredentialClaim {
+                name: credential.claim_name,
+                value: credential.claim_value,
+            },
         }
     }
 }
@@ -60,55 +66,49 @@ impl From<Model> for UserAuthCredential {
 
 impl From<UserSsoCredential> for ActiveModel {
     fn from(credential: UserSsoCredential) -> Self {
+        let claim_key = scoped_claim_key(
+            &credential.provider,
+            &credential.claim.name,
+            &credential.claim.value,
+        );
         Self {
             provider: Set(credential.provider),
-            email: Set(credential.email),
-            subject: Set(credential.subject),
+            claim_name: Set(credential.claim.name),
+            claim_value: Set(credential.claim.value),
+            claim_key: Set(claim_key),
             ..Default::default()
         }
     }
+}
+
+// A fixed-size key makes lookups and uniqueness independent of the database's
+// collation and of the length of the claim. Lengths delimit each component.
+pub fn scoped_claim_key(provider: &str, name: &str, value: &str) -> String {
+    let mut hash = Sha256::new();
+    for part in [provider, name, value] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    HEXLOWER.encode(&hash.finalize())
 }
 
 impl Entity {
     /// The credentials a verified login matches. `Model::as_fingerprintable_bytes`
     /// must cover the same columns
     pub fn matching(provider: &str, identity: &SsoIdentity) -> Condition {
-        match identity {
-            // A credential without a provider matches the e-mail at any provider
-            SsoIdentity::Email { email, .. } => Condition::all().add(Column::Email.eq(email)).add(
-                Condition::any()
-                    .add(Column::Provider.eq(provider))
-                    .add(Column::Provider.is_null()),
-            ),
-            // A `sub` is unique per issuer only, so a credential without a provider
-            // never matches
-            SsoIdentity::Subject { subject, .. } => Condition::all()
-                .add(Column::Subject.eq(subject))
-                .add(Column::Provider.eq(provider)),
-        }
+        let SsoCredentialClaim { name, value } = &identity.claim;
+        Condition::all().add(Column::ClaimKey.eq(scoped_claim_key(provider, name, value)))
     }
 }
 
 impl Model {
     /// How logs and the UI name the credential
     pub fn label(&self) -> &str {
-        self.email
-            .as_deref()
-            .or(self.subject.as_deref())
-            .unwrap_or_default()
+        &self.claim_value
     }
 
-    /// E-mail-mode bytes ignore the subject, so recording one keeps remembered
-    /// approvals valid
-    pub fn as_fingerprintable_bytes(&self, identity: &SsoIdentity) -> Vec<u8> {
-        let mut buf = self.provider.clone().unwrap_or_default().into_bytes();
-        buf.push(0);
-        buf.extend_from_slice(self.email.as_deref().unwrap_or_default().as_bytes());
-        if let SsoIdentity::Subject { .. } = identity {
-            buf.push(0);
-            buf.extend_from_slice(self.subject.as_deref().unwrap_or_default().as_bytes());
-        }
-        buf
+    pub fn as_fingerprintable_bytes(&self) -> Vec<u8> {
+        format!("\0oidc\0claim\0{}", self.claim_key).into_bytes()
     }
 }
 
@@ -116,32 +116,29 @@ impl Model {
 mod tests {
     use uuid::Uuid;
     use warpgate_common::UserId;
-    use warpgate_common::auth::SsoIdentity;
-
     use super::Model;
 
     #[test]
     fn fingerprint_covers_what_match_by_checks() {
-        let by_email = SsoIdentity::Email {
-            email: "a@b".into(),
-            subject: "1".into(),
-        };
-        let by_subject = SsoIdentity::Subject {
-            subject: "1".into(),
-            email: None,
-        };
-        let with = |subject: Option<&str>, identity: &SsoIdentity| {
+        let fingerprint = |provider: &str, name: &str, value: &str| {
             Model {
                 id: Uuid::nil(),
                 user_id: UserId(Uuid::nil()),
-                provider: Some("idp".into()),
-                email: Some("a@b".into()),
-                subject: subject.map(str::to_owned),
+                provider: provider.into(),
+                claim_name: name.into(),
+                claim_value: value.into(),
+                claim_key: super::scoped_claim_key(provider, name, value),
             }
-            .as_fingerprintable_bytes(identity)
+            .as_fingerprintable_bytes()
         };
-        assert_eq!(with(None, &by_email), b"idp\0a@b");
-        assert_eq!(with(Some("1"), &by_email), b"idp\0a@b");
-        assert_ne!(with(Some("1"), &by_subject), with(Some("2"), &by_subject));
+        let original = fingerprint("idp", "email", "a@b");
+        let key = super::scoped_claim_key("idp", "email", "a@b");
+        assert_eq!(
+            original.strip_prefix(b"\0oidc\0claim\0".as_slice()),
+            Some(key.as_bytes())
+        );
+        assert_ne!(original, fingerprint("other", "email", "a@b"));
+        assert_ne!(original, fingerprint("idp", "sub", "a@b"));
+        assert_ne!(original, fingerprint("idp", "email", "c@d"));
     }
 }

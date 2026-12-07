@@ -70,10 +70,24 @@ pub struct UserTotpCredential {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Object)]
 pub struct UserSsoCredential {
-    pub provider: Option<String>,
-    pub email: Option<String>,
-    /// The IdP's `sub` claim, matched when the provider has `match_by: subject`
-    pub subject: Option<String>,
+    pub provider: String,
+    pub claim: SsoCredentialClaim,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Object)]
+pub struct SsoCredentialClaim {
+    #[oai(validator(min_length = 1))]
+    pub name: String,
+    #[oai(validator(min_length = 1))]
+    pub value: String,
+}
+
+impl SsoCredentialClaim {
+    pub fn is_valid(&self) -> bool {
+        [&self.name, &self.value]
+            .into_iter()
+            .all(|text| !text.trim().is_empty() && !text.contains('\0'))
+    }
 }
 
 impl UserAuthCredential {

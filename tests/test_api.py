@@ -667,7 +667,10 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         permission="users_edit",
         call=lambda api, r: api.create_sso_credential_with_http_info(
             r["user_id"],
-            sdk.NewSsoCredential(email="test@example.com", provider="test"),
+            sdk.NewSsoCredential(
+                claim=sdk.SsoCredentialClaim(name="email", value="new@example.com"),
+                provider="test",
+            ),
         ),
         expected_statuses={201},
     ),
@@ -677,7 +680,10 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         call=lambda api, r: api.update_sso_credential_with_http_info(
             r["user_id"],
             r["sso_id"],
-            sdk.NewSsoCredential(email="test@example.com", provider="test"),
+            sdk.NewSsoCredential(
+                claim=sdk.SsoCredentialClaim(name="email", value="test@example.com"),
+                provider="test",
+            ),
         ),
         expected_statuses={200},
     ),
@@ -1221,7 +1227,10 @@ def api_test_resources(
     resources["password_id"] = pw.id
     sso = ac.create_sso_credential(
         resources["user_id"],
-        sdk.NewSsoCredential(email="test@example.com", provider="test"),
+        sdk.NewSsoCredential(
+            claim=sdk.SsoCredentialClaim(name="email", value="test@example.com"),
+            provider="test",
+        ),
     )
     resources["sso_id"] = sso.id
     public_key = ac.create_public_key_credential(
@@ -2162,12 +2171,16 @@ def test_admin_changes_to_admin_roles_users_and_tokens_are_audited(
         {"label": f"key-{tag}", "openssh_public_key": key.openssh_public_key},
     )
     sso = admin_client.create_sso_credential(
-        user.id, sdk.NewSsoCredential(email=f"{tag}@example.com")
+        user.id,
+        sdk.NewSsoCredential(
+            provider="test",
+            claim=sdk.SsoCredentialClaim(name="email", value=f"{tag}@example.com"),
+        ),
     )
     call(
         "PUT",
         f"/admin/api/users/{user.id}/credentials/sso/{sso.id}",
-        {"email": f"{tag}@example.org"},
+        {"provider": "test", "claim": {"name": "email", "value": f"{tag}@example.org"}},
     )
     cert = admin_client.issue_certificate_credential(
         user.id,

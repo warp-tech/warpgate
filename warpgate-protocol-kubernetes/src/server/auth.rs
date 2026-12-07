@@ -392,7 +392,10 @@ async fn authenticate(
                 }
             };
 
-            let response = match client.verify_id_token_to_response(token).await {
+            let response = match client
+                .verify_id_token_to_response(token, &provider_config.match_by)
+                .await
+            {
                 Ok(r) => r,
                 Err(e) => {
                     // Wrong issuer / audience / signature for this provider — try the next.

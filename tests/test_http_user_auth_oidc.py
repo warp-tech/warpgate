@@ -307,7 +307,9 @@ class TestHTTPUserAuthOIDC:
                 api.create_sso_credential(
                     user.id,
                     sdk.NewSsoCredential(
-                        email="sam.tailor@gmail.com",
+                        claim=sdk.SsoCredentialClaim(
+                            name="email", value="sam.tailor@gmail.com"
+                        ),
                         provider="test-oidc",
                     ),
                 )
@@ -421,7 +423,9 @@ class TestHTTPUserAuthOIDC:
                 api.create_sso_credential(
                     user.id,
                     sdk.NewSsoCredential(
-                        email="sam.tailor@gmail.com",
+                        claim=sdk.SsoCredentialClaim(
+                            name="email", value="sam.tailor@gmail.com"
+                        ),
                         provider="test-oidc",
                     ),
                 )
@@ -486,7 +490,9 @@ class TestHTTPUserAuthOIDC:
             api.create_sso_credential(
                 user.id,
                 sdk.NewSsoCredential(
-                    email="sam.tailor@gmail.com",
+                    claim=sdk.SsoCredentialClaim(
+                        name="email", value="sam.tailor@gmail.com"
+                    ),
                     provider="test-oidc",
                 ),
             )
@@ -513,45 +519,52 @@ class TestHTTPUserAuthOIDC:
         assert resp.status_code // 100 == 2
         assert resp.json()["path"] == "/some/path"
 
-        # An e-mail login keeps the subject for a later switch to `match_by: subject`
+        # An e-mail login keeps the single configured claim on the credential.
         with admin_client(wg_url) as api:
             [credential] = api.get_sso_credentials(user.id)
-            assert credential.subject == "1"
+            assert credential.claim.name == "email"
+            assert credential.claim.value == "sam.tailor@gmail.com"
+            subject = sdk.SsoCredentialClaim(name="sub", value="1")
+            api.create_sso_credential(
+                user.id, sdk.NewSsoCredential(provider="test-oidc", claim=subject)
+            )
 
             other = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
             with pytest.raises(sdk.ApiException) as err:
                 api.create_sso_credential(
                     other.id,
-                    sdk.NewSsoCredential(provider="test-oidc", subject="1"),
+                    sdk.NewSsoCredential(provider="test-oidc", claim=subject),
                 )
             assert err.value.status == 409, err.value.body
 
             with pytest.raises(sdk.ApiException) as err:
                 api.create_sso_credential(
-                    other.id, sdk.NewSsoCredential(provider="test-oidc")
+                    other.id, sdk.NewSsoCredential(provider=" ", claim=subject)
                 )
             assert err.value.status == 400, err.value.body
 
     @pytest.mark.parametrize(
-        "credential, accepted",
+        "match_by, claim_name, claim_value, accepted",
         [
             # The mock's User1 has sub "1"
-            (dict(email="someone.else@example.com", subject="1"), True),
-            (dict(subject="1"), True),
-            (dict(email="sam.tailor@gmail.com", subject="2"), False),
-            (dict(email="sam.tailor@gmail.com"), False),
+            ("sub", "sub", "1", True),
+            ("sub", "sub", "2", False),
+            ("sub", "email", "sam.tailor@gmail.com", False),
+            ("subject", "sub", "1", False),
         ],
     )
     def test_oidc_match_by_subject(
         self,
-        credential,
+        match_by,
+        claim_name,
+        claim_value,
         accepted,
         processes: ProcessManager,
     ):
         wg_http_port = alloc_port()
         oidc_port = processes.start_oidc_server(wg_http_port)
         wg = _start_wg_with_oidc(
-            processes, wg_http_port, oidc_port, match_by="subject"
+            processes, wg_http_port, oidc_port, match_by=match_by
         )
         wg_url = f"https://127.0.0.1:{wg.http_port}"
 
@@ -559,12 +572,47 @@ class TestHTTPUserAuthOIDC:
             user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
             api.create_sso_credential(
                 user.id,
-                sdk.NewSsoCredential(provider="test-oidc", **credential),
+                sdk.NewSsoCredential(
+                    provider="test-oidc",
+                    claim=sdk.SsoCredentialClaim(name=claim_name, value=claim_value),
+                ),
             )
 
         _, resp = _do_oidc_login(wg_url, oidc_port)
         assert resp.status_code in (302, 307)
         assert ("login_error" not in resp.headers.get("Location", "")) == accepted
+
+    @pytest.mark.parametrize(
+        "claim_name, claim_value, accepted",
+        [
+            ("preferred_username", "sam_tailor", True),
+            ("preferred_username", "SAM_TAILOR", False),
+            ("username", "sam_tailor", False),
+        ],
+    )
+    def test_oidc_match_by_claim(
+        self, claim_name, claim_value, accepted, processes: ProcessManager
+    ):
+        wg_http_port = alloc_port()
+        oidc_port = processes.start_oidc_server(wg_http_port)
+        wg = _start_wg_with_oidc(
+            processes, wg_http_port, oidc_port, match_by="preferred_username"
+        )
+        wg_url = f"https://127.0.0.1:{wg.http_port}"
+
+        with admin_client(wg_url) as api:
+            user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
+            api.create_sso_credential(
+                user.id,
+                sdk.NewSsoCredential(
+                    provider="test-oidc",
+                    claim=sdk.SsoCredentialClaim(name=claim_name, value=claim_value),
+                ),
+            )
+
+        _, response = _do_oidc_login(wg_url, oidc_port)
+        assert response.status_code in (302, 307)
+        assert ("login_error" not in response.headers.get("Location", "")) == accepted
 
     def test_oidc_auth_rejects_invalid_state(
         self,
@@ -582,7 +630,9 @@ class TestHTTPUserAuthOIDC:
             api.create_sso_credential(
                 user.id,
                 sdk.NewSsoCredential(
-                    email="sam.tailor@gmail.com",
+                    claim=sdk.SsoCredentialClaim(
+                        name="email", value="sam.tailor@gmail.com"
+                    ),
                     provider="test-oidc",
                 ),
             )
@@ -630,7 +680,9 @@ class TestHTTPUserAuthOIDC:
             api.create_sso_credential(
                 user.id,
                 sdk.NewSsoCredential(
-                    email="wrong-email@example.com",
+                    claim=sdk.SsoCredentialClaim(
+                        name="email", value="wrong-email@example.com"
+                    ),
                     provider="test-oidc",
                 ),
             )
@@ -892,7 +944,9 @@ class TestHTTPUserAuthOIDC:
             api.create_sso_credential(
                 user.id,
                 sdk.NewSsoCredential(
-                    email="sam.tailor@gmail.com",
+                    claim=sdk.SsoCredentialClaim(
+                        name="email", value="sam.tailor@gmail.com"
+                    ),
                     provider="test-oidc",
                 ),
             )
@@ -1040,7 +1094,9 @@ class TestHTTPUserAuthOIDC:
             api.create_sso_credential(
                 user.id,
                 sdk.NewSsoCredential(
-                    email="sam.tailor@gmail.com",
+                    claim=sdk.SsoCredentialClaim(
+                        name="email", value="sam.tailor@gmail.com"
+                    ),
                     provider="test-oidc",
                 ),
             )

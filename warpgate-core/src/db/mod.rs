@@ -120,9 +120,7 @@ pub async fn connect_to_db_and_migrate(
     params: &GlobalParams,
 ) -> Result<DatabaseConnection> {
     let connection = connect_to_db(config, params).await?;
-    // Publish the config-file settings that have moved into the parameters row
-    // so the migrations can copy them into the DB; afterwards the config file's
-    // copies are ignored.
+    // Publish the config values needed by the database migrations.
     warpgate_db_entities::Parameters::set_config_migration_values(
         ConfigMigrationValues::from_config(config),
     );

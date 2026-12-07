@@ -6441,7 +6441,9 @@
         "type": "object",
         "title": "ExistingSsoCredential",
         "required": [
-          "id"
+          "id",
+          "provider",
+          "claim"
         ],
         "properties": {
           "id": {
@@ -6451,11 +6453,8 @@
           "provider": {
             "type": "string"
           },
-          "email": {
-            "type": "string"
-          },
-          "subject": {
-            "type": "string"
+          "claim": {
+            "$ref": "#/components/schemas/SsoCredentialClaim"
           }
         }
       },
@@ -7184,19 +7183,17 @@
       "NewSsoCredential": {
         "type": "object",
         "title": "NewSsoCredential",
+        "required": [
+          "provider",
+          "claim"
+        ],
         "properties": {
           "provider": {
-            "type": "string"
-          },
-          "email": {
             "type": "string",
-            "maxLength": 255,
             "minLength": 1
           },
-          "subject": {
-            "type": "string",
-            "maxLength": 255,
-            "minLength": 1
+          "claim": {
+            "$ref": "#/components/schemas/SsoCredentialClaim"
           }
         }
       },
@@ -9018,6 +9015,24 @@
             "type": "string",
             "format": "uuid",
             "description": "Specific stored client key to authenticate with; `None` uses the keys\nmarked default."
+          }
+        }
+      },
+      "SsoCredentialClaim": {
+        "type": "object",
+        "title": "SsoCredentialClaim",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1
           }
         }
       },

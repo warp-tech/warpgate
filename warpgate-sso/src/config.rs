@@ -83,16 +83,8 @@ impl SsoProviderKubernetesConfig {
     }
 }
 
-/// Which claim identifies a Warpgate user at this provider
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SsoMatchBy {
-    /// Match the `email` claim against the SSO credential's e-mail
-    #[default]
-    Email,
-    /// Match the `sub` claim against the subject of an SSO credential for this
-    /// provider. The `email` claim is not required
-    Subject,
+fn default_sso_match_by() -> String {
+    "email".into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -107,8 +99,11 @@ pub struct SsoProviderConfig {
     pub return_url_prefix: SsoProviderReturnUrlPrefix,
     #[serde(default)]
     pub auto_create_users: bool,
-    #[serde(default)]
-    pub match_by: SsoMatchBy,
+    /// Exact OIDC claim name used to match an SSO credential. Defaults to `email`.
+    /// Use `sub` for the OIDC subject. A custom claim must be unique, stable,
+    /// and managed by the identity provider so users cannot edit it.
+    #[serde(default = "default_sso_match_by")]
+    pub match_by: String,
     /// Default credential policy for auto-created users.
     /// Keys: "http", "ssh", "mysql", "postgres"
     /// Values: list of credential kinds e.g. ["sso"], ["web"], []

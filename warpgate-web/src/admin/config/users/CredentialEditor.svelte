@@ -30,6 +30,7 @@
         type ExistingPasswordCredential,
         type ExistingPublicKeyCredential,
         type ExistingSsoCredential,
+        type NewSsoCredential,
         type ParameterValues,
         type UserRequireCredentialsPolicy,
     } from 'admin/lib/api'
@@ -232,28 +233,18 @@
         }
     }
 
-    async function saveSsoCredential(
-        provider: string | null,
-        email: string | null,
-        subject: string | null,
-    ) {
+    async function saveSsoCredential(newSsoCredential: NewSsoCredential) {
         if (editingSsoCredentialInstance) {
-            editingSsoCredentialInstance.provider = provider ?? undefined
-            editingSsoCredentialInstance.email = email ?? undefined
-            editingSsoCredentialInstance.subject = subject ?? undefined
-            await api.updateSsoCredential({
+            const credential = await api.updateSsoCredential({
                 userId,
                 id: editingSsoCredentialInstance.id,
-                newSsoCredential: editingSsoCredentialInstance,
+                newSsoCredential,
             })
+            Object.assign(editingSsoCredentialInstance, newSsoCredential, credential)
         } else {
             const credential = await api.createSsoCredential({
                 userId,
-                newSsoCredential: {
-                    provider: provider ?? undefined,
-                    email: email ?? undefined,
-                    subject: subject ?? undefined,
-                },
+                newSsoCredential,
             })
             credentials.push({
                 kind: CredentialKind.Sso,
@@ -424,15 +415,7 @@
                     <Fa fw icon={faIdBadge} />
                     <span class="label">Single sign-on</span>
                     <span class="text-muted me-auto">
-                        {[
-                            credential.email,
-                            credential.subject && `sub ${credential.subject}`,
-                        ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        {#if credential.provider}
-                            ({credential.provider})
-                        {/if}
+                        {credential.claim.name} {credential.claim.value} ({credential.provider})
                     </span>
                 {/if}
 

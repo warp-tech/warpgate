@@ -365,7 +365,7 @@
                     <div class="list-group-item credential">
                         <Fa fw icon={faIdBadge} />
                         <span class="label ms-3">
-                            {credential.email ?? credential.subject}
+                            {credential.claim.value}
                             {#if credential.provider}
                                 ({credential.provider})
                             {/if}
