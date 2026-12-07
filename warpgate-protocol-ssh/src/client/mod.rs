@@ -29,8 +29,8 @@ use tracing::*;
 use uuid::Uuid;
 use warpgate_aws::AwsError;
 use warpgate_common::{
-    SSHTargetAuth, SshCryptoLevel, TargetId, TargetOptionsVariant, TargetSSHOptions,
-    UserFacingReason, UserSessionId, WarpgateError, io_connect_reason,
+    FromTargetOptions, SSHTargetAuth, SshCryptoLevel, TargetId, TargetSSHOptions, UserFacingReason,
+    UserSessionId, WarpgateError, io_connect_reason,
 };
 use warpgate_core::{AdmittedTarget, ConfigProvider, Services};
 

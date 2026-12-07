@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Scope, SearchEntry};
 use tracing::{debug, info, warn};
-use warpgate_tls::{TlsMode, configure_tls_connector};
+use warpgate_tls::{TlsCryptoLevel, TlsMode, configure_tls_connector};
 
 use crate::error::{LdapError, Result};
 use crate::types::LdapConfig;
@@ -12,7 +12,12 @@ pub async fn connect(config: &LdapConfig) -> Result<Ldap> {
     let url = build_ldap_url(config);
     debug!("Connecting to LDAP server: {}", url);
 
-    let connector = Arc::new(configure_tls_connector(!config.tls_verify, false, None).await?);
+    let connector = Arc::new(configure_tls_connector(
+        !config.tls_verify,
+        false,
+        None,
+        TlsCryptoLevel::Normal,
+    )?);
 
     // Configure connection settings based on TLS mode
     let settings = LdapConnSettings::new()

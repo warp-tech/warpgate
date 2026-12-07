@@ -2547,6 +2547,7 @@ impl ServerSession {
                     secret,
                     Some(remote_ip),
                     crate::PROTOCOL_NAME,
+                    &self.services.post_quantum_policy().await?,
                 )
                 .await?
                 {

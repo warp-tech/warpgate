@@ -1,6 +1,5 @@
 use std::net::IpAddr;
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use sea_orm::sea_query::{ExprTrait, IntoCondition};
@@ -19,6 +18,7 @@ use warpgate_db_entities::{
 };
 
 use super::cache::{IpBlockInfo, LoginProtectionCache, UserLockInfo, lockout_active};
+use crate::CachedParameter;
 
 /// IP rate-limiting thresholds, read from the `parameters` table. All durations
 /// are stored as seconds.
@@ -89,7 +89,7 @@ pub struct CleanupStats {
 /// takes effect on the very next login attempt with no restart.
 ///
 /// The pre-auth limits are the exception. Every accepted connection reads
-/// them, so they are kept for [`PRE_AUTH_LIMITS_TTL`].
+/// them through a [`CachedParameter`].
 ///
 /// Active blocks/lockouts are mirrored in an in-memory [`LoginProtectionCache`]
 /// for the read path; the cache is warmed on startup and updated incrementally
@@ -97,12 +97,8 @@ pub struct CleanupStats {
 pub struct LoginProtectionService {
     db: DatabaseConnection,
     cache: LoginProtectionCache,
-    pre_auth_limits: Mutex<Option<(Instant, PreAuthLimits)>>,
+    pre_auth_limits: CachedParameter<PreAuthLimits>,
 }
-
-/// Bounds the parameter reads that a connection flood causes. A change to
-/// the limits takes this long to apply
-const PRE_AUTH_LIMITS_TTL: Duration = Duration::from_secs(5);
 
 fn pre_auth_limits_from_params(params: &Parameters::Model) -> PreAuthLimits {
     // A zero would refuse every connection
@@ -178,9 +174,15 @@ impl LoginProtectionService {
             }
         }
         Ok(Self {
+            pre_auth_limits: CachedParameter::new(db.clone(), |db| {
+                Box::pin(async move {
+                    Ok(pre_auth_limits_from_params(
+                        &Parameters::Entity::get(db).await?,
+                    ))
+                })
+            }),
             db,
             cache,
-            pre_auth_limits: Mutex::default(),
         })
     }
 
@@ -739,21 +741,7 @@ fn calculate_block_duration(block_count: u32, config: &IpRateLimitConfig) -> Dur
 #[async_trait]
 impl PreAuthPolicy for LoginProtectionService {
     async fn limits(&self) -> Result<PreAuthLimits, WarpgateError> {
-        let cached = *self
-            .pre_auth_limits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some((read_at, limits)) = cached
-            && read_at.elapsed() < PRE_AUTH_LIMITS_TTL
-        {
-            return Ok(limits);
-        }
-        let limits = pre_auth_limits_from_params(&Parameters::Entity::get(&self.db).await?);
-        *self
-            .pre_auth_limits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), limits));
-        Ok(limits)
+        self.pre_auth_limits.get().await
     }
 
     async fn is_blocked(&self, ip: IpAddr) -> Result<bool, WarpgateError> {
@@ -867,23 +855,6 @@ mod db_tests {
             (limits.slots, limits.slots_per_source, limits.timeout),
             (256, 32, Duration::from_secs(120))
         );
-    }
-
-    #[tokio::test]
-    async fn pre_auth_limits_are_read_once_per_ttl() {
-        let lp = service(2).await;
-        let before = lp.limits().await.unwrap().slots;
-
-        let mut params = Parameters::Entity::get(&lp.db)
-            .await
-            .unwrap()
-            .into_active_model();
-        params.lp_preauth_max_connections = Set(7);
-        params.update(&lp.db).await.unwrap();
-        assert_eq!(lp.limits().await.unwrap().slots, before);
-
-        *lp.pre_auth_limits.lock().unwrap() = None;
-        assert_eq!(lp.limits().await.unwrap().slots, 7);
     }
 
     #[tokio::test]

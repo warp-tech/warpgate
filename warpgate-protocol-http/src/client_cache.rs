@@ -5,7 +5,7 @@ use reqwest::Url;
 use reqwest::redirect::Policy;
 use warpgate_common::TargetHTTPOptions;
 use warpgate_common_cache::Cache;
-use warpgate_tls::TlsMode;
+use warpgate_tls::{TlsCryptoLevel, TlsMode, configure_http_tls_connector};
 
 const HTTP_CLIENT_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -34,8 +34,18 @@ pub fn build_client(options: &TargetHTTPOptions) -> Result<reqwest::Client> {
         client = client.https_only(true);
     }
 
-    if !options.tls.verify {
-        client = client.danger_accept_invalid_certs(true);
+    match options.tls.crypto_level {
+        TlsCryptoLevel::Normal => {
+            if !options.tls.verify {
+                client = client.danger_accept_invalid_certs(true);
+            }
+        }
+        level @ TlsCryptoLevel::PostQuantumOnly => {
+            client = client.tls_backend_preconfigured(
+                configure_http_tls_connector(!options.tls.verify, level, false)
+                    .context("Could not set up TLS for the HTTP target client")?,
+            );
+        }
     }
 
     client.build().context("Could not build HTTP target client")
@@ -59,6 +69,20 @@ mod tests {
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    /// reqwest only takes a finished TLS config built with its own rustls
+    /// version, and reports a mismatch when the client is built
+    #[test]
+    fn a_post_quantum_only_target_gets_a_client() {
+        for verify in [true, false] {
+            let options: TargetHTTPOptions = serde_json::from_value(serde_json::json!({
+                "url": "https://app",
+                "tls": {"verify": verify, "crypto_level": "post_quantum_only"},
+            }))
+            .unwrap();
+            build_client(&options).unwrap();
+        }
     }
 
     #[test]

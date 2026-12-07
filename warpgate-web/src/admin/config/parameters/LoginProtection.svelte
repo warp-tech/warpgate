@@ -23,7 +23,28 @@
     })
 </script>
 
-<ParametersForm title="login protection" bind:parameters>
+<ParametersForm
+    title="login protection"
+    fields={[
+        'loginProtectionEnabled',
+        'loginProtectionRetentionSeconds',
+        'lpIpBaseBlockDurationSeconds',
+        'lpIpBlockDurationMultiplier',
+        'lpIpCooldownResetSeconds',
+        'lpIpMaxAttempts',
+        'lpIpMaxBlockDurationSeconds',
+        'lpIpTimeWindowSeconds',
+        'lpPreauthMaxConnections',
+        'lpPreauthMaxConnectionsPerSource',
+        'lpPreauthTimeoutSeconds',
+        'lpUserAutoUnlock',
+        'lpUserExemptAdmins',
+        'lpUserLockoutDurationSeconds',
+        'lpUserMaxAttempts',
+        'lpUserTimeWindowSeconds',
+    ]}
+    bind:parameters
+>
     {#snippet children(parameters)}
         <Section title="Brute-force protection" id="brute-force">
             <!-- Master toggle -->

@@ -19,7 +19,7 @@ use crate::WarpgateError;
 /// is assumed to be a port knock / LB test
 const KNOCK_TIMEOUT: Duration = Duration::from_millis(1000);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PreAuthLimits {
     /// Per-listener cap. At the cap, a new connection closes the oldest one of
     /// the source that holds the most slots. This keeps idle sockets from

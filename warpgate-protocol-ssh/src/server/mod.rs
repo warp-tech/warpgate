@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use russh::keys::{Algorithm, HashAlg, PrivateKey};
-use russh::{MethodKind, MethodSet, Preferred};
+use russh::{MethodKind, MethodSet, Preferred, kex};
 pub use russh_handler::ServerHandler;
 pub use session::ServerSession;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -24,13 +24,45 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::*;
-use warpgate_common::ListenEndpoint;
 use warpgate_common::helpers::net::{PreAuth, accept_loop};
+use warpgate_common::{ListenEndpoint, Protocol};
 use warpgate_core::{Services, State, UserSessionStateInit};
 use warpgate_db_entities::Parameters;
 
 use crate::keys::load_host_keys;
 use crate::server::session_handle::SSHSessionHandle;
+
+const CLASSICAL_HOST_KEY_ALGORITHMS: &[Algorithm] = &[
+    Algorithm::Ed25519,
+    Algorithm::Rsa {
+        hash: Some(HashAlg::Sha512),
+    },
+    Algorithm::Rsa {
+        hash: Some(HashAlg::Sha256),
+    },
+    Algorithm::Rsa { hash: None },
+];
+
+/// The host key algorithms offered to clients. The server holds a
+/// post-quantum host key either way; leaving its algorithm out keeps russh
+/// from serving it.
+fn host_key_algorithms(post_quantum: bool) -> Cow<'static, [Algorithm]> {
+    if post_quantum {
+        std::iter::once(Algorithm::MlDsa44Ed25519)
+            .chain(CLASSICAL_HOST_KEY_ALGORITHMS.iter().cloned())
+            .collect()
+    } else {
+        Cow::Borrowed(CLASSICAL_HOST_KEY_ALGORITHMS)
+    }
+}
+
+fn key_exchanges(post_quantum_only: bool) -> Cow<'static, [kex::Name]> {
+    if post_quantum_only {
+        Preferred::POST_QUANTUM.kex
+    } else {
+        Preferred::DEFAULT.kex
+    }
+}
 
 #[derive(Clone)]
 struct RusshConfigInit {
@@ -103,14 +135,11 @@ async fn _handle_connection(
 
     let (event_tx, event_rx) = unbounded_channel();
 
-    let banner = {
-        let db = &services.db;
-        // Normalize line endings for terminal display.
-        Parameters::Entity::get(db)
-            .await?
-            .banner_text()
-            .map(|text| format!("{}\r\n", text.replace("\r\n", "\n").replace('\n', "\r\n")))
-    };
+    let parameters = Parameters::Entity::get(&services.db).await?;
+    // Normalize line endings for terminal display.
+    let banner = parameters
+        .banner_text()
+        .map(|text| format!("{}\r\n", text.replace("\r\n", "\n").replace('\n', "\r\n")));
 
     let handler = ServerHandler { event_tx, banner };
 
@@ -134,16 +163,14 @@ async fn _handle_connection(
             event_buffer_size: 100,
             nodelay: true,
             preferred: Preferred {
-                key: Cow::Borrowed(&[
-                    Algorithm::Ed25519,
-                    Algorithm::Rsa {
-                        hash: Some(HashAlg::Sha512),
-                    },
-                    Algorithm::Rsa {
-                        hash: Some(HashAlg::Sha256),
-                    },
-                    Algorithm::Rsa { hash: None },
-                ]),
+                key: host_key_algorithms(parameters.ssh_post_quantum_host_key_enabled),
+                kex: key_exchanges(
+                    services
+                        .post_quantum_policy()
+                        .await?
+                        .clients
+                        .contains(Protocol::Ssh),
+                ),
                 ..<_>::default()
             },
             ..<_>::default()
@@ -241,4 +268,118 @@ pub async fn get_allowed_auth_methods(services: &Services) -> Result<MethodSet> 
     }
 
     Ok(MethodSet::from(&methods_vec[..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::sync::{Arc, Mutex};
+
+    use russh::Preferred;
+    use russh::keys::{Algorithm, PublicKeyOrCertificate, decode_secret_key};
+    use warpgate_common::SshHostKeyKind;
+
+    use super::{host_key_algorithms, key_exchanges};
+
+    struct NoAuthServer;
+
+    impl russh::server::Handler for NoAuthServer {
+        type Error = russh::Error;
+    }
+
+    struct RecordingClient(Arc<Mutex<Option<Algorithm>>>);
+
+    impl russh::client::Handler for RecordingClient {
+        type Error = russh::Error;
+
+        async fn check_server_key(
+            &mut self,
+            server_public_key: &PublicKeyOrCertificate,
+        ) -> Result<bool, Self::Error> {
+            *self.0.lock().unwrap() = Some(server_public_key.public_key().algorithm());
+            Ok(true)
+        }
+    }
+
+    /// The host key algorithm that a client ends up with, or the error that
+    /// ended its handshake
+    async fn handshake(server: Preferred, client: Preferred) -> Result<Algorithm, russh::Error> {
+        let keys = [SshHostKeyKind::Ed25519, SshHostKeyKind::MlDsa44Ed25519]
+            .map(|kind| decode_secret_key(&kind.generate_openssh().unwrap(), None).unwrap());
+        let server = Arc::new(russh::server::Config {
+            keys: keys.into(),
+            preferred: server,
+            ..<_>::default()
+        });
+        let client = Arc::new(russh::client::Config {
+            preferred: client,
+            ..<_>::default()
+        });
+
+        let (client_stream, server_stream) = tokio::io::duplex(65536);
+        tokio::spawn(async move {
+            if let Ok(session) =
+                russh::server::run_stream(server, server_stream, NoAuthServer).await
+            {
+                let _ = session.await;
+            }
+        });
+        let seen = Arc::new(Mutex::new(None));
+        russh::client::connect_stream(client, client_stream, RecordingClient(seen.clone())).await?;
+        let algorithm = seen.lock().unwrap().take();
+        Ok(algorithm.unwrap())
+    }
+
+    async fn negotiated_host_key(
+        post_quantum_enabled: bool,
+        client_asks_for: &'static [Algorithm],
+    ) -> Algorithm {
+        handshake(
+            Preferred {
+                key: host_key_algorithms(post_quantum_enabled),
+                ..<_>::default()
+            },
+            Preferred {
+                key: Cow::Borrowed(client_asks_for),
+                ..<_>::default()
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_client_without_a_post_quantum_key_exchange_is_refused_when_required() {
+        let server = |post_quantum_only| Preferred {
+            kex: key_exchanges(post_quantum_only),
+            ..<_>::default()
+        };
+        let classical_client = || Preferred {
+            kex: Cow::Borrowed(&[russh::kex::CURVE25519]),
+            ..<_>::default()
+        };
+
+        assert!(handshake(server(false), classical_client()).await.is_ok());
+        assert!(handshake(server(true), classical_client()).await.is_err());
+        assert!(handshake(server(true), Preferred::default()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_post_quantum_host_key_is_served_only_when_enabled_and_preferred() {
+        const POST_QUANTUM_FIRST: &[Algorithm] = &[Algorithm::MlDsa44Ed25519, Algorithm::Ed25519];
+        const CLASSICAL_FIRST: &[Algorithm] = &[Algorithm::Ed25519, Algorithm::MlDsa44Ed25519];
+
+        assert_eq!(
+            negotiated_host_key(true, POST_QUANTUM_FIRST).await,
+            Algorithm::MlDsa44Ed25519
+        );
+        assert_eq!(
+            negotiated_host_key(true, CLASSICAL_FIRST).await,
+            Algorithm::Ed25519
+        );
+        assert_eq!(
+            negotiated_host_key(false, POST_QUANTUM_FIRST).await,
+            Algorithm::Ed25519
+        );
+    }
 }

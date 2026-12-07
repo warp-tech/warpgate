@@ -84,10 +84,12 @@ impl MySqlClient {
         {
             let accept_invalid_certs = !target.tls.verify;
             let accept_invalid_hostname = false; // ca + hostname verification
-            let client_config = Arc::new(
-                configure_tls_connector(accept_invalid_certs, accept_invalid_hostname, None)
-                    .await?,
-            );
+            let client_config = Arc::new(configure_tls_connector(
+                accept_invalid_certs,
+                accept_invalid_hostname,
+                None,
+                target.tls.crypto_level,
+            )?);
             let req = SslRequest {
                 collation: options.collation,
                 max_packet_size: options.max_packet_size,

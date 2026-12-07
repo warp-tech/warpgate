@@ -516,6 +516,7 @@
         "tls": {
           "$ref": "#/$defs/Tls",
           "default": {
+            "crypto_level": "normal",
             "mode": "preferred",
             "verify": true
           }
@@ -549,6 +550,7 @@
         "tls": {
           "$ref": "#/$defs/Tls",
           "default": {
+            "crypto_level": "normal",
             "mode": "preferred",
             "verify": true
           }
@@ -587,6 +589,7 @@
         "tls": {
           "$ref": "#/$defs/Tls",
           "default": {
+            "crypto_level": "normal",
             "mode": "preferred",
             "verify": true
           }
@@ -728,6 +731,7 @@
         "tls": {
           "$ref": "#/$defs/Tls",
           "default": {
+            "crypto_level": "normal",
             "mode": "preferred",
             "verify": true
           }
@@ -752,6 +756,17 @@
         "compression": {
           "$ref": "#/$defs/RdpTargetCompression",
           "default": "remotefx"
+        },
+        "crypto_level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TlsCryptoLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "domain": {
           "default": null,
@@ -969,6 +984,10 @@
     },
     "Tls": {
       "properties": {
+        "crypto_level": {
+          "$ref": "#/$defs/TlsCryptoLevel",
+          "default": "normal"
+        },
         "mode": {
           "$ref": "#/$defs/TlsMode",
           "default": "preferred"
@@ -980,6 +999,13 @@
       },
       "type": "object",
       "unevaluatedProperties": false
+    },
+    "TlsCryptoLevel": {
+      "enum": [
+        "normal",
+        "post_quantum_only"
+      ],
+      "type": "string"
     },
     "TlsMode": {
       "enum": [

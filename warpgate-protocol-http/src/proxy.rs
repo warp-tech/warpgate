@@ -618,9 +618,9 @@ async fn proxy_ws_inner(
     client_request = inject_own_headers(req, client_request).await?;
     client_request = rewrite_request(client_request, &options)?;
 
-    let tls_config = configure_tls_connector(!options.tls.verify, false, None)
-        .await
-        .map_err(poem::error::InternalServerError)?;
+    let tls_config =
+        configure_tls_connector(!options.tls.verify, false, None, options.tls.crypto_level)
+            .map_err(poem::error::InternalServerError)?;
     let connector = Connector::Rustls(Arc::new(tls_config));
 
     let connect = connect_async_tls_with_config(

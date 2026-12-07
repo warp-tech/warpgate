@@ -1372,22 +1372,31 @@ mod delivery {
         let rate_limiter_registry = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
         let cluster = Arc::new(Cluster::new(db.clone(), 0).await.unwrap());
         let secret_backends = Arc::new(crate::SecretBackendRegistry::new(db.clone()));
+        let post_quantum_policy = Arc::new(crate::CachedParameter::new(db.clone(), |_| {
+            Box::pin(async { Ok(Default::default()) })
+        }));
         Services {
             db: db.clone(),
             recordings: Arc::new(SessionRecordings::new(db.clone(), &params, cluster.node_id)),
             config: Arc::new(Mutex::new(WarpgateConfig {
                 store: WarpgateConfigStore::default(),
             })),
-            state: State::new(db, &rate_limiter_registry, cluster.node_id),
+            state: State::new(
+                db,
+                &rate_limiter_registry,
+                cluster.node_id,
+                post_quantum_policy.clone(),
+            ),
             cluster,
             rate_limiter_registry,
-            config_provider: Arc::new(DatabaseConfigProvider::new(db).into()),
+            config_provider: Arc::new(DatabaseConfigProvider::without_policy(db).into()),
             auth_state_store: Arc::new(Mutex::new(AuthStateStore::without_request_recording())),
             admin_token: Arc::new(None),
             login_protection: Arc::new(LoginProtectionService::new(db.clone()).await.unwrap()),
             global_params: Arc::new(params),
             listener_status: Default::default(),
             secret_backends,
+            post_quantum_policy,
         }
     }
 
@@ -1751,10 +1760,11 @@ mod polled_gate {
     ) -> PolledGate {
         services
             .poll_admin_approval(
-                crate::TargetAuthorization::for_test(
+                crate::TargetAuthorization::new(
                     user_info.clone(),
                     gated_target(target),
                     Protocol::Http,
+                    None,
                 ),
                 session_id,
                 GatedConnection {
@@ -1776,7 +1786,7 @@ mod polled_gate {
         target.require_approval = false;
         let gate = services
             .poll_admin_approval(
-                crate::TargetAuthorization::for_test(someone(), target, Protocol::Http),
+                crate::TargetAuthorization::new(someone(), target, Protocol::Http, None),
                 UserSessionId(Uuid::new_v4()),
                 GatedConnection {
                     remote_ip: None,
@@ -1804,11 +1814,11 @@ mod polled_gate {
         let user_info = someone();
 
         let authorization = || {
-            crate::TargetAuthorization::for_ticket_session(
+            crate::TargetAuthorization::new(
                 user_info.clone(),
                 gated_target("prod"),
-                Some(ticket_id),
                 Protocol::Http,
+                Some(ticket_id),
             )
         };
         let connection = || GatedConnection {
@@ -2023,10 +2033,11 @@ mod polled_gate {
         // decision standing, and the wait reads it straight back.
         let outcome: GateOutcome = services
             .require_admin_approval(
-                crate::TargetAuthorization::for_test(
+                crate::TargetAuthorization::new(
                     user_info.clone(),
                     gated_target("prod"),
                     Protocol::Http,
+                    None,
                 ),
                 session_id,
                 GatedConnection {

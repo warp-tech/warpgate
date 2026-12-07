@@ -1248,12 +1248,12 @@ mod tests {
     #[test]
     fn client_keys_compare_without_showing_the_key() {
         let key = client_key;
-        let (pem, other_pem) = (
-            SshHostKeyKind::Ed25519.generate_pem().unwrap(),
-            SshHostKeyKind::Ed25519.generate_pem().unwrap(),
+        let (openssh_key, other_openssh_key) = (
+            SshHostKeyKind::Ed25519.generate_openssh().unwrap(),
+            SshHostKeyKind::Ed25519.generate_openssh().unwrap(),
         );
         let reference = "secret://vault/kv/keys#deploy";
-        let (literal, referenced) = (key("deploy", &pem), key("ci", reference));
+        let (literal, referenced) = (key("deploy", &openssh_key), key("ci", reference));
         let live = current(&[(&literal, Some(GITOPS)), (&referenced, Some(GITOPS))]);
 
         let unchanged = plan(GITOPS, &[literal, referenced], &live, Prune::Off);
@@ -1262,7 +1262,7 @@ mod tests {
         let changed = plan(
             GITOPS,
             &[
-                key("deploy", &other_pem),
+                key("deploy", &other_openssh_key),
                 key("ci", "secret://vault/kv/keys#ci"),
             ],
             &live,
@@ -1286,11 +1286,16 @@ mod tests {
 
     #[test]
     fn a_client_key_under_a_new_name_renames_its_row() {
-        let pem = SshHostKeyKind::Ed25519.generate_pem().unwrap();
-        let deploy = client_key("deploy", &pem);
+        let openssh_key = SshHostKeyKind::Ed25519.generate_openssh().unwrap();
+        let deploy = client_key("deploy", &openssh_key);
         let live = current(&[(&deploy, Some(GITOPS))]);
 
-        let renamed = plan(GITOPS, &[client_key("deploy-prod", &pem)], &live, Prune::On);
+        let renamed = plan(
+            GITOPS,
+            &[client_key("deploy-prod", &openssh_key)],
+            &live,
+            Prune::On,
+        );
         assert_eq!(summary(&renamed), ["update SshClientKey deploy-prod"]);
         assert_eq!(
             fields(&renamed, "deploy-prod"),
@@ -1300,7 +1305,7 @@ mod tests {
         // `deploy` still claims its row by name, so `copy` can't rename it
         let copied = plan(
             GITOPS,
-            &[client_key("copy", &pem), deploy.clone()],
+            &[client_key("copy", &openssh_key), deploy.clone()],
             &live,
             Prune::Off,
         );
@@ -1312,7 +1317,7 @@ mod tests {
         let by_hand = current(&[(&deploy, None)]);
         let beside = plan(
             GITOPS,
-            &[client_key("deploy-prod", &pem)],
+            &[client_key("deploy-prod", &openssh_key)],
             &by_hand,
             Prune::Off,
         );

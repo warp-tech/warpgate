@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::warn;
 use warpgate_common::auth::{ApprovalKind, RememberApprovalBy};
-use warpgate_common::{UserSessionId, WarpgateError};
+use warpgate_common::{FromTargetOptions, UserSessionId, WarpgateError};
 use warpgate_db_entities::SessionApprovalRequest;
 use warpgate_db_entities::SessionApprovalRequest::{Advertised, mark_consumed};
 
@@ -105,7 +105,7 @@ pub async fn admit_target_session<O, F, Fut>(
     notify_waiting: F,
 ) -> Result<Admission<O>, WarpgateError>
 where
-    O: Send + Sync,
+    O: FromTargetOptions + Send + Sync,
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<(), WarpgateError>>,
 {

@@ -6,7 +6,7 @@ use poem_openapi::types::{ParseFromJSON, ToJSON};
 use serde_json::Value;
 use warpgate_common::{
     MaybeSecretRef, SshCryptoLevel, TargetDataRequest, TargetOptions, TargetSecrets,
-    public_key_of_pem,
+    public_key_of_private_key,
 };
 use warpgate_resources::{OptionReferences, Path, ResourceKind, Segment, changed_paths};
 
@@ -298,9 +298,11 @@ pub fn check_document(doc: &Document) -> (Option<Resource>, Vec<Diagnostic>) {
 
     if let Resource::SshClientKey(key) = &resource {
         let problem = match &key.spec.private_key {
-            MaybeSecretRef::Inline(pem) => pem
+            MaybeSecretRef::Inline(private_key) => private_key
                 .reveal()
-                .is_ok_and(|pem| public_key_of_pem(pem.expose_secret()).is_err())
+                .is_ok_and(|private_key| {
+                    public_key_of_private_key(private_key.expose_secret()).is_err()
+                })
                 .then_some(
                     "not a private key in OpenSSH or PKCS#8 PEM format without a passphrase",
                 ),

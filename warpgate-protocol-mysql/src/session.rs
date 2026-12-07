@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use bytes::{Buf, Bytes, BytesMut};
 use rand::RngExt;
-use rustls::ServerConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 use tracing::{error, info, info_span, trace, warn};
@@ -25,7 +24,7 @@ use warpgate_database_protocols::mysql::protocol::connect::{
 };
 use warpgate_database_protocols::mysql::protocol::response::{ErrPacket, OkPacket, Status};
 use warpgate_database_protocols::mysql::protocol::text::Query;
-use warpgate_tls::ServerTlsStream;
+use warpgate_tls::{PostQuantumPreferringServerConfig, ServerTlsStream};
 
 use crate::client::{ConnectionOptions, MySqlClient};
 use crate::error::MySqlError;
@@ -38,7 +37,7 @@ pub struct MySqlSession<S: AsyncRead + AsyncWrite + Send + Unpin> {
     challenge: [u8; 20],
     username: Option<String>,
     database: Option<String>,
-    tls_config: Arc<ServerConfig>,
+    tls_config: PostQuantumPreferringServerConfig,
     server_handle: Arc<Mutex<WarpgateServerHandle>>,
     id: UserSessionId,
     services: Services,
@@ -99,7 +98,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MySqlSession<S> {
         server_handle: Arc<Mutex<WarpgateServerHandle>>,
         services: Services,
         stream: S,
-        tls_config: ServerConfig,
+        tls_config: PostQuantumPreferringServerConfig,
         remote_address: SocketAddr,
     ) -> Self {
         let id = server_handle.lock().await.user_session_id();
@@ -124,7 +123,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MySqlSession<S> {
                 | Capabilities::SECURE_CONNECTION
                 | Capabilities::SSL,
             challenge: get_crypto_rng().random(),
-            tls_config: Arc::new(tls_config),
+            tls_config,
             username: None,
             database: None,
             server_handle,

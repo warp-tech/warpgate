@@ -7,7 +7,7 @@ use sea_orm::{
 use uuid::Uuid;
 use warpgate_common::{
     MaybeSecretRef, RowId, SecretRef, SecretResolver, SshClientKeyId, StoredSecret, WarpgateError,
-    pkcs8_pem_string, public_key_line, public_key_of_pem,
+    private_key_openssh, public_key_line, public_key_of_private_key,
 };
 use warpgate_db_entities::SshClientKey;
 use warpgate_resources::{Comparable, ComparableValues, ResourceKind, Row, SshClientKeySpec};
@@ -39,7 +39,7 @@ impl KeyMaterial {
     /// Stores the key itself, encrypted
     pub fn inline(key: &PrivateKey) -> Result<Self, WarpgateError> {
         Ok(Self {
-            secret_key: MaybeSecretRef::Inline(StoredSecret::encrypted(pkcs8_pem_string(key)?)?),
+            secret_key: MaybeSecretRef::Inline(StoredSecret::encrypted(private_key_openssh(key)?)?),
             public_key: public_key_line(key)?,
         })
     }
@@ -53,7 +53,7 @@ impl KeyMaterial {
         let value = backend.resolve(reference).await?;
         Ok(Self {
             secret_key: reference.clone().into(),
-            public_key: public_key_of_pem(value.expose_secret())?,
+            public_key: public_key_of_private_key(value.expose_secret())?,
         })
     }
 
@@ -210,7 +210,7 @@ mod tests {
     use crate::resources::tests::db;
 
     fn new_key() -> PrivateKey {
-        decode_secret_key(&SshHostKeyKind::Ed25519.generate_pem().unwrap(), None).unwrap()
+        decode_secret_key(&SshHostKeyKind::Ed25519.generate_openssh().unwrap(), None).unwrap()
     }
 
     fn data(label: &str) -> SshClientKeyDataRequest {

@@ -138,6 +138,7 @@ pub async fn run_db_authorization<T: DbAuthTransport>(
                 &secret,
                 Some(remote_ip),
                 T::PROTOCOL,
+                &services.post_quantum_policy().await?,
             )
             .await?
             else {

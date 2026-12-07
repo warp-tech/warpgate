@@ -26,6 +26,22 @@ common_args = [
 ]
 
 
+def echo_through(processes, wg, user, target, timeout, *ssh_args):
+    """Runs `echo` on the target through Warpgate and reports whether its
+    output came back"""
+    client = processes.start_ssh_client(
+        f"{user.username}:{target.name}@localhost",
+        "-p",
+        str(wg.ssh_port),
+        *common_args,
+        *ssh_args,
+        "echo", "123",
+        password="123",
+    )
+    stdout, _ = client.communicate(timeout=timeout)
+    return stdout == b"123\n"
+
+
 def setup_user_and_target(
     processes: ProcessManager,
     wg: WarpgateProcess,
@@ -1245,16 +1261,9 @@ class Test:
             )
 
             def echo_through_warpgate():
-                ssh_client = processes.start_ssh_client(
-                    f"{user.username}:{ssh_target.name}@localhost",
-                    "-p",
-                    str(shared_wg.ssh_port),
-                    *common_args,
-                    "echo", "123",
-                    password="123",
+                return echo_through(
+                    processes, shared_wg, user, ssh_target, timeout
                 )
-                stdout, _ = ssh_client.communicate(timeout=timeout)
-                return stdout == b"123\n"
 
             # Reachable at the default level, so a refusal below is the level's
             assert echo_through_warpgate(), kex

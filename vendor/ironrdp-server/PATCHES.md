@@ -44,6 +44,17 @@ acceptance; the vendored `ironrdp-acceptor` release has no setter for it.
 Upstream added the same builder methods in #2430 (`5baa5e1d0`), past the snapshot; there an
 oversized dynamic channel message closes only its channel, here it ends the session.
 
+## TLS config picked per client
+
+`RdpServerSecurity::TlsPerClient` (`RdpServerBuilder::with_tls_config_per_client`) takes a
+`TlsConfigSelector` instead of a `TlsAcceptor` and calls it with each viewer's ClientHello
+to get the config for that handshake, or an error that refuses the viewer. rustls negotiates the first key exchange group in the
+client's order that the server has, so a server that prefers a post-quantum group over the
+client's own order needs a second config and a look at the ClientHello before choosing.
+
+Otherwise the variant behaves as `Tls`, except that UDP multitransport is not offered: that
+reuses the acceptor's one config for the sideband transport. Not upstream.
+
 ## Manifest
 
 `Cargo.toml` is the snapshot's with the `*.workspace = true` package fields inlined, the

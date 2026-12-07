@@ -11,6 +11,7 @@
     } from '@sveltestrap/sveltestrap'
     import {
         api,
+        PostQuantumTargetProtocol,
         type Role,
         SshCryptoLevel,
         type Target,
@@ -313,6 +314,7 @@
 
                                 <TlsConfiguration
                                     bind:value={target.options.tls}
+                                    protocol={PostQuantumTargetProtocol.Http}
                                 />
                             </Section>
 
@@ -396,6 +398,7 @@
 
                                 <TlsConfiguration
                                     bind:value={target.options.tls}
+                                    protocol={target.options.kind}
                                 />
                             </Section>
 

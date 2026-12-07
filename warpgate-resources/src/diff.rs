@@ -5,7 +5,8 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use warpgate_common::encryption::EncryptionError;
 use warpgate_common::{
-    MaybeSecretRef, ProviderId, StoredSecrets, TargetOptions, TargetSecrets, public_key_of_pem,
+    MaybeSecretRef, ProviderId, StoredSecrets, TargetOptions, TargetSecrets,
+    public_key_of_private_key,
 };
 use warpgate_db_entities::ProviderSync::PlannedField;
 
@@ -214,7 +215,8 @@ pub fn compare_target(
 pub fn key_identity(spec: &SshClientKeySpec) -> Result<Value, EncryptionError> {
     Ok(match &spec.private_key {
         MaybeSecretRef::Inline(secret) => {
-            public_key_of_pem(secret.reveal()?.expose_secret()).map_or(Value::Null, Value::String)
+            public_key_of_private_key(secret.reveal()?.expose_secret())
+                .map_or(Value::Null, Value::String)
         }
         other => to_value(other),
     })

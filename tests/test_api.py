@@ -1098,6 +1098,12 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         call=lambda api, r: api.get_ip_echo_with_http_info(),
         expected_statuses={200},
     ),
+    AdminApiTestCase(
+        id="get_connection_security",
+        permission="config_edit",
+        call=lambda api, r: api.get_connection_security_with_http_info(),
+        expected_statuses={200},
+    ),
 ]
 
 

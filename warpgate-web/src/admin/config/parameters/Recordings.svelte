@@ -88,7 +88,16 @@
     }
 </script>
 
-<ParametersForm title="recordings" bind:parameters>
+<ParametersForm
+    title="recordings"
+    fields={[
+        'recordDesktopKeyboardInput',
+        'recordScp',
+        'recordingsEnable',
+        'recordingsStorage',
+    ]}
+    bind:parameters
+>
     {#snippet children(parameters)}
         <label for="recordingsEnable" class="d-flex align-items-center mb-4">
             <Input

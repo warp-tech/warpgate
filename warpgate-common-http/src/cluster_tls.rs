@@ -25,8 +25,9 @@ use warpgate_common::NodeId;
 use warpgate_common::helpers::concurrent_acceptor::ConcurrentAcceptor;
 use warpgate_core::cluster::Cluster;
 use warpgate_tls::{
-    PossessionOnlyClientCertVerifier, RustlsSetupError, ServerTlsStream, SniCertResolver,
-    TlsCertificateAndPrivateKey, cluster_identity_certified_key,
+    HandshakeFuture, PossessionOnlyClientCertVerifier, PostQuantumPreferringServerConfig,
+    RustlsSetupError, ServerTlsStream, SniCertResolver, TlsCertificateAndPrivateKey,
+    TlsCryptoLevel, cluster_identity_certified_key,
 };
 
 use crate::mtls_acceptor::{
@@ -64,30 +65,37 @@ impl PeerRegistry for Cluster {
 
 /// The two server configurations the listener switches between by SNI.
 #[derive(Clone)]
-pub struct ClusterTlsConfigs {
-    public: Arc<ServerConfig>,
+pub struct ClusterAwareTlsConfigs {
+    public: PostQuantumPreferringServerConfig,
     cluster: Arc<ServerConfig>,
 }
 
-impl ClusterTlsConfigs {
+impl ClusterAwareTlsConfigs {
+    /// `post_quantum_required` is called for every public connection
     pub fn new(
         certificates: Vec<TlsCertificateAndPrivateKey>,
         identity: &ClusterTlsIdentity,
+        post_quantum_required: impl Fn() -> HandshakeFuture<bool> + Send + Sync + 'static,
     ) -> Result<Self, RustlsSetupError> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let public = ServerConfig::builder_with_provider(provider.clone())
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(SniCertResolver::new(certificates.into_iter())?));
+        let resolver = Arc::new(SniCertResolver::new(certificates.into_iter())?);
+        let public = PostQuantumPreferringServerConfig::without_client_auth(
+            resolver,
+            post_quantum_required,
+        )?;
+
+        let level = TlsCryptoLevel::PostQuantumOnly;
+        let provider = level.crypto_provider();
         let (certs, key) = cluster_identity_certified_key(identity)?;
-        let cluster = ServerConfig::builder_with_provider(provider.clone())
-            .with_safe_default_protocol_versions()?
+        let mut cluster = ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(level.protocol_versions())?
             .with_client_cert_verifier(Arc::new(PossessionOnlyClientCertVerifier::mandatory(
                 provider,
             )))
             .with_single_cert(certs, key)?;
+        // 0-RTT data can be replayed
+        cluster.max_early_data_size = 0;
         Ok(Self {
-            public: Arc::new(public),
+            public,
             cluster: Arc::new(cluster),
         })
     }
@@ -103,7 +111,7 @@ impl ClusterTlsConfigs {
 pub fn cluster_aware_tls_acceptor<A, R>(
     inner: A,
     proxy_protocol: bool,
-    configs: ClusterTlsConfigs,
+    configs: ClusterAwareTlsConfigs,
     registry: Arc<R>,
 ) -> ConcurrentAcceptor<ServerTlsStream<A::Io>>
 where
@@ -111,21 +119,23 @@ where
     R: PeerRegistry,
 {
     extracting_mtls_acceptor(
+        "HTTP",
         inner,
         proxy_protocol,
         move |client_hello| {
             if client_hello.server_name() == Some(CLUSTER_TLS_SNI_NAME) {
-                configs.cluster.clone()
+                let cluster = configs.cluster.clone();
+                Box::pin(async move { Ok(cluster) })
             } else {
-                configs.public.clone()
+                configs.public.for_client(client_hello)
             }
         },
-        move |certificate, remote_addr| {
+        move |handshake, remote_addr| {
             // certificate present = configs.cluster was used
             let registry = registry.clone();
             async move {
-                let Some(certificate) = certificate else {
-                    return Ok(Verified::Ordinary(remote_addr));
+                let Some(certificate) = handshake.client_certificate else {
+                    return Ok(Verified::Ordinary(handshake.tls.annotate(&remote_addr)));
                 };
                 let spki = certificate_der_spki_sha256_hex(certificate.as_ref())?;
                 let node_id = registry
@@ -174,6 +184,7 @@ pub fn cluster_peer_extension() -> RemoteAddrExtension<fn(&RemoteAddr) -> Option
 mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use poem::listener::{Acceptor, Listener, TcpListener};
@@ -191,6 +202,8 @@ mod tests {
     };
 
     use super::*;
+    use crate::TlsConnectionInfo;
+    use crate::logging::remote_socket_addr;
 
     impl PeerRegistry for HashMap<String, NodeId> {
         async fn node_for_pin(&self, spki_sha256_hex: String) -> Option<NodeId> {
@@ -206,6 +219,7 @@ mod tests {
         peer: ClusterTlsIdentity,
         peer_node: NodeId,
         public_cert: rustls::pki_types::CertificateDer<'static>,
+        post_quantum_required: Arc<AtomicBool>,
     }
 
     async fn rig() -> Rig {
@@ -227,7 +241,15 @@ mod tests {
             private_key: TlsPrivateKey::from_bytes(public.signing_key.serialize_pem().into_bytes())
                 .unwrap(),
         };
-        let configs = ClusterTlsConfigs::new(vec![public_pair], &own).unwrap();
+        let post_quantum_required = Arc::new(AtomicBool::new(false));
+        let configs = ClusterAwareTlsConfigs::new(vec![public_pair], &own, {
+            let required = post_quantum_required.clone();
+            move || {
+                let required = required.load(Ordering::Relaxed);
+                Box::pin(async move { Ok(required) })
+            }
+        })
+        .unwrap();
 
         let tcp = TcpListener::bind("127.0.0.1:0".to_string())
             .into_acceptor()
@@ -246,17 +268,26 @@ mod tests {
             peer,
             peer_node,
             public_cert,
+            post_quantum_required,
         }
     }
 
     fn client_config(identity: Option<&ClusterTlsIdentity>) -> ClientConfig {
-        let builder = ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(DummyTlsVerifier));
+        client_config_offering(rustls::crypto::aws_lc_rs::DEFAULT_KX_GROUPS, identity)
+    }
+
+    /// A client offering exactly these key exchange groups, in this order
+    fn client_config_offering(
+        kx_groups: &[&'static dyn rustls::crypto::SupportedKxGroup],
+        identity: Option<&ClusterTlsIdentity>,
+    ) -> ClientConfig {
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = kx_groups.to_vec();
+        let builder = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(DummyTlsVerifier));
         match identity {
             Some(identity) => {
                 let (certs, key) = cluster_identity_certified_key(identity).unwrap();
@@ -286,7 +317,16 @@ mod tests {
         sni: &'static str,
         identity: Option<&ClusterTlsIdentity>,
     ) -> (Option<Kept>, ClientResult) {
-        let connector = TlsConnector::from(Arc::new(client_config(identity)));
+        connect_using(rig, preamble, sni, client_config(identity)).await
+    }
+
+    async fn connect_using(
+        rig: &mut Rig,
+        preamble: &'static [u8],
+        sni: &'static str,
+        config: ClientConfig,
+    ) -> (Option<Kept>, ClientResult) {
+        let connector = TlsConnector::from(Arc::new(config));
         let mut tcp = TcpStream::connect(rig.address).await.unwrap();
         let server_name = ServerName::try_from(sni).unwrap();
         let client = async move {
@@ -312,6 +352,26 @@ mod tests {
                 .map(|(io, _, remote_addr, _)| (io, remote_addr))
         };
         tokio::join!(server, client)
+    }
+
+    fn key_exchange(client: ClientResult) -> rustls::NamedGroup {
+        let stream = client.expect("handshake");
+        stream
+            .get_ref()
+            .1
+            .negotiated_key_exchange_group()
+            .unwrap()
+            .name()
+    }
+
+    #[tokio::test]
+    async fn cluster_sni_refuses_a_classical_key_exchange() {
+        use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, X25519};
+        let mut rig = rig().await;
+        let config = client_config_offering(&[X25519, SECP256R1], Some(&rig.peer.clone()));
+        let (accepted, client) = connect_using(&mut rig, b"", CLUSTER_TLS_SNI_NAME, config).await;
+        assert!(accepted.is_none());
+        assert!(client.is_err());
     }
 
     #[tokio::test]
@@ -357,7 +417,11 @@ mod tests {
         );
         let (_io, remote_addr) = accepted.expect("connection kept");
         assert!(peer_from_remote_addr(&remote_addr).is_none());
-        assert!(remote_addr.0.as_socket_addr().is_some());
+        assert!(remote_socket_addr(&remote_addr).is_some());
+        let tls = TlsConnectionInfo::from_remote_addr(&remote_addr).unwrap();
+        assert_eq!(tls.version, "TLS 1.3");
+        assert_eq!(tls.key_exchange.as_deref(), Some("X25519MLKEM768"));
+        assert!(tls.post_quantum);
     }
 
     const PROXY_HEADER: &[u8] = b"PROXY TCP4 203.0.113.10 10.0.0.2 42300 443\r\n";
@@ -421,10 +485,30 @@ mod tests {
             client.expect("public handshake");
             let (_io, remote_addr) = accepted.expect("connection kept");
             assert_eq!(
-                remote_addr.0.as_socket_addr(),
-                Some(&"203.0.113.10:42300".parse().unwrap())
+                remote_socket_addr(&remote_addr),
+                Some("203.0.113.10:42300".parse().unwrap())
             );
         }
+    }
+
+    #[tokio::test]
+    async fn classical_public_clients_are_refused_while_post_quantum_is_required() {
+        use rustls::crypto::aws_lc_rs::kx_group::X25519;
+        let mut rig = rig().await;
+
+        rig.post_quantum_required.store(true, Ordering::Relaxed);
+        let classical = client_config_offering(&[X25519], None);
+        let (accepted, client) = connect_using(&mut rig, b"", "localhost", classical).await;
+        assert!(accepted.is_none());
+        assert!(client.is_err());
+        let (_kept, client) = connect(&mut rig, "localhost", None).await;
+        assert_eq!(key_exchange(client), rustls::NamedGroup::X25519MLKEM768);
+
+        rig.post_quantum_required.store(false, Ordering::Relaxed);
+        let classical = client_config_offering(&[X25519], None);
+        let (accepted, client) = connect_using(&mut rig, b"", "localhost", classical).await;
+        assert!(accepted.is_some());
+        assert_eq!(key_exchange(client), rustls::NamedGroup::X25519);
     }
 
     #[test]

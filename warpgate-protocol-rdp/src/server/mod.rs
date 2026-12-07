@@ -25,13 +25,14 @@ use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional};
 use tokio::sync::mpsc::{Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel};
 use tracing::{Instrument, debug, error, info, info_span, warn};
 use warpgate_common::helpers::net::accept_loop;
-use warpgate_common::{ListenEndpoint, TargetRdpOptions, WarpgateError};
+use warpgate_common::{ListenEndpoint, Protocol, TargetRdpOptions, WarpgateError};
 use warpgate_core::recordings::DesktopRecorder;
 use warpgate_core::{
     DesktopInput, Services, State, TargetAuthorization, UserSessionStateInit, WarpgateServerHandle,
 };
 use warpgate_db_entities::Parameters;
 use warpgate_desktop_ui::{DEFAULT_SCREEN_H, DEFAULT_SCREEN_W};
+use warpgate_tls::{PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey};
 
 use crate::PROTOCOL_NAME;
 use crate::session_handle::RdpSessionHandle;
@@ -87,9 +88,12 @@ pub async fn bind_server(
     services: Services,
     address: ListenEndpoint,
     proxy_protocol: bool,
-    cert_pem: String,
-    key_pem: String,
+    certificate_and_key: TlsCertificateAndPrivateKey,
 ) -> Result<BoxFuture<'static, Result<()>>> {
+    let tls = PostQuantumPreferringServerConfig::with_single_certificate(
+        certificate_and_key,
+        services.post_quantum_required_for_clients(Protocol::Rdp),
+    )?;
     let listener = address.tcp_accept_stream().await?;
 
     Ok(async move {
@@ -100,8 +104,7 @@ pub async fn bind_server(
             services.login_protection.clone(),
             move |stream, remote_address, pre_auth| {
                 let services = services.clone();
-                let cert_pem = cert_pem.clone();
-                let key_pem = key_pem.clone();
+                let tls = tls.clone();
                 async move {
                     let (session_handle, mut abort_rx) = RdpSessionHandle::new();
 
@@ -130,8 +133,7 @@ pub async fn bind_server(
                             server_handle.clone(),
                             viewer_stream,
                             remote_address,
-                            cert_pem,
-                            key_pem,
+                            tls,
                         ).instrument(span.clone()) => span.in_scope(|| match result {
                             Ok(()) => info!("Session ended"),
                             Err(error) => error!(%error, "Session failed"),
@@ -156,8 +158,7 @@ async fn handle_connection(
     server_handle: Arc<tokio::sync::Mutex<WarpgateServerHandle>>,
     mut viewer: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     remote_address: SocketAddr,
-    cert_pem: String,
-    key_pem: String,
+    tls: PostQuantumPreferringServerConfig,
 ) -> Result<()> {
     // Warpgate owns the viewer socket and the session; `rdp` runs the RDP server state
     // machine over it and terminates TLS toward the viewer.
@@ -172,8 +173,7 @@ async fn handle_connection(
     let (server_side, mut relay_side) = tokio::io::duplex(RELAY_BUFFER_BYTES);
     let mut rdp_done = rdp::run_on_thread(
         server_side,
-        cert_pem,
-        key_pem,
+        tls,
         (DEFAULT_SCREEN_W, DEFAULT_SCREEN_H),
         server_out_tx,
         server_in_rx,

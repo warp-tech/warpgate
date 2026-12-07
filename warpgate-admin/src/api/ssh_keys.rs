@@ -57,6 +57,7 @@ impl From<SshClientKey::Model> for SSHClientKey {
 enum SSHClientKeyKind {
     Ed25519,
     Rsa,
+    MlDsa44Ed25519,
 }
 
 impl From<SSHClientKeyKind> for Algorithm {
@@ -66,6 +67,7 @@ impl From<SSHClientKeyKind> for Algorithm {
             SSHClientKeyKind::Rsa => Self::Rsa {
                 hash: Some(HashAlg::Sha512),
             },
+            SSHClientKeyKind::MlDsa44Ed25519 => Self::MlDsa44Ed25519,
         }
     }
 }

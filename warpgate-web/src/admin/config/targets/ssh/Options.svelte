@@ -3,11 +3,13 @@
     import { Alert, FormGroup, Input } from '@sveltestrap/sveltestrap'
     import {
         api,
+        PostQuantumTargetProtocol,
         type SSHClientKey,
         SshCryptoLevel,
         type Target,
         type TargetOptionsTargetSSHOptions,
     } from 'admin/lib/api'
+    import PostQuantumOverride from 'admin/lib/PostQuantumOverride.svelte'
     import Section from 'admin/lib/Section.svelte'
     import { adminPermissions } from 'admin/lib/store'
     import OnboardingHint from 'common/OnboardingHint.svelte'
@@ -240,4 +242,5 @@
             </option>
         </Input>
     </FormGroup>
+    <PostQuantumOverride protocol={PostQuantumTargetProtocol.Ssh} />
 </Section>

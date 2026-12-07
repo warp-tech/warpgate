@@ -184,8 +184,8 @@ mod tests {
             .await
             .unwrap()
             .skip_audit();
-        let pem = SshHostKeyKind::Ed25519.generate_pem().unwrap();
-        let key = russh::keys::decode_secret_key(&pem, None).unwrap();
+        let openssh_key = SshHostKeyKind::Ed25519.generate_openssh().unwrap();
+        let key = russh::keys::decode_secret_key(&openssh_key, None).unwrap();
         ssh_client_keys::create(
             &db,
             Actor::Admin,

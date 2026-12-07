@@ -24,6 +24,7 @@ use warpgate_core::{
     authorize_for_target, validate_ticket, vet_credential_bearer, wait_for_auth_completion,
 };
 use warpgate_db_entities::{CertificateCredential, CertificateRevocation, Parameters};
+use warpgate_tls::{TlsCryptoLevel, configure_http_tls_connector, set_client_certificate};
 
 use crate::server::client_certs::RequestCertificateExt;
 
@@ -145,6 +146,7 @@ pub async fn authenticate_kubernetes_user(
             &Secret::new(secret.to_owned()),
             client_ip,
             crate::PROTOCOL_NAME,
+            &services.post_quantum_policy().await?,
         )
         .await?
         .map(KubernetesIdentity::Ticket)
@@ -495,6 +497,7 @@ async fn user_for_username(services: &Services, username: &str) -> poem::Result<
 pub async fn create_authenticated_client(
     k8s_options: &TargetKubernetesOptions,
     services: &Services,
+    http1_only: bool,
 ) -> anyhow::Result<reqwest::ClientBuilder> {
     debug!(
         server_url = ?k8s_options.cluster_url,
@@ -504,9 +507,26 @@ pub async fn create_authenticated_client(
     );
 
     let mut client_builder = upstream_client_builder(&k8s_options.cluster_url);
+    if http1_only {
+        client_builder = client_builder.http1_only();
+    }
 
-    if !k8s_options.tls.verify {
+    // This config replaces reqwest's own TLS setup. Certificate checking and
+    // the client certificate must be set on it, not on the builder
+    let mut preconfigured_tls = match k8s_options.tls.crypto_level {
+        TlsCryptoLevel::Normal => None,
+        level @ TlsCryptoLevel::PostQuantumOnly => Some(
+            configure_http_tls_connector(!k8s_options.tls.verify, level, http1_only)
+                .context("setting up TLS for the Kubernetes upstream")?,
+        ),
+    };
+
+    if preconfigured_tls.is_none() && !k8s_options.tls.verify {
         client_builder = client_builder.danger_accept_invalid_certs(true);
+    }
+    // A plain-HTTP cluster URL has no key exchange at all
+    if k8s_options.tls.crypto_level == TlsCryptoLevel::PostQuantumOnly {
+        client_builder = client_builder.https_only(true);
     }
 
     match &k8s_options.auth {
@@ -530,15 +550,24 @@ pub async fn create_authenticated_client(
             // Combine into a single PEM bundle for reqwest::Identity
             let cert_pem = auth.certificate.expose_secret();
             let key_pem = auth.private_key.resolve(&*services.secret_backends).await?;
-            let pem_bundle = format!(
-                "{}\n{}\n",
-                cert_pem.trim_end_matches('\n'),
-                key_pem.expose_secret().trim_end_matches('\n')
-            );
-
-            let identity = reqwest::Identity::from_pem(pem_bundle.as_bytes())
+            if let Some(tls) = &mut preconfigured_tls {
+                set_client_certificate(
+                    tls,
+                    cert_pem.as_bytes(),
+                    key_pem.expose_secret().as_bytes(),
+                )
                 .context("Invalid client certificate/key for Kubernetes upstream")?;
-            client_builder = client_builder.identity(identity);
+            } else {
+                let pem_bundle = format!(
+                    "{}\n{}\n",
+                    cert_pem.trim_end_matches('\n'),
+                    key_pem.expose_secret().trim_end_matches('\n')
+                );
+
+                let identity = reqwest::Identity::from_pem(pem_bundle.as_bytes())
+                    .context("Invalid client certificate/key for Kubernetes upstream")?;
+                client_builder = client_builder.identity(identity);
+            }
         }
         warpgate_common::KubernetesTargetAuth::IamRole(_) => {
             // EKS IAM role authentication: generate a token from the cluster URL
@@ -559,6 +588,10 @@ pub async fn create_authenticated_client(
             );
             client_builder = client_builder.default_headers(headers);
         }
+    }
+
+    if let Some(tls) = preconfigured_tls {
+        client_builder = client_builder.tls_backend_preconfigured(tls);
     }
 
     Ok(client_builder)

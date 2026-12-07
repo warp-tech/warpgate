@@ -10,19 +10,16 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use rustls::ServerConfig;
-use rustls::server::NoClientAuth;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
-use tokio_rustls::TlsAcceptor;
 use tracing::{Instrument, debug, error, info, info_span, warn};
 use warpgate_common::helpers::net::accept_loop;
-use warpgate_common::{ListenEndpoint, TargetVncOptions};
+use warpgate_common::{ListenEndpoint, Protocol, TargetVncOptions};
 use warpgate_core::recordings::DesktopRecorder;
 use warpgate_core::{Services, State, UserSessionStateInit, WarpgateServerHandle};
 use warpgate_desktop_auth::{DesktopAuthOutcome, authenticate, finalize_user_auth};
 use warpgate_desktop_ui as ui;
-use warpgate_tls::{ResolveServerCert, TlsCertificateAndPrivateKey};
+use warpgate_tls::{PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey};
 
 use self::bridge::{run_proxy_session, wait_for_backend_size};
 use self::hold_screen::{collect_additional_credentials, render_while, show_banner};
@@ -43,15 +40,10 @@ pub async fn bind_server(
     proxy_protocol: bool,
     certificate_and_key: TlsCertificateAndPrivateKey,
 ) -> Result<BoxFuture<'static, Result<()>>> {
-    let tls_config = ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_client_cert_verifier(Arc::new(NoClientAuth))
-    .with_cert_resolver(Arc::new(ResolveServerCert(Arc::new(
-        certificate_and_key.into(),
-    ))));
-    let tls_config = Arc::new(tls_config);
+    let tls_config = PostQuantumPreferringServerConfig::with_single_certificate(
+        certificate_and_key,
+        services.post_quantum_required_for_clients(Protocol::Vnc),
+    )?;
 
     let listener = address.tcp_accept_stream().await?;
 
@@ -122,7 +114,7 @@ async fn handle_connection(
     services: Services,
     server_handle: Arc<tokio::sync::Mutex<WarpgateServerHandle>>,
     stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    tls_config: Arc<ServerConfig>,
+    tls_config: PostQuantumPreferringServerConfig,
     remote_address: SocketAddr,
 ) -> Result<()> {
     let Some(session) = negotiate_and_authorize(
@@ -149,10 +141,13 @@ async fn negotiate_and_authorize(
     mut stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     services: &Services,
     server_handle: &Arc<tokio::sync::Mutex<WarpgateServerHandle>>,
-    tls_config: Arc<ServerConfig>,
+    tls_config: PostQuantumPreferringServerConfig,
     remote_address: SocketAddr,
 ) -> Result<Option<Box<ProxySession>>> {
-    let allow_apple_dh = services.config.lock().await.store.vnc.enable_ard_auth;
+    // Apple's Diffie-Hellman authentication runs without TLS and has no
+    // post-quantum key exchange
+    let allow_apple_dh = services.config.lock().await.store.vnc.enable_ard_auth
+        && !tls_config.post_quantum_required().await?;
 
     // ProtocolVersion + security-type negotiation, then branch per chosen type to get
     // the (possibly TLS-upgraded) viewer stream and the credentials it carries.
@@ -160,10 +155,7 @@ async fn negotiate_and_authorize(
         match server_negotiate_security(&mut stream, allow_apple_dh).await? {
             SecurityType::VeNCrypt => {
                 server_vencrypt_sub_negotiate(&mut stream).await?;
-                let mut tls = TlsAcceptor::from(tls_config)
-                    .accept(stream)
-                    .await
-                    .context("TLS handshake")?;
+                let mut tls = tls_config.accept(stream).await.context("TLS handshake")?;
                 let (username, password) = server_read_plain_credentials(&mut tls).await?;
                 (Box::new(tls), username, password)
             }

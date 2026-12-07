@@ -116,15 +116,7 @@ pub async fn run(
 
     let (connection_result, framed) = within_deadline(
         DESKTOP_HANDSHAKE_TIMEOUT,
-        Box::pin(connect(
-            config,
-            options.host.clone(),
-            options.port,
-            options.verify_tls,
-            options.tls_security,
-            options.kdc_url.clone().filter(|url| !url.is_empty()),
-            clipboard.backend(),
-        )),
+        Box::pin(connect(config, &options, clipboard.backend())),
     )
     .await?;
 
@@ -947,21 +939,21 @@ impl GraphicsPipelineHandler for GraphicsPipelineOutput {
 
 async fn connect(
     config: connector::Config,
-    server_name: String,
-    port: u16,
-    verify_tls: bool,
-    tls_security: warpgate_common::RdpTlsSecurity,
-    kdc_url: Option<String>,
+    options: &TargetRdpOptions,
     clipboard: TextClipboard<ClientClipboardSink>,
 ) -> Result<(ConnectionResult, Framed), DesktopConnectionError> {
+    let server_name = options.host.clone();
     // Without a Kerberos config IronRDP runs CredSSP over NTLM only.
-    let kerberos_config = kdc_url
+    let kerberos_config = options
+        .kdc_url
+        .clone()
+        .filter(|url| !url.is_empty())
         .map(|url| KerberosConfig::new(Some(url), config.client_name.clone()))
         .transpose()
         .map_err(|error| connector_error("kerberos_config", error))?;
 
     let tcp_stream = within_deadline(DESKTOP_CONNECT_TIMEOUT, async {
-        TcpStream::connect((server_name.as_str(), port))
+        TcpStream::connect((server_name.as_str(), options.port))
             .await
             .map_err(DesktopConnectionError::Io)
     })
@@ -997,8 +989,9 @@ async fn connect(
     let (upgraded_stream, server_public_key) = tls::upgrade(
         initial_stream,
         server_name.clone(),
-        verify_tls,
-        tls_security,
+        options.verify_tls,
+        options.tls_security,
+        options.crypto_level.unwrap_or_default(),
     )
     .await
     .map_err(DesktopConnectionError::Tls)?;

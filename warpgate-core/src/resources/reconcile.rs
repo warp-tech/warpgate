@@ -541,7 +541,9 @@ mod tests {
     #[async_trait::async_trait]
     impl SecretResolver for Keys {
         async fn resolve(&self, _: &SecretRef) -> Result<Secret<String>, SecretError> {
-            Ok(Secret::new(SshHostKeyKind::Ed25519.generate_pem().unwrap()))
+            Ok(Secret::new(
+                SshHostKeyKind::Ed25519.generate_openssh().unwrap(),
+            ))
         }
     }
 
@@ -782,11 +784,11 @@ mod tests {
     #[tokio::test]
     async fn a_renamed_client_key_keeps_its_row_and_its_targets() {
         let db = db().await;
-        let pem = SshHostKeyKind::Ed25519.generate_pem().unwrap();
+        let openssh_key = SshHostKeyKind::Ed25519.generate_openssh().unwrap();
         let fileset = |label: &str| {
             resources(&format!(
                 "apiVersion: warpgate/v1\nkind: SshClientKey\nmetadata: {{name: {label}}}\n\
-                 spec: {{private_key: {pem:?}}}\n---\n\
+                 spec: {{private_key: {openssh_key:?}}}\n---\n\
                  apiVersion: warpgate/v1\nkind: Target\nmetadata: {{name: web}}\n\
                  spec: {{options: {{ssh: {{host: h, auth: {{kind: publickey, key_id: {label}}}}}}}}}\n"
             ))

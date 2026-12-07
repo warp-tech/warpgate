@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use data_encoding::HEXLOWER;
 use data_url::DataUrl;
 use poem_openapi::{Enum, Object, Union};
-use sea_orm::FromJsonQueryResult;
 use sea_orm::entity::prelude::*;
+use sea_orm::{FromJsonQueryResult, QuerySelect};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -13,8 +13,8 @@ use warpgate_aws::S3StorageConfig;
 use warpgate_azure::AzureBlobConfig;
 use warpgate_common::auth::CredentialKind;
 use warpgate_common::{
-    MaybeSecretRef, PasswordPolicy, Protocol, StoredSecret, StoredSecrets, UserAuthCredential,
-    UserRequireCredentialsPolicy,
+    MaybeSecretRef, PasswordPolicy, PostQuantumPolicy, Protocol, ProtocolSet, SshHostKeyKind,
+    StoredSecret, StoredSecrets, UserAuthCredential, UserRequireCredentialsPolicy,
 };
 
 #[derive(Debug, PartialEq, Eq, Serialize, Clone, Copy, Enum, EnumIter, DeriveActiveEnum)]
@@ -295,6 +295,7 @@ pub struct Model {
     pub ssh_client_auth_password: bool,
     pub ssh_client_auth_keyboard_interactive: bool,
     pub ssh_host_key_verification: SshHostKeyVerificationMode,
+    pub ssh_post_quantum_host_key_enabled: bool,
     pub password_login_mode: PasswordLoginMode,
     pub mfa_enforcement: MfaEnforcement,
     pub mfa_policy_exempt_sso_users: bool,
@@ -337,6 +338,10 @@ pub struct Model {
     #[sea_orm(column_type = "Text")]
     pub banner: String,
     pub web_clients_enabled: bool,
+    #[sea_orm(column_type = "Json", nullable)]
+    pub post_quantum_only_clients: Option<ProtocolSet>,
+    #[sea_orm(column_type = "Json", nullable)]
+    pub post_quantum_only_targets: Option<ProtocolSet>,
     pub analytics_consent: AnalyticsConsent,
     pub analytics_normal: bool,
     pub analytics_instance_id: String,
@@ -367,6 +372,8 @@ pub struct Model {
     #[sea_orm(column_type = "Text")]
     pub ssh_host_key_rsa: StoredSecret,
     #[sea_orm(column_type = "Text")]
+    pub ssh_host_key_mldsa44_ed25519: StoredSecret,
+    #[sea_orm(column_type = "Text")]
     pub logo: Option<String>, // data URI
     /// Where the GitOps provider syncs from; `None` turns syncing off
     #[sea_orm(column_type = "Json", nullable)]
@@ -383,7 +390,32 @@ pub struct Model {
     pub gitops_prune: bool,
 }
 
+impl Column {
+    pub const fn ssh_host_key(kind: SshHostKeyKind) -> Self {
+        match kind {
+            SshHostKeyKind::Ed25519 => Self::SshHostKeyEd25519,
+            SshHostKeyKind::Rsa => Self::SshHostKeyRsa,
+            SshHostKeyKind::MlDsa44Ed25519 => Self::SshHostKeyMldsa44Ed25519,
+        }
+    }
+}
+
 impl Model {
+    pub fn post_quantum_policy(&self) -> PostQuantumPolicy {
+        post_quantum_policy(
+            self.post_quantum_only_clients.clone(),
+            self.post_quantum_only_targets.clone(),
+        )
+    }
+
+    pub const fn ssh_host_key(&self, kind: SshHostKeyKind) -> &StoredSecret {
+        match kind {
+            SshHostKeyKind::Ed25519 => &self.ssh_host_key_ed25519,
+            SshHostKeyKind::Rsa => &self.ssh_host_key_rsa,
+            SshHostKeyKind::MlDsa44Ed25519 => &self.ssh_host_key_mldsa44_ed25519,
+        }
+    }
+
     /// The parsed storage config. Errors (rather than falling back) if the stored
     /// value can't be deserialized, so a corrupt config surfaces instead of
     /// silently reverting to disk.
@@ -502,11 +534,35 @@ impl Entity {
     /// The single parameters row. Migration m00027 creates it and the later
     /// migrations fill it in, so it exists on every migrated database.
     pub async fn get(db: &DatabaseConnection) -> Result<Model, DbErr> {
-        Self::find().one(db).await?.ok_or_else(|| {
-            DbErr::RecordNotFound(
-                "the parameters row is missing; run the database migrations".into(),
-            )
-        })
+        Self::find().one(db).await?.ok_or_else(missing_row)
+    }
+
+    /// Reads only the policy columns, for frequent readers. The full row
+    /// includes the logo and the host keys
+    pub async fn post_quantum_policy(db: &DatabaseConnection) -> Result<PostQuantumPolicy, DbErr> {
+        let (clients, targets) = Self::find()
+            .select_only()
+            .column(Column::PostQuantumOnlyClients)
+            .column(Column::PostQuantumOnlyTargets)
+            .into_tuple()
+            .one(db)
+            .await?
+            .ok_or_else(missing_row)?;
+        Ok(post_quantum_policy(clients, targets))
+    }
+}
+
+fn missing_row() -> DbErr {
+    DbErr::RecordNotFound("the parameters row is missing; run the database migrations".into())
+}
+
+fn post_quantum_policy(
+    clients: Option<ProtocolSet>,
+    targets: Option<ProtocolSet>,
+) -> PostQuantumPolicy {
+    PostQuantumPolicy {
+        clients: clients.unwrap_or_default(),
+        targets: targets.unwrap_or_default(),
     }
 }
 
@@ -549,6 +605,7 @@ mod tests {
             ssh_client_auth_password: true,
             ssh_client_auth_keyboard_interactive: true,
             ssh_host_key_verification: SshHostKeyVerificationMode::Prompt,
+            ssh_post_quantum_host_key_enabled: true,
             password_login_mode: PasswordLoginMode::Enabled,
             mfa_enforcement: MfaEnforcement::Off,
             mfa_policy_exempt_sso_users: false,
@@ -590,6 +647,8 @@ mod tests {
             lp_preauth_timeout_seconds: 0,
             banner: "".into(),
             web_clients_enabled: true,
+            post_quantum_only_clients: None,
+            post_quantum_only_targets: None,
             analytics_consent: AnalyticsConsent::Undecided,
             analytics_normal: false,
             analytics_instance_id: "".into(),
@@ -603,6 +662,7 @@ mod tests {
             retiring_key_fp: None,
             ssh_host_key_ed25519: StoredSecret::default(),
             ssh_host_key_rsa: StoredSecret::default(),
+            ssh_host_key_mldsa44_ed25519: StoredSecret::default(),
             logo: None,
             gitops_source: None,
             gitops_sync_interval_seconds: None,
