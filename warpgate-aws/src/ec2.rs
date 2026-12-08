@@ -21,6 +21,7 @@ pub struct Ec2InstanceInfo {
 
 /// Detect if running on EC2 by querying the IMDS endpoint with a 1s timeout.
 pub async fn is_running_on_ec2() -> bool {
+    #[allow(clippy::disallowed_methods)] // IMDS is plain HTTP on a link-local address
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(1))
         .build()
@@ -90,7 +91,7 @@ async fn find_instance_in_region(
         aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region),
         crypto_level,
     )
-    .await?;
+    .await;
     let client = aws_sdk_ec2::Client::new(&config);
 
     // Try private IP first, then public IP
@@ -134,7 +135,7 @@ async fn list_all_regions(crypto_level: TlsCryptoLevel) -> Result<Vec<String>, A
         aws_config::defaults(aws_config::BehaviorVersion::latest()),
         crypto_level,
     )
-    .await?;
+    .await;
     let client = aws_sdk_ec2::Client::new(&config);
 
     let output = client
@@ -165,7 +166,7 @@ pub async fn send_ssh_public_key(
         aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region_obj),
         crypto_level,
     )
-    .await?;
+    .await;
 
     let client = aws_sdk_ec2instanceconnect::Client::new(&config);
     client

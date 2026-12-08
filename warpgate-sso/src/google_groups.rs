@@ -1,7 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use openidconnect::reqwest;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 

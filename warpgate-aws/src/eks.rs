@@ -23,7 +23,7 @@ pub async fn find_eks_cluster_by_url(
         aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region),
         crypto_level,
     )
-    .await?;
+    .await;
     let client = aws_sdk_eks::Client::new(&config);
 
     let clusters = client
@@ -60,6 +60,7 @@ pub async fn find_eks_cluster_by_url(
 ///
 /// This produces a token in the format `k8s-aws-v1.<base64url(presigned_url)>`,
 /// compatible with the `aws-iam-authenticator` / EKS token exchange.
+pub async fn generate_eks_token(
     cluster_name: &str,
     region: &str,
     crypto_level: TlsCryptoLevel,
@@ -78,7 +79,7 @@ pub async fn find_eks_cluster_by_url(
         aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region_obj),
         crypto_level,
     )
-    .await?;
+    .await;
 
     let credentials = config
         .credentials_provider()

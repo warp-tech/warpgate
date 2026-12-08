@@ -618,6 +618,7 @@ pub(super) fn upstream_client_builder(cluster_url: &str) -> reqwest::ClientBuild
     // Never follow untrusted redirects. Responses pass through still encoded:
     // reqwest's gzip decoder stops after the first gzip member, and Kubernetes
     // (WatchListCompression) gzips a WatchList response as one member per flush.
+    #[allow(clippy::disallowed_methods)] // `create_authenticated_client` sets its TLS
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_gzip()

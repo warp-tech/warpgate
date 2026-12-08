@@ -11,7 +11,7 @@ use warpgate_common::{AdminPermission, PostQuantumService, Secret, UserId, Warpg
 use warpgate_common_http::errors::bad_request;
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
 use warpgate_db_entities::{LdapServer, Parameters};
-use warpgate_ldap::LdapUsernameAttribute;
+use warpgate_ldap::{LdapTls, LdapUsernameAttribute};
 use warpgate_tls::{TlsCryptoLevel, TlsMode};
 
 use super::AdminContext;
@@ -42,14 +42,13 @@ async fn connection_config(
         port: port as u16,
         bind_dn: bind_dn.into(),
         bind_password,
-        tls_mode,
+        tls: LdapTls::new(tls_mode, ldap_crypto_level(admin).await?),
         tls_verify,
         base_dns: vec![],
         user_filter: String::new(),
         username_attribute: LdapUsernameAttribute::Cn,
         ssh_key_attribute: String::new(),
         uuid_attribute: None,
-        crypto_level: ldap_crypto_level(admin).await?,
     })
 }
 

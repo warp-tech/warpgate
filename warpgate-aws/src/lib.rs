@@ -24,11 +24,11 @@ pub use s3::{
 async fn load_config(
     mut loader: aws_config::ConfigLoader,
     crypto_level: TlsCryptoLevel,
-) -> Result<aws_config::SdkConfig, AwsError> {
-    if let Some(client) = http_client::http_client(crypto_level)? {
+) -> aws_config::SdkConfig {
+    if let Some(client) = http_client::http_client(crypto_level) {
         loader = loader.http_client(client);
     }
-    Ok(Box::pin(loader.load()).await)
+    Box::pin(loader.load()).await
 }
 
 /// Cached EC2 detection result

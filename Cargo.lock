@@ -6098,7 +6098,6 @@ dependencies = [
  "getrandom 0.2.17",
  "http",
  "rand 0.8.8",
- "reqwest 0.12.28",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -7779,7 +7778,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
- "futures-util",
  "h2",
  "http",
  "http-body",
@@ -7791,23 +7789,17 @@ dependencies = [
  "log",
  "percent-encoding",
  "pin-project-lite",
- "rustls",
- "rustls-native-certs",
- "rustls-pki-types",
  "serde",
  "serde_json",
  "serde_urlencoded",
  "sync_wrapper",
  "tokio",
- "tokio-rustls",
- "tokio-util",
  "tower",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm-streams 0.4.2",
  "web-sys",
 ]
 
@@ -7841,6 +7833,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -7851,7 +7844,7 @@ dependencies = [
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm-streams 0.5.0",
+ "wasm-streams",
  "web-sys",
 ]
 
@@ -10621,7 +10614,6 @@ dependencies = [
  "http",
  "poem-openapi",
  "reqwest 0.13.5",
- "rustls",
  "serde",
  "thiserror 2.0.21",
  "tokio",
@@ -10636,6 +10628,7 @@ dependencies = [
 name = "warpgate-azure"
 version = "0.30.3"
 dependencies = [
+ "async-trait",
  "azure_core",
  "azure_identity",
  "azure_storage_blob",
@@ -10916,6 +10909,7 @@ dependencies = [
  "data-encoding",
  "gix",
  "poem-openapi",
+ "reqwest 0.13.5",
  "saphyr",
  "saphyr-parser",
  "schemars 1.2.3",
@@ -11122,6 +11116,7 @@ dependencies = [
  "ironrdp-tokio",
  "libz-sys",
  "openssl",
+ "reqwest 0.13.5",
  "rustls",
  "tokio",
  "tokio-openssl",
@@ -11221,7 +11216,6 @@ name = "warpgate-secrets-vault"
 version = "0.31.1"
 dependencies = [
  "async-trait",
- "reqwest 0.13.5",
  "rustls",
  "serde",
  "serde_json",
@@ -11243,7 +11237,7 @@ dependencies = [
  "jsonwebtoken",
  "openidconnect",
  "rcgen",
- "reqwest 0.12.28",
+ "reqwest 0.13.5",
  "rustls",
  "schemars 1.2.3",
  "serde",
@@ -11263,6 +11257,7 @@ dependencies = [
  "bytes",
  "poem",
  "poem-openapi",
+ "reqwest 0.13.5",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
@@ -11430,19 +11425,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "wasm-streams"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15053d8d85c7eccdbefef60f06769760a563c7f0a9d6902a13d35c7800b0ad65"
-dependencies = [
- "futures-util",
- "js-sys",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]

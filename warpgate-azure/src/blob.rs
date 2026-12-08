@@ -1,8 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use azure_core::credentials::{Secret, TokenCredential};
-use azure_core::http::{ClientOptions, RequestContent, Transport};
+use azure_core::http::{
+    AsyncRawResponse, ClientOptions, HttpClient, Request, RequestContent, Transport,
+};
 use azure_core::time::OffsetDateTime;
 use azure_identity::{
     ClientAssertionCredentialOptions, ClientSecretCredential, ClientSecretCredentialOptions,
@@ -24,7 +27,7 @@ use tokio::sync::RwLock;
 use tracing::error;
 use warpgate_common::StoredSecret;
 use warpgate_common::helpers::object_key;
-use warpgate_tls::{TlsCryptoLevel, configure_http_tls_override};
+use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder, is_credential_endpoint};
 
 use crate::AzureError;
 
@@ -221,24 +224,47 @@ fn checked_service_url(url: &str) -> Result<azure_core::http::Url, AzureError> {
     Ok(url)
 }
 
-/// The SDK's own HTTP client at `crypto_level`. Managed identity reaches IMDS
-/// over plain HTTP, so it is not limited to HTTPS
-fn client_options(crypto_level: TlsCryptoLevel) -> Result<ClientOptions, AzureError> {
-    let Some(tls) = configure_http_tls_override(false, crypto_level, false)
-        .map_err(|e| AzureError::Config(format!("TLS setup: {e}")))?
-    else {
-        return Ok(ClientOptions::default());
-    };
+/// Refuses plain HTTP to anything but a credential endpoint. Managed identity
+/// fetches its token from one
+#[derive(Debug)]
+struct PostQuantumHttpClient(reqwest::Client);
+
+#[async_trait]
+impl HttpClient for PostQuantumHttpClient {
+    async fn execute_request(&self, request: &Request) -> azure_core::Result<AsyncRawResponse> {
+        let url = request.url();
+        if url.scheme() != "https" && !url.host_str().is_some_and(is_credential_endpoint) {
+            return Err(azure_core::Error::with_message(
+                azure_core::error::ErrorKind::Other,
+                format!("the post-quantum policy refuses the plain-text endpoint {url}"),
+            ));
+        }
+        self.0.execute_request(request).await
+    }
+}
+
+/// `None` keeps the SDK's HTTP client
+fn post_quantum_http_client(
+    crypto_level: TlsCryptoLevel,
+) -> Result<Option<PostQuantumHttpClient>, AzureError> {
+    if crypto_level == TlsCryptoLevel::Normal {
+        return Ok(None);
+    }
     // The timeouts and redirect policy of the SDK's default client
-    let client = reqwest::Client::builder()
+    let client = http_client_builder(false, crypto_level, UnencryptedHttp::Allow)
+        .map_err(|e| AzureError::Config(format!("TLS setup: {e}")))?
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::none())
-        .tls_backend_preconfigured(tls)
         .build()
         .map_err(|e| AzureError::Config(format!("HTTP client: {e}")))?;
+    Ok(Some(PostQuantumHttpClient(client)))
+}
+
+fn client_options(crypto_level: TlsCryptoLevel) -> Result<ClientOptions, AzureError> {
     Ok(ClientOptions {
-        transport: Some(Transport::new(Arc::new(client))),
+        transport: post_quantum_http_client(crypto_level)?
+            .map(|client| Transport::new(Arc::new(client))),
         ..Default::default()
     })
 }
@@ -564,6 +590,19 @@ fn block_id(index: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_plain_text_request_to_another_host_is_refused() {
+        let client = post_quantum_http_client(TlsCryptoLevel::PostQuantumOnly)
+            .unwrap()
+            .unwrap();
+        let request = Request::new(
+            "http://acct.blob.core.windows.net/".parse().unwrap(),
+            azure_core::http::Method::Get,
+        );
+        let error = client.execute_request(&request).await.err().unwrap();
+        assert!(error.to_string().contains("plain-text"), "{error}");
+    }
 
     fn config(endpoint: Option<&str>) -> AzureBlobConfig {
         AzureBlobConfig {

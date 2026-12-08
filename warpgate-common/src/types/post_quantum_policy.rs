@@ -200,4 +200,15 @@ mod tests {
             assert_eq!(stored, ProtocolSet::default(), "{not_a_list}");
         }
     }
+
+    /// A stored name that matches no variant is skipped. That removes the
+    /// service's requirement
+    #[test]
+    fn stored_service_names_are_fixed() {
+        let all: ServiceSet = PostQuantumService::iter().collect();
+        assert_eq!(
+            serde_json::to_string(&all).unwrap(),
+            r#"["Ldap","Sso","SecretBackends","RecordingStorage","Aws","Gitops"]"#
+        );
+    }
 }

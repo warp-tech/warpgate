@@ -46,7 +46,6 @@ data-encoding.workspace = true
 http.workspace = true
 poem-openapi.workspace = true
 reqwest.workspace = true
-rustls.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

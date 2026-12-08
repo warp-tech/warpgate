@@ -1,5 +1,6 @@
 mod cert;
 mod error;
+mod http_client;
 mod maybe_tls_stream;
 mod mode;
 mod rustls_helpers;
@@ -7,6 +8,7 @@ mod rustls_root_certs;
 
 pub use cert::*;
 pub use error::*;
+pub use http_client::{UnencryptedHttp, http_client_builder, is_credential_endpoint};
 pub use maybe_tls_stream::{
     ClientTlsStream, MaybeTlsStream, MaybeTlsStreamError, PrefixedStream, ServerTlsStream,
     UpgradableStream,

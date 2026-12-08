@@ -9,41 +9,32 @@ use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
 use aws_smithy_runtime_api::client::result::ConnectorError;
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponents;
 use aws_smithy_types::body::SdkBody;
-use rustls::ClientConfig;
-use warpgate_tls::{TlsCryptoLevel, configure_http_tls_override};
-
-use crate::AwsError;
+use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder, is_credential_endpoint};
 
 /// An SDK HTTP client restricted to `crypto_level`. `None` keeps the SDK's
 /// own client
-pub(crate) fn http_client(
-    crypto_level: TlsCryptoLevel,
-) -> Result<Option<SharedHttpClient>, AwsError> {
-    let tls = configure_http_tls_override(false, crypto_level, false)
-        .map_err(|e| AwsError::Other(Box::new(e)))?;
-    Ok(tls.map(|tls| {
-        SharedHttpClient::new(ReqwestHttpClient {
-            tls,
+pub(crate) fn http_client(crypto_level: TlsCryptoLevel) -> Option<SharedHttpClient> {
+    match crypto_level {
+        TlsCryptoLevel::Normal => None,
+        TlsCryptoLevel::PostQuantumOnly => Some(SharedHttpClient::new(PostQuantumHttpClient {
             connector: Arc::default(),
-        })
-    }))
+        })),
+    }
 }
 
 type Timeouts = (Option<Duration>, Option<Duration>);
 
 /// The SDK's own client builds its TLS from a crypto provider of its choice,
 /// which can't be restricted to post-quantum groups. This one sends requests
-/// through reqwest with Warpgate's TLS setup. IMDS is plain HTTP, so it is not
-/// limited to HTTPS
+/// through reqwest with Warpgate's TLS setup
 #[derive(Debug)]
-struct ReqwestHttpClient {
-    tls: ClientConfig,
+struct PostQuantumHttpClient {
     /// The SDK asks for a connector for every request. Reusing it keeps the
     /// connection pool
     connector: Arc<Mutex<Option<(Timeouts, SharedHttpConnector)>>>,
 }
 
-impl HttpClient for ReqwestHttpClient {
+impl HttpClient for PostQuantumHttpClient {
     fn http_connector(
         &self,
         settings: &HttpConnectorSettings,
@@ -60,25 +51,41 @@ impl HttpClient for ReqwestHttpClient {
             return connector.clone();
         }
 
-        let mut builder = reqwest::Client::builder().tls_backend_preconfigured(self.tls.clone());
-        if let Some(timeout) = timeouts.0 {
-            builder = builder.connect_timeout(timeout);
-        }
-        if let Some(timeout) = timeouts.1 {
-            builder = builder.read_timeout(timeout);
-        }
-        let connector =
-            SharedHttpConnector::new(ReqwestConnector(builder.build().map_err(|e| e.to_string())));
+        let connector = SharedHttpConnector::new(PostQuantumConnector(
+            build_client(timeouts).map_err(|e| e.to_string()),
+        ));
         *cached = Some((timeouts, connector.clone()));
         connector
     }
 }
 
-/// A client that could not be built fails every request with the reason
-#[derive(Debug)]
-struct ReqwestConnector(Result<reqwest::Client, String>);
+/// The SDK expects a client that follows no redirects. A proxy from the
+/// environment would receive the plain HTTP credential requests
+fn build_client(
+    (connect_timeout, read_timeout): Timeouts,
+) -> Result<reqwest::Client, Box<dyn std::error::Error>> {
+    let mut builder = http_client_builder(
+        false,
+        TlsCryptoLevel::PostQuantumOnly,
+        UnencryptedHttp::Allow,
+    )?
+    .redirect(reqwest::redirect::Policy::none())
+    .no_proxy();
+    if let Some(timeout) = connect_timeout {
+        builder = builder.connect_timeout(timeout);
+    }
+    if let Some(timeout) = read_timeout {
+        builder = builder.read_timeout(timeout);
+    }
+    Ok(builder.build()?)
+}
 
-impl HttpConnector for ReqwestConnector {
+/// Refuses plain HTTP to anything but a credential endpoint. A client that
+/// could not be built fails every request with the reason
+#[derive(Debug)]
+struct PostQuantumConnector(Result<reqwest::Client, String>);
+
+impl HttpConnector for PostQuantumConnector {
     fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
         let client = self.0.clone();
         HttpConnectorFuture::new(async move {
@@ -87,6 +94,13 @@ impl HttpConnector for ReqwestConnector {
                 .try_into_http1x()
                 .map_err(|e| ConnectorError::user(e.into()))?
                 .map(reqwest::Body::wrap);
+            let uri = request.uri();
+            if uri.scheme_str() != Some("https") && !uri.host().is_some_and(is_credential_endpoint)
+            {
+                return Err(ConnectorError::user(
+                    format!("the post-quantum policy refuses the plain-text endpoint {uri}").into(),
+                ));
+            }
             let request =
                 reqwest::Request::try_from(request).map_err(|e| ConnectorError::user(e.into()))?;
             let response = client.execute(request).await.map_err(connector_error)?;
@@ -115,6 +129,22 @@ mod tests {
 
     use super::*;
 
+    fn connector() -> PostQuantumConnector {
+        PostQuantumConnector(build_client((None, None)).map_err(|e| e.to_string()))
+    }
+
+    #[tokio::test]
+    async fn a_plain_text_request_to_another_host_is_refused() {
+        let request = http::Request::get("http://minio.example.com:9000/bucket")
+            .body(SdkBody::empty())
+            .unwrap();
+        let error = connector()
+            .call(HttpRequest::try_from(request).unwrap())
+            .await
+            .unwrap_err();
+        assert!(error.is_user(), "{error}");
+    }
+
     #[tokio::test]
     async fn the_connector_sends_the_body_and_streams_the_response() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -135,14 +165,7 @@ mod tests {
         let request = http::Request::put(format!("http://{address}/object"))
             .body(SdkBody::from("payload"))
             .unwrap();
-        let tls = configure_http_tls_override(false, TlsCryptoLevel::PostQuantumOnly, false)
-            .unwrap()
-            .unwrap();
-        let client = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls)
-            .build()
-            .unwrap();
-        let response = ReqwestConnector(Ok(client))
+        let response = connector()
             .call(HttpRequest::try_from(request).unwrap())
             .await
             .unwrap();

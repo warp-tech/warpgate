@@ -6,6 +6,7 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
+async-trait.workspace = true
 # Default features carry the reqwest-backed HTTP client. Turning them off still
 # compiles, and then panics on the first request with "the reqwest feature is
 # required to use the default HTTP client" -- a runtime failure on a tokio

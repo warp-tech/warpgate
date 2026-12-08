@@ -14,15 +14,15 @@ use openidconnect::{
     HttpClientError, IdToken, IdTokenClaims, IdTokenFields, LogoutRequest, Nonce,
     OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, PostLogoutRedirectUrl,
     ProviderMetadataWithLogout, RedirectUrl, RequestTokenError, Scope, StandardErrorResponse,
-    StandardTokenResponse, TokenResponse, UserInfoClaims, UserInfoError, reqwest,
+    StandardTokenResponse, TokenResponse, UserInfoClaims, UserInfoError,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
-use warpgate_tls::{TlsCryptoLevel, configure_http_tls_override};
+use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder};
 
 use crate::config::SsoInternalProviderConfig;
 use crate::request::SsoLoginRequest;
-use crate::{BackchannelLogout, SsoError, discover_metadata, refresh_metadata};
+use crate::{BackchannelLogout, HttpClient, SsoError, discover_metadata, refresh_metadata};
 
 /// A single entry in a group-style claim: a bare string, or an object with a
 /// stable group ID and a human-readable name. SCIM (RFC 7643) calls them
@@ -137,7 +137,7 @@ pub struct SsoResult {
 
 pub struct SsoClient {
     config: SsoInternalProviderConfig,
-    http_client: reqwest::Client,
+    http_client: HttpClient,
 }
 
 /// Extract the `iss` claim from a raw JWT **without** verifying its signature.
@@ -228,7 +228,7 @@ fn client_from_metadata(
 
 async fn make_client(
     config: &SsoInternalProviderConfig,
-    http_client: &reqwest::Client,
+    http_client: &HttpClient,
 ) -> Result<WarpgateClient, SsoError> {
     client_from_metadata(config, discover_metadata(config, http_client).await?)
 }
@@ -238,13 +238,14 @@ impl SsoClient {
         config: SsoInternalProviderConfig,
         crypto_level: TlsCryptoLevel,
     ) -> Result<Self, SsoError> {
-        let mut http_client = reqwest::ClientBuilder::new();
-        if let Some(tls) = configure_http_tls_override(false, crypto_level, false)? {
-            http_client = http_client.use_preconfigured_tls(tls).https_only(true);
-        }
+        // Discovery validated the endpoints, and a redirect goes to another
+        // one. A 307 would resend the client secret there
+        let http_client = http_client_builder(false, crypto_level, UnencryptedHttp::Refuse)?
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
         Ok(Self {
             config,
-            http_client: http_client.build()?,
+            http_client: HttpClient::new(http_client),
         })
     }
 
@@ -253,7 +254,7 @@ impl SsoClient {
     }
 
     pub(crate) const fn http_client(&self) -> &reqwest::Client {
-        &self.http_client
+        self.http_client.inner()
     }
 
     /// Run `verify` against `metadata` and retry once with refreshed metadata if the token is signed with unknown (rotated) key

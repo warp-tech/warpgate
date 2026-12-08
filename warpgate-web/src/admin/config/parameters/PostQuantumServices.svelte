@@ -9,14 +9,14 @@
 
     let { services = $bindable() }: Props = $props()
 
-    const SERVICES: [PostQuantumService, string][] = [
-        [PostQuantumService.Ldap, 'LDAP'],
-        [PostQuantumService.Sso, 'SSO providers'],
-        [PostQuantumService.SecretBackends, 'Secret backends'],
-        [PostQuantumService.RecordingStorage, 'Recording storage'],
-        [PostQuantumService.Aws, 'AWS APIs'],
-        [PostQuantumService.Gitops, 'GitOps'],
-    ]
+    const SERVICE_LABELS: Record<PostQuantumService, string> = {
+        [PostQuantumService.Ldap]: 'LDAP',
+        [PostQuantumService.Sso]: 'SSO providers',
+        [PostQuantumService.SecretBackends]: 'Secret backends',
+        [PostQuantumService.RecordingStorage]: 'Recording storage',
+        [PostQuantumService.Aws]: 'AWS APIs',
+        [PostQuantumService.Gitops]: 'GitOps',
+    }
 </script>
 
 <table class="table table-sm align-middle w-auto mb-2">
@@ -31,7 +31,8 @@
         </tr>
     </thead>
     <tbody>
-        {#each SERVICES as [service, label] (service)}
+        {#each Object.values(PostQuantumService) as service (service)}
+            {@const label = SERVICE_LABELS[service]}
             <tr>
                 <th scope="row" class="fw-normal pe-5">{label}</th>
                 <td>

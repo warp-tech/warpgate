@@ -21,7 +21,7 @@ pub async fn generate_rds_auth_token(
         aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region),
         crypto_level,
     )
-    .await?;
+    .await;
 
     let generator = AuthTokenGenerator::new(
         aws_sdk_rds::auth_token::Config::builder()

@@ -479,6 +479,7 @@ pub struct TargetRdpOptions {
     /// or a KDC proxy `https://` URL. When set, CredSSP negotiates Kerberos (falling
     /// back to NTLM), which accounts barred from NTLM (Protected Users) require.
     /// The target host must then be a name matching its `TERMSRV/` SPN, not an IP.
+    /// A post-quantum only crypto level refuses every KDC except an `https://` proxy.
     #[serde(default)]
     #[oai(validator(max_length = 2048, pattern = r"^$|^(tcp|udp|https?)://.+"))]
     #[schemars(length(max = 2048), pattern(r"^$|^(tcp|udp|https?)://.+"))]

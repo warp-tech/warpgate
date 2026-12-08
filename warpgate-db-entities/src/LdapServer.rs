@@ -47,7 +47,7 @@ impl Model {
             port: self.port as u16,
             bind_dn: self.bind_dn.clone(),
             bind_password: self.bind_password.clone(),
-            tls_mode: TlsMode::from(self.tls_mode.as_str()),
+            tls: warpgate_ldap::LdapTls::new(TlsMode::from(self.tls_mode.as_str()), crypto_level),
             tls_verify: self.tls_verify,
             base_dns,
             user_filter: self.user_filter.clone(),
@@ -62,7 +62,6 @@ impl Model {
             } else {
                 Some(self.uuid_attribute.clone())
             },
-            crypto_level,
         })
     }
 }

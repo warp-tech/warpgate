@@ -137,6 +137,7 @@ async fn maybe_report_once(db: &DatabaseConnection) -> Result<()> {
 
     let properties = build_properties(db, normal).await?;
 
+    #[allow(clippy::disallowed_methods)] // not covered by the post-quantum policy
     let client = reqwest::Client::new();
     let url = track_url();
 

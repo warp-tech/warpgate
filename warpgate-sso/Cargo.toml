@@ -14,10 +14,9 @@ jsonwebtoken = { version = "10", default-features = false, features = [
     "aws_lc_rs",
 ] }
 openidconnect = { version = "4.0", default-features = false, features = [
-    "reqwest",
     "accept-string-booleans",
 ] }
-reqwest_12 = { workspace = true, features = ["json"] }
+reqwest = { workspace = true, features = ["form", "json", "query"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

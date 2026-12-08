@@ -47,23 +47,38 @@ pub struct LdapConfig {
     pub port: u16,
     pub bind_dn: String,
     pub bind_password: String,
-    pub tls_mode: TlsMode,
+    pub tls: LdapTls,
     pub tls_verify: bool,
     pub base_dns: Vec<String>,
     pub user_filter: String,
     pub username_attribute: LdapUsernameAttribute,
     pub ssh_key_attribute: String,
     pub uuid_attribute: Option<String>,
-    pub crypto_level: TlsCryptoLevel,
 }
 
-impl LdapConfig {
-    /// A post-quantum only level has no plain-text fallback
-    pub(crate) const fn effective_tls_mode(&self) -> TlsMode {
-        match self.crypto_level {
-            TlsCryptoLevel::PostQuantumOnly => TlsMode::Required,
-            TlsCryptoLevel::Normal => self.tls_mode,
+#[derive(Debug, Clone, Copy)]
+pub struct LdapTls {
+    mode: TlsMode,
+    crypto_level: TlsCryptoLevel,
+}
+
+impl LdapTls {
+    pub const fn new(mode: TlsMode, crypto_level: TlsCryptoLevel) -> Self {
+        Self {
+            mode: match crypto_level {
+                TlsCryptoLevel::PostQuantumOnly => TlsMode::Required,
+                TlsCryptoLevel::Normal => mode,
+            },
+            crypto_level,
         }
+    }
+
+    pub(crate) const fn mode(self) -> TlsMode {
+        self.mode
+    }
+
+    pub(crate) const fn crypto_level(self) -> TlsCryptoLevel {
+        self.crypto_level
     }
 }
 
@@ -74,14 +89,13 @@ impl std::fmt::Debug for LdapConfig {
             .field("port", &self.port)
             .field("bind_dn", &self.bind_dn)
             .field("bind_password", &"***")
-            .field("tls_mode", &self.tls_mode)
+            .field("tls", &self.tls)
             .field("tls_verify", &self.tls_verify)
             .field("base_dns", &self.base_dns)
             .field("user_filter", &self.user_filter)
             .field("username_attribute", &self.username_attribute)
             .field("ssh_key_attribute", &self.ssh_key_attribute)
             .field("uuid_attribute", &self.uuid_attribute)
-            .field("crypto_level", &self.crypto_level)
             .finish()
     }
 }

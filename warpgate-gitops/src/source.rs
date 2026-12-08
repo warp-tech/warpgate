@@ -243,7 +243,8 @@ fn clone(
 type TlsBackend = Arc<Mutex<dyn std::any::Any + Send + Sync>>;
 
 /// The reqwest options that restrict HTTPS to `crypto_level`. `None` keeps
-/// reqwest's own TLS setup
+/// reqwest's own TLS setup. gix builds the blocking client. The restriction
+/// is applied to that builder
 fn tls_backend(crypto_level: TlsCryptoLevel) -> Result<Option<TlsBackend>, SourceError> {
     let Some(tls) = configure_http_tls_override(false, crypto_level, false)
         .map_err(|e| SourceError::Git(e.to_string()))?
@@ -348,6 +349,22 @@ mod tests {
 
     const ROLE: &str = "apiVersion: warpgate/v1\nkind: Role\nmetadata: {name: dba}\nspec: {}\n";
     static NEVER: AtomicBool = AtomicBool::new(false);
+
+    /// reqwest rejects a TLS config built with another rustls version. It does
+    /// so only when the client is built
+    #[test]
+    fn a_post_quantum_only_level_gets_an_http_client() {
+        let backend = tls_backend(TlsCryptoLevel::PostQuantumOnly)
+            .unwrap()
+            .unwrap();
+        let mut backend = backend.lock().unwrap();
+        let options = backend.downcast_mut::<http::reqwest::Options>().unwrap();
+        let configure_client = options.configure_client.as_mut().unwrap();
+        configure_client(reqwest::blocking::Client::builder())
+            .unwrap()
+            .build()
+            .unwrap();
+    }
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("git")

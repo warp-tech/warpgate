@@ -1,5 +1,5 @@
 use openidconnect::{
-    ClaimsVerificationError, ConfigurationError, SignatureVerificationError, SigningError, reqwest,
+    ClaimsVerificationError, ConfigurationError, SignatureVerificationError, SigningError,
 };
 
 #[derive(thiserror::Error, Debug)]

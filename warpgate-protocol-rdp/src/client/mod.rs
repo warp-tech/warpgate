@@ -5,6 +5,7 @@
 //! so the web-desktop manager and the native RDP server front end both work unchanged.
 
 mod input;
+mod kdc;
 mod logon;
 mod tls;
 
@@ -38,7 +39,6 @@ use ironrdp_pdu::rdp::capability_sets::{
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
-use ironrdp_tokio::reqwest::ReqwestNetworkClient;
 use ironrdp_tokio::{FramedWrite as _, TokioFramed};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -51,6 +51,7 @@ use warpgate_core::{
 
 pub use self::logon::LogonWatcher;
 use crate::client::input::InputHold;
+use crate::client::kdc::KdcClient;
 use crate::clipboard::{Clipboard, ClipboardSink, TextClipboard};
 use crate::desktop_size::bound_desktop_size;
 
@@ -999,7 +1000,7 @@ async fn connect(
     let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
     let mut upgraded_framed = TokioFramed::new(upgraded_stream);
 
-    let mut network_client = ReqwestNetworkClient::new();
+    let mut network_client = KdcClient::new(options.crypto_level.unwrap_or_default());
     let connection_result = ironrdp_tokio::connect_finalize(
         upgraded,
         connector,
