@@ -159,12 +159,16 @@ impl Audited for Target::Model {
     }
 }
 
-pub async fn create<C: ConnectionTrait>(
+pub async fn create<C: ConnectionTrait + TransactionTrait>(
     db: &C,
     actor: Actor,
     data: &TargetDataRequest,
 ) -> Result<Unaudited<Target::Model>, ResourceError> {
     check_name(&data.name)?;
+    let txn = begin_write(db).await?;
+    if let Some(group_id) = data.group_id {
+        super::target_groups::lock_membership(&txn, group_id).await?;
+    }
     let mut model = Target::ActiveModel {
         id: Set(TargetId(Uuid::new_v4())),
         kind: Set((&data.options).into()),
@@ -172,19 +176,24 @@ pub async fn create<C: ConnectionTrait>(
         ..Default::default()
     };
     set_data(&mut model, data)?;
-    let target = model.insert(db).await.map_err(name_taken)?;
+    let target = model.insert(&txn).await.map_err(name_taken)?;
+    txn.commit().await?;
     Ok(Unaudited::created(target))
 }
 
-pub async fn update<C: ConnectionTrait>(
+pub async fn update<C: ConnectionTrait + TransactionTrait>(
     db: &C,
     actor: Actor,
     id: TargetId,
     data: &TargetDataRequest,
 ) -> Result<Unaudited<Target::Model>, ResourceError> {
     check_name(&data.name)?;
+    let txn = begin_write(db).await?;
+    if let Some(group_id) = data.group_id {
+        super::target_groups::lock_membership(&txn, group_id).await?;
+    }
     let before = Target::Entity::find_by_id(id)
-        .one(db)
+        .one(&txn)
         .await?
         .ok_or(ResourceError::NotFound)?;
     actor.may_write(before.provider)?;
@@ -194,7 +203,8 @@ pub async fn update<C: ConnectionTrait>(
 
     let mut model: Target::ActiveModel = before.clone().into();
     set_data(&mut model, data)?;
-    let after = model.update(db).await.map_err(name_taken)?;
+    let after = model.update(&txn).await.map_err(name_taken)?;
+    txn.commit().await?;
     Ok(Unaudited::updated(before, after))
 }
 

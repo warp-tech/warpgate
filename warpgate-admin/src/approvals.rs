@@ -8,7 +8,7 @@ use warpgate_core::cluster::ClusterNotification;
 use warpgate_db_entities::SessionApprovalRequest::ApprovalActor;
 use warpgate_db_entities::{Node, SessionApprovalRequest as SAR};
 
-use crate::api::common::has_admin_permission;
+use crate::api::common::require_target_name;
 
 pub fn acting_approver(ctx: &AuthenticatedRequestContext) -> ApprovalActor {
     let user_id = ctx.auth.user_id();
@@ -108,15 +108,11 @@ async fn check_self_approval(
         return Ok(());
     };
 
-    if !username_eq_ci(&pending.username, username)
-        || has_admin_permission(ctx, Some(AdminPermission::TargetsEdit)).await?
-    {
+    if !username_eq_ci(&pending.username, username) {
         return Ok(());
     }
 
-    Err(WarpgateError::NoAdminPermission(
-        AdminPermission::TargetsEdit,
-    ))
+    require_target_name(ctx, AdminPermission::TargetsEdit, pending.target()).await
 }
 
 pub async fn resolve_pending_approval(

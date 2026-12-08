@@ -263,13 +263,13 @@ trait Store {
 
     fn id(row: &Self::Row) -> Id<Self>;
 
-    async fn create<C: ConnectionTrait>(
+    async fn create<C: ConnectionTrait + TransactionTrait>(
         db: &C,
         actor: Actor,
         data: Self::Data,
     ) -> Result<Unaudited<Self::Row>, ResourceError>;
 
-    async fn update<C: ConnectionTrait>(
+    async fn update<C: ConnectionTrait + TransactionTrait>(
         db: &C,
         actor: Actor,
         id: Id<Self>,
@@ -292,7 +292,7 @@ macro_rules! store {
                 row.id
             }
 
-            async fn create<C: ConnectionTrait>(
+            async fn create<C: ConnectionTrait + TransactionTrait>(
                 db: &C,
                 actor: Actor,
                 data: $data,
@@ -300,7 +300,7 @@ macro_rules! store {
                 $module::create(db, actor, &data).await
             }
 
-            async fn update<C: ConnectionTrait>(
+            async fn update<C: ConnectionTrait + TransactionTrait>(
                 db: &C,
                 actor: Actor,
                 id: Id<Self>,
@@ -330,7 +330,7 @@ impl Store for SshClientKeySpec {
         row.id
     }
 
-    async fn create<C: ConnectionTrait>(
+    async fn create<C: ConnectionTrait + TransactionTrait>(
         db: &C,
         actor: Actor,
         (data, material): Self::Data,
@@ -338,7 +338,7 @@ impl Store for SshClientKeySpec {
         ssh_client_keys::create(db, actor, &data, material).await
     }
 
-    async fn update<C: ConnectionTrait>(
+    async fn update<C: ConnectionTrait + TransactionTrait>(
         db: &C,
         actor: Actor,
         id: Id<Self>,
@@ -348,7 +348,7 @@ impl Store for SshClientKeySpec {
     }
 }
 
-impl<C: ConnectionTrait> Write<'_, C> {
+impl<C: ConnectionTrait + TransactionTrait> Write<'_, C> {
     /// Creates the row, or updates it after taking it over for an adoption
     async fn save<S: Store>(&self, data: S::Data) -> Result<(Id<S>, Entry), ResourceError> {
         let write = match self.id.map(Id::<S>::from_uuid) {

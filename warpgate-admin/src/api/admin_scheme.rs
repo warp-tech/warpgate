@@ -7,11 +7,13 @@
 use poem::{Endpoint, EndpointExt, Request};
 use poem_openapi::SecurityScheme;
 use poem_openapi::auth::ApiKey;
-use warpgate_common::{AdminPermission, AdminPermissionSet, WarpgateError};
+use warpgate_common::{AdminPermission, AdminPermissionSet, TargetId, WarpgateError};
 use warpgate_common_http::AuthenticatedRequestContext;
 use warpgate_core::resources::audit::ChangedBy;
 
-use super::common::{admin_permission_set, user_admin_permission_set};
+use super::common::{
+    AdminTargetScope, admin_permission_set, admin_target_scope, user_admin_permission_set,
+};
 
 /// Proof that a specific [`AdminPermission`] was checked. Minted only by
 /// [`AdminContext::require`]; take it where a permission must have been verified so
@@ -37,6 +39,28 @@ impl AdminAccess {
         } else {
             Err(WarpgateError::NoAdminPermission(permission))
         }
+    }
+
+    async fn target_scope(
+        &self,
+        permission: AdminPermission,
+    ) -> Result<AdminTargetScope, WarpgateError> {
+        self.require(permission)?;
+        if self.ctx.auth.is_cluster_peer() {
+            // Only the cluster gate accepts peers; the origin already authorized the request.
+            return Ok(AdminTargetScope::Global);
+        }
+        admin_target_scope(&self.ctx, permission).await
+    }
+
+    async fn require_target(
+        &self,
+        permission: AdminPermission,
+        target_id: TargetId,
+    ) -> Result<(), WarpgateError> {
+        self.target_scope(permission)
+            .await?
+            .require_target(target_id, WarpgateError::NoAdminPermission(permission))
     }
 }
 
@@ -71,7 +95,7 @@ async fn cluster_or_admin_access(req: &Request, _key: ApiKey) -> Option<AdminAcc
     }
 }
 
-#[derive(SecurityScheme)]
+#[derive(Clone, SecurityScheme)]
 #[oai(
     rename = "TokenSecurityScheme",
     ty = "api_key",
@@ -81,7 +105,7 @@ async fn cluster_or_admin_access(req: &Request, _key: ApiKey) -> Option<AdminAcc
 )]
 pub struct AdminTokenAuth(AdminAccess);
 
-#[derive(SecurityScheme)]
+#[derive(Clone, SecurityScheme)]
 #[oai(
     rename = "CookieSecurityScheme",
     ty = "api_key",
@@ -93,7 +117,7 @@ pub struct AdminCookieAuth(AdminAccess);
 
 /// Admin gate + context extractor. Obtaining it proves the caller is an administrator;
 /// per-permission gating goes through [`AdminContext::require`].
-#[derive(SecurityScheme)]
+#[derive(Clone, SecurityScheme)]
 pub enum AdminContext {
     Token(AdminTokenAuth),
     Cookie(AdminCookieAuth),
@@ -111,7 +135,23 @@ impl AdminContext {
         self.access().has_permission(permission)
     }
 
-    /// Require a specific permission, yielding a [`PermissionGranted`] proof or a 403.
+    /// Resolve scope for this permission; DB errors deny access.
+    pub(crate) async fn target_scope(
+        &self,
+        permission: AdminPermission,
+    ) -> Result<AdminTargetScope, WarpgateError> {
+        self.access().target_scope(permission).await
+    }
+
+    pub(crate) async fn require_target(
+        &self,
+        permission: AdminPermission,
+        target_id: TargetId,
+    ) -> Result<(), WarpgateError> {
+        self.access().require_target(permission, target_id).await
+    }
+
+    /// Require a specific permission or return a 403.
     pub(crate) const fn require(&self, permission: AdminPermission) -> Result<(), WarpgateError> {
         self.access().require(permission)
     }
@@ -182,6 +222,23 @@ impl ClusterOrAdminContext {
         }
     }
 
+    /// Resolve scope for this permission; DB errors deny access.
+    pub(crate) async fn target_scope(
+        &self,
+        permission: AdminPermission,
+    ) -> Result<AdminTargetScope, WarpgateError> {
+        self.access().target_scope(permission).await
+    }
+
+    pub(crate) async fn require_target(
+        &self,
+        permission: AdminPermission,
+        target_id: TargetId,
+    ) -> Result<(), WarpgateError> {
+        self.access().require_target(permission, target_id).await
+    }
+
+    /// Require a specific permission or return a 403.
     pub(crate) const fn require(&self, permission: AdminPermission) -> Result<(), WarpgateError> {
         self.access().require(permission)
     }

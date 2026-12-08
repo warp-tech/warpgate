@@ -1,8 +1,8 @@
 use poem_openapi::Object;
 use sea_orm::prelude::Expr;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, ModelTrait, QueryFilter, Set,
-    TransactionSession, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, ModelTrait, QueryFilter,
+    QuerySelect, Set, TransactionSession, TransactionTrait,
 };
 use uuid::Uuid;
 use warpgate_common::{RowId, TargetGroupId, WarpgateError};
@@ -98,16 +98,37 @@ pub async fn update<C: ConnectionTrait>(
     Ok(Unaudited::updated(before, after))
 }
 
+/// Serialize group deletion with target assignments. Call inside a write
+/// transaction and keep it open until the membership check and writes finish.
+/// A no-op UPDATE also takes the row lock on PostgreSQL/MySQL.
+pub async fn lock_membership<C: ConnectionTrait>(
+    db: &C,
+    id: TargetGroupId,
+) -> Result<TargetGroup::Model, ResourceError> {
+    TargetGroup::Entity::update_many()
+        .col_expr(
+            TargetGroup::Column::Name,
+            Expr::col(TargetGroup::Column::Name),
+        )
+        .filter(TargetGroup::Column::Id.eq(id))
+        .exec(db)
+        .await?;
+    // A locking read sees the current row even under MySQL REPEATABLE READ
+    // when the surrounding transaction already has an older snapshot.
+    TargetGroup::Entity::find_by_id(id)
+        .lock_exclusive()
+        .one(db)
+        .await?
+        .ok_or(ResourceError::NotFound)
+}
+
 pub async fn delete<C: ConnectionTrait + TransactionTrait>(
     db: &C,
     actor: Actor,
     id: TargetGroupId,
 ) -> Result<Unaudited<TargetGroup::Model>, ResourceError> {
     let txn = begin_write(db).await?;
-    let group = TargetGroup::Entity::find_by_id(id)
-        .one(&txn)
-        .await?
-        .ok_or(ResourceError::NotFound)?;
+    let group = lock_membership(&txn, id).await?;
     actor.may_write(group.provider)?;
 
     Target::Entity::update_many()

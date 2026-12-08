@@ -208,6 +208,8 @@ pub struct AdminRole {
     pub name: String,
     pub description: String,
     pub builtin: bool,
+    /// Restrict target access to the targets linked to this role.
+    pub limited_to_targets: bool,
 
     pub targets_create: bool,
     pub targets_edit: bool,
@@ -363,6 +365,7 @@ mod admin_permission_set_tests {
             name: String::new(),
             description: String::new(),
             builtin: false,
+            limited_to_targets: false,
             targets_create: false,
             targets_edit: false,
             targets_delete: false,

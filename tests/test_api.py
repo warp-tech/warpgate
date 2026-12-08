@@ -233,6 +233,21 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="get_admin_role_targets",
+        permission=None,
+        call=lambda api, r: api.get_admin_role_targets_with_http_info(r["admin_role_id"]),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="update_admin_role_targets",
+        permission="admin_roles_manage",
+        call=lambda api, r: api.update_admin_role_targets_with_http_info(
+            r["admin_role_id"],
+            sdk.AdminRoleTargets(limited_to_targets=True, target_ids=[r["target_id"]]),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
         id="get_admin_role_users",
         permission=None,
         call=lambda api, r: api.get_admin_role_users_with_http_info(r["admin_role_id"]),

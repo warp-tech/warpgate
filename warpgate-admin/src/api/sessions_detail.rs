@@ -5,7 +5,7 @@ use poem_openapi::{ApiResponse, OpenApi};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use uuid::Uuid;
 use warpgate_common::{AdminPermission, UserSessionId, WarpgateError};
-use warpgate_core::{SessionsFilter, UserSessionSnapshot};
+use warpgate_core::UserSessionSnapshot;
 use warpgate_db_entities::{HttpSession, Recording, TargetSession, UserSession};
 
 use super::AdminContext;
@@ -44,14 +44,17 @@ impl Api {
         admin: AdminContext,
         id: Path<UserSessionId>,
     ) -> Result<GetSessionResponse, WarpgateError> {
-        admin.require(AdminPermission::SessionsView)?;
+        let scope = admin.target_scope(AdminPermission::SessionsView).await?;
 
         let db = &admin.services().db;
 
         let Some(session) = UserSession::Entity::find_by_id(id.0).one(db).await? else {
             return Ok(GetSessionResponse::NotFound);
         };
-        let Some(snapshot) = user_session_snapshots(db, vec![session])
+        scope
+            .require_user_session(db, id.0, AdminPermission::SessionsView, false)
+            .await?;
+        let Some(snapshot) = user_session_snapshots(db, vec![session], &scope)
             .await?
             .into_iter()
             .next()
@@ -71,13 +74,17 @@ impl Api {
         admin: AdminContext,
         id: Path<UserSessionId>,
     ) -> Result<GetSessionRecordingsResponse, WarpgateError> {
-        admin.require(AdminPermission::RecordingsView)?;
+        let scope = admin.target_scope(AdminPermission::RecordingsView).await?;
 
         let db = &admin.services().db;
+        scope
+            .require_user_session(db, id.0, AdminPermission::RecordingsView, false)
+            .await?;
         let target_session_ids = TargetSession::Entity::find()
             .select_only()
             .column(TargetSession::Column::Id)
             .filter(TargetSession::Column::UserSessionId.eq(id.0))
+            .filter(scope.condition(TargetSession::Column::TargetId))
             .into_tuple::<Uuid>()
             .all(db)
             .await?;
@@ -104,7 +111,17 @@ impl Api {
         id: Path<UserSessionId>,
         browser_session: &Session,
     ) -> poem::Result<CloseSessionResponse> {
-        admin.require(AdminPermission::SessionsTerminate)?;
+        let scope = admin
+            .target_scope(AdminPermission::SessionsTerminate)
+            .await?;
+        scope
+            .require_user_session(
+                &admin.services().db,
+                id.0,
+                AdminPermission::SessionsTerminate,
+                true,
+            )
+            .await?;
 
         let session = UserSession::Entity::find_by_id(id.0)
             .one(&admin.services().db)
@@ -114,11 +131,7 @@ impl Api {
             return Ok(CloseSessionResponse::NotFound);
         }
 
-        admin
-            .services()
-            .close_sessions(SessionsFilter::Sessions { ids: vec![id.0] })
-            .await
-            .map_err(poem::error::InternalServerError)?;
+        super::common::close_scoped_sessions(&admin, &scope, Some(id.0)).await?;
 
         if browser_session.get::<UserSessionId>(HttpSession::SESSION_ID_DATA_KEY) == Some(id.0) {
             browser_session.purge();

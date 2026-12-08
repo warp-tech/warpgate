@@ -14,17 +14,58 @@ use warpgate_db_entities::Target::fuzzy_filter_targets;
 use warpgate_db_entities::{KnownHost, Role, Target, TargetGroup};
 
 use super::AdminContext;
-use super::common::audited;
+use super::common::{admin_target_scope, audited, targets_visibility_scope};
 
-pub fn maybe_redacted_target(
+pub async fn maybe_redacted_target(
     admin: &AdminContext,
     model: Target::Model,
 ) -> Result<TargetConfig, WarpgateError> {
     let mut target: TargetConfig = model.try_into()?;
-    if !admin.has_permission(AdminPermission::TargetsEdit) {
+    if !admin_target_scope(admin, AdminPermission::TargetsEdit)
+        .await?
+        .contains(target.id)
+    {
         target.redact();
     }
     Ok(target)
+}
+
+pub async fn visible_targets(
+    admin: &AdminContext,
+    models: Vec<Target::Model>,
+) -> Result<Vec<TargetConfig>, WarpgateError> {
+    let visible = targets_visibility_scope(admin).await?;
+    redact_targets(
+        admin,
+        models
+            .into_iter()
+            .filter(|t| visible.contains(t.id))
+            .collect(),
+    )
+    .await
+}
+
+async fn redact_targets(
+    admin: &AdminContext,
+    models: Vec<Target::Model>,
+) -> Result<Vec<TargetConfig>, WarpgateError> {
+    let edit = admin_target_scope(admin, AdminPermission::TargetsEdit).await?;
+    models
+        .into_iter()
+        .map(|model| {
+            let mut target: TargetConfig = model.try_into()?;
+            if !edit.contains(target.id) {
+                target.redact();
+            }
+            Ok(target)
+        })
+        .collect()
+}
+
+async fn require_visible_target(admin: &AdminContext, id: TargetId) -> Result<(), WarpgateError> {
+    targets_visibility_scope(admin)
+        .await?
+        .require_target(id, WarpgateError::NoAdminAccess)
 }
 
 #[derive(ApiResponse)]
@@ -63,15 +104,17 @@ impl ListApi {
             targets = targets.filter(Target::Column::GroupId.eq(group_id));
         }
 
+        targets = targets.filter(
+            targets_visibility_scope(&admin)
+                .await?
+                .condition(Target::Column::Id),
+        );
         let all_targets = targets.all(db).await.map_err(WarpgateError::from)?;
 
         let targets =
             fuzzy_filter_targets(&all_targets, &groups, search.as_deref().unwrap_or_default());
 
-        let targets = targets
-            .into_iter()
-            .map(|t| maybe_redacted_target(&admin, t.clone()))
-            .collect::<Result<Vec<_>, _>>()?;
+        let targets = redact_targets(&admin, targets.into_iter().cloned().collect()).await?;
 
         Ok(GetTargetsResponse::Ok(Json(targets)))
     }
@@ -85,10 +128,9 @@ impl ListApi {
         admin.require(AdminPermission::TargetsCreate)?;
 
         match store::create(&admin.services().db, Actor::Admin, &body).await {
-            Ok(target) => Ok(CreateTargetResponse::Created(Json(maybe_redacted_target(
-                &admin,
-                audited(&admin, target).await,
-            )?))),
+            Ok(target) => Ok(CreateTargetResponse::Created(Json(
+                maybe_redacted_target(&admin, audited(&admin, target).await).await?,
+            ))),
             Err(ResourceError::EmptyName) => Ok(CreateTargetResponse::BadRequest(invalid_field(
                 "name",
                 "target name is empty",
@@ -154,15 +196,16 @@ impl DetailApi {
         admin: AdminContext,
         id: Path<TargetId>,
     ) -> Result<GetTargetResponse, WarpgateError> {
+        require_visible_target(&admin, id.0).await?;
         let db = &admin.services().db;
 
         let Some(target) = Target::Entity::find_by_id(id.0).one(db).await? else {
             return Ok(GetTargetResponse::NotFound);
         };
 
-        Ok(GetTargetResponse::Ok(Json(maybe_redacted_target(
-            &admin, target,
-        )?)))
+        Ok(GetTargetResponse::Ok(Json(
+            maybe_redacted_target(&admin, target).await?,
+        )))
     }
 
     #[oai(
@@ -175,6 +218,7 @@ impl DetailApi {
         admin: AdminContext,
         id: Path<TargetId>,
     ) -> Result<GetTargetResponse, WarpgateError> {
+        require_visible_target(&admin, id.0).await?;
         super::gitops::release_managed::<Target::Entity>(&admin, id.0).await?;
         self.api_get_target(admin, id).await
     }
@@ -186,7 +230,9 @@ impl DetailApi {
         body: Json<TargetDataRequest>,
         id: Path<TargetId>,
     ) -> Result<UpdateTargetResponse, WarpgateError> {
-        admin.require(AdminPermission::TargetsEdit)?;
+        admin
+            .require_target(AdminPermission::TargetsEdit, id.0)
+            .await?;
 
         let services = admin.services();
         let target = match store::update(&services.db, Actor::Admin, id.0, &body).await {
@@ -227,7 +273,9 @@ impl DetailApi {
         admin: AdminContext,
         id: Path<TargetId>,
     ) -> Result<DeleteTargetResponse, WarpgateError> {
-        admin.require(AdminPermission::TargetsDelete)?;
+        admin
+            .require_target(AdminPermission::TargetsDelete, id.0)
+            .await?;
 
         let services = admin.services();
         match store::delete(&services.db, Actor::Admin, id.0).await {
@@ -254,7 +302,9 @@ impl DetailApi {
         admin: AdminContext,
         id: Path<TargetId>,
     ) -> Result<TargetKnownSshHostKeysResponse, WarpgateError> {
-        admin.require(AdminPermission::TargetsEdit)?;
+        admin
+            .require_target(AdminPermission::TargetsEdit, id.0)
+            .await?;
 
         let db = &admin.services().db;
 
@@ -324,6 +374,7 @@ impl RolesApi {
         admin: AdminContext,
         id: Path<TargetId>,
     ) -> Result<GetTargetRolesResponse, WarpgateError> {
+        require_visible_target(&admin, id.0).await?;
         let db = &admin.services().db;
 
         let Some((_, roles)) = Target::Entity::find_by_id(*id)
@@ -352,7 +403,9 @@ impl RolesApi {
         id: Path<TargetId>,
         role_id: Path<RoleId>,
     ) -> Result<AddTargetRoleResponse, WarpgateError> {
-        admin.require(AdminPermission::AccessRolesAssign)?;
+        admin
+            .require_target(AdminPermission::AccessRolesAssign, id.0)
+            .await?;
 
         match store::add_role(&admin.services().db, Actor::Admin, id.0, role_id.0).await {
             Ok(change) => {
@@ -378,7 +431,9 @@ impl RolesApi {
         id: Path<TargetId>,
         role_id: Path<RoleId>,
     ) -> Result<DeleteTargetRoleResponse, WarpgateError> {
-        admin.require(AdminPermission::AccessRolesAssign)?;
+        admin
+            .require_target(AdminPermission::AccessRolesAssign, id.0)
+            .await?;
 
         match store::remove_role(&admin.services().db, Actor::Admin, id.0, role_id.0).await {
             Ok(change) => {
