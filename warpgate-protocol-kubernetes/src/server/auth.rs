@@ -24,7 +24,7 @@ use warpgate_core::{
     authorize_for_target, validate_ticket, vet_credential_bearer, wait_for_auth_completion,
 };
 use warpgate_db_entities::{CertificateCredential, CertificateRevocation, Parameters};
-use warpgate_tls::{TlsCryptoLevel, configure_http_tls_override, set_client_certificate};
+use warpgate_tls::{TlsCryptoLevel, configure_http_tls_connector, set_client_certificate};
 
 use crate::server::client_certs::RequestCertificateExt;
 
@@ -518,16 +518,13 @@ pub async fn create_authenticated_client(
 
     // This config replaces reqwest's own TLS setup. Certificate checking and
     // the client certificate must be set on it, not on the builder
-    let mut preconfigured_tls = configure_http_tls_override(
+    let mut tls = configure_http_tls_connector(
         !k8s_options.tls.verify,
         k8s_options.tls.crypto_level,
         http1_only,
     )
     .context("setting up TLS for the Kubernetes upstream")?;
 
-    if preconfigured_tls.is_none() && !k8s_options.tls.verify {
-        client_builder = client_builder.danger_accept_invalid_certs(true);
-    }
     // A plain-HTTP cluster URL has no key exchange at all
     if k8s_options.tls.crypto_level == TlsCryptoLevel::PostQuantumOnly {
         client_builder = client_builder.https_only(true);
@@ -551,27 +548,14 @@ pub async fn create_authenticated_client(
         }
         warpgate_common::KubernetesTargetAuth::Certificate(auth) => {
             // Expect PEM certificate and PEM private key in the auth config
-            // Combine into a single PEM bundle for reqwest::Identity
             let cert_pem = auth.certificate.expose_secret();
             let key_pem = auth.private_key.resolve(&*services.secret_backends).await?;
-            if let Some(tls) = &mut preconfigured_tls {
-                set_client_certificate(
-                    tls,
-                    cert_pem.as_bytes(),
-                    key_pem.expose_secret().as_bytes(),
-                )
-                .context("Invalid client certificate/key for Kubernetes upstream")?;
-            } else {
-                let pem_bundle = format!(
-                    "{}\n{}\n",
-                    cert_pem.trim_end_matches('\n'),
-                    key_pem.expose_secret().trim_end_matches('\n')
-                );
-
-                let identity = reqwest::Identity::from_pem(pem_bundle.as_bytes())
-                    .context("Invalid client certificate/key for Kubernetes upstream")?;
-                client_builder = client_builder.identity(identity);
-            }
+            set_client_certificate(
+                &mut tls,
+                cert_pem.as_bytes(),
+                key_pem.expose_secret().as_bytes(),
+            )
+            .context("Invalid client certificate/key for Kubernetes upstream")?;
         }
         warpgate_common::KubernetesTargetAuth::IamRole(_) => {
             // EKS IAM role authentication: generate a token from the cluster URL
@@ -597,11 +581,7 @@ pub async fn create_authenticated_client(
         }
     }
 
-    if let Some(tls) = preconfigured_tls {
-        client_builder = client_builder.tls_backend_preconfigured(tls);
-    }
-
-    Ok(client_builder)
+    Ok(client_builder.tls_backend_preconfigured(tls))
 }
 
 /// Retry policy for requests to the Kubernetes API server.

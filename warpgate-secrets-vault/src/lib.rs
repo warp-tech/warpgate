@@ -76,17 +76,15 @@ impl VaultBackend {
         let mut client = VaultClient::new(settings)
             .map_err(|e| SecretError::Backend(format!("create Vault client: {e}")))?;
         // vaultrs has no TLS setting beyond certificate checking
-        if crypto_level == TlsCryptoLevel::PostQuantumOnly {
-            client.http.http = http_client_builder(
-                config.tls_skip_verify,
-                crypto_level,
-                UnencryptedHttp::Refuse,
-            )
-            .map_err(|e| SecretError::Backend(format!("set up Vault TLS: {e}")))?
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .map_err(|e| SecretError::Backend(format!("create Vault client: {e}")))?;
-        }
+        client.http.http = http_client_builder(
+            config.tls_skip_verify,
+            crypto_level,
+            UnencryptedHttp::Refuse,
+        )
+        .map_err(|e| SecretError::Backend(format!("set up Vault TLS: {e}")))?
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|e| SecretError::Backend(format!("create Vault client: {e}")))?;
 
         let initial_lease = match authenticate(&mut client, &config.auth).await {
             Ok(lease) => lease,

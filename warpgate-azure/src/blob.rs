@@ -27,7 +27,7 @@ use tokio::sync::RwLock;
 use tracing::error;
 use warpgate_common::StoredSecret;
 use warpgate_common::helpers::object_key;
-use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder, is_credential_endpoint};
+use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder, refuses_plain_text};
 
 use crate::AzureError;
 
@@ -224,32 +224,29 @@ fn checked_service_url(url: &str) -> Result<azure_core::http::Url, AzureError> {
     Ok(url)
 }
 
-/// Refuses plain HTTP to anything but a credential endpoint. Managed identity
-/// fetches its token from one
+/// Refuses plain HTTP per request. Managed identity fetches its token from a
+/// plain HTTP credential endpoint
 #[derive(Debug)]
-struct PostQuantumHttpClient(reqwest::Client);
+struct ReqwestHttpClient {
+    crypto_level: TlsCryptoLevel,
+    client: reqwest::Client,
+}
 
 #[async_trait]
-impl HttpClient for PostQuantumHttpClient {
+impl HttpClient for ReqwestHttpClient {
     async fn execute_request(&self, request: &Request) -> azure_core::Result<AsyncRawResponse> {
         let url = request.url();
-        if url.scheme() != "https" && !url.host_str().is_some_and(is_credential_endpoint) {
+        if refuses_plain_text(self.crypto_level, Some(url.scheme()), url.host_str()) {
             return Err(azure_core::Error::with_message(
                 azure_core::error::ErrorKind::Other,
                 format!("the post-quantum policy refuses the plain-text endpoint {url}"),
             ));
         }
-        self.0.execute_request(request).await
+        self.client.execute_request(request).await
     }
 }
 
-/// `None` keeps the SDK's HTTP client
-fn post_quantum_http_client(
-    crypto_level: TlsCryptoLevel,
-) -> Result<Option<PostQuantumHttpClient>, AzureError> {
-    if crypto_level == TlsCryptoLevel::Normal {
-        return Ok(None);
-    }
+fn http_client(crypto_level: TlsCryptoLevel) -> Result<ReqwestHttpClient, AzureError> {
     // The timeouts and redirect policy of the SDK's default client. A proxy
     // from the environment would receive the plain HTTP credential requests
     let client = http_client_builder(false, crypto_level, UnencryptedHttp::Allow)
@@ -260,13 +257,15 @@ fn post_quantum_http_client(
         .no_proxy()
         .build()
         .map_err(|e| AzureError::Config(format!("HTTP client: {e}")))?;
-    Ok(Some(PostQuantumHttpClient(client)))
+    Ok(ReqwestHttpClient {
+        crypto_level,
+        client,
+    })
 }
 
 fn client_options(crypto_level: TlsCryptoLevel) -> Result<ClientOptions, AzureError> {
     Ok(ClientOptions {
-        transport: post_quantum_http_client(crypto_level)?
-            .map(|client| Transport::new(Arc::new(client))),
+        transport: Some(Transport::new(Arc::new(http_client(crypto_level)?))),
         ..Default::default()
     })
 }
@@ -595,9 +594,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_plain_text_request_to_another_host_is_refused() {
-        let client = post_quantum_http_client(TlsCryptoLevel::PostQuantumOnly)
-            .unwrap()
-            .unwrap();
+        let client = http_client(TlsCryptoLevel::PostQuantumOnly).unwrap();
         let request = Request::new(
             "http://acct.blob.core.windows.net/".parse().unwrap(),
             azure_core::http::Method::Get,

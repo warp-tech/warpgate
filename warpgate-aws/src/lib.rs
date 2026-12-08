@@ -22,13 +22,15 @@ pub use s3::{
 /// Boxed: `ConfigLoader::load` is an ~11 KB future that would otherwise be
 /// inlined into every caller up to the protocol auth paths.
 async fn load_config(
-    mut loader: aws_config::ConfigLoader,
+    loader: aws_config::ConfigLoader,
     crypto_level: TlsCryptoLevel,
 ) -> aws_config::SdkConfig {
-    if let Some(client) = http_client::http_client(crypto_level) {
-        loader = loader.http_client(client);
-    }
-    Box::pin(loader.load()).await
+    Box::pin(
+        loader
+            .http_client(http_client::http_client(crypto_level))
+            .load(),
+    )
+    .await
 }
 
 /// Cached EC2 detection result

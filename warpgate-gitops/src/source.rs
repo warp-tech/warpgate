@@ -18,7 +18,7 @@ use gix::sec::identity::Account;
 use sha2::{Digest, Sha256};
 use warpgate_common::Secret;
 use warpgate_db_entities::Parameters::{GitopsGitSource, GitopsSource};
-use warpgate_tls::{TlsCryptoLevel, configure_http_tls_override};
+use warpgate_tls::{TlsCryptoLevel, configure_http_tls_connector};
 
 use crate::read_files;
 
@@ -132,7 +132,7 @@ fn credentials(action: Action, account: Option<&Account>) -> Option<Outcome> {
 fn remote_tip(
     git: &GitopsGitSource,
     account: Option<&Account>,
-    tls: Option<TlsBackend>,
+    tls: TlsBackend,
     scratch: &Path,
 ) -> Result<Option<String>, SourceError> {
     let reference = git.reference.as_str();
@@ -157,9 +157,7 @@ fn remote_tip(
         .with_fetch_tags(Tags::None);
     let mut connection = remote.connect(Direction::Fetch).map_err(git_error)?;
     connection.set_credentials(|action| Ok(credentials(action, account)));
-    if let Some(tls) = tls {
-        use_tls_backend(&mut connection, tls).map_err(git_error)?;
-    }
+    use_tls_backend(&mut connection, tls).map_err(git_error)?;
     let wanted = gix::refspec::parse(reference.into(), gix::refspec::parse::Operation::Fetch)
         .map_err(git_error)?
         .to_owned();
@@ -197,7 +195,7 @@ fn remote_tip(
 fn clone(
     git: &GitopsGitSource,
     account: Option<Account>,
-    tls: Option<TlsBackend>,
+    tls: TlsBackend,
     into: &Path,
     interrupt: &AtomicBool,
 ) -> Result<String, SourceError> {
@@ -218,9 +216,7 @@ fn clone(
     .configure_connection(move |connection| {
         let account = account.clone();
         connection.set_credentials(move |action| Ok(credentials(action, account.as_ref())));
-        if let Some(tls) = &tls {
-            use_tls_backend(connection, tls.clone())?;
-        }
+        use_tls_backend(connection, tls.clone())?;
         Ok(())
     });
     let reference = git.reference.as_str();
@@ -242,24 +238,21 @@ fn clone(
 
 type TlsBackend = Arc<Mutex<dyn std::any::Any + Send + Sync>>;
 
-/// The reqwest options that restrict HTTPS to `crypto_level`. `None` keeps
-/// reqwest's own TLS setup. gix builds the blocking client. The restriction
-/// is applied to that builder
-fn tls_backend(crypto_level: TlsCryptoLevel) -> Result<Option<TlsBackend>, SourceError> {
-    let Some(tls) = configure_http_tls_override(false, crypto_level, false)
-        .map_err(|e| SourceError::Git(e.to_string()))?
-    else {
-        return Ok(None);
-    };
+/// Warpgate's TLS setup at `crypto_level` for gix. gix builds its blocking
+/// reqwest client itself
+fn tls_backend(crypto_level: TlsCryptoLevel) -> Result<TlsBackend, SourceError> {
+    let tls = configure_http_tls_connector(false, crypto_level, false)
+        .map_err(|e| SourceError::Git(e.to_string()))?;
+    let https_only = crypto_level == TlsCryptoLevel::PostQuantumOnly;
     let options = http::reqwest::Options {
         configure_client: Some(Box::new(move |builder| {
             Ok(builder
                 .tls_backend_preconfigured(tls.clone())
-                .https_only(true))
+                .https_only(https_only))
         })),
         configure_request: None,
     };
-    Ok(Some(Arc::new(Mutex::new(options))))
+    Ok(Arc::new(Mutex::new(options)))
 }
 
 /// The repository's own transport options, with `tls` as the HTTP backend's.
@@ -353,17 +346,17 @@ mod tests {
     /// reqwest rejects a TLS config built with another rustls version. It does
     /// so only when the client is built
     #[test]
-    fn a_post_quantum_only_level_gets_an_http_client() {
-        let backend = tls_backend(TlsCryptoLevel::PostQuantumOnly)
-            .unwrap()
-            .unwrap();
-        let mut backend = backend.lock().unwrap();
-        let options = backend.downcast_mut::<http::reqwest::Options>().unwrap();
-        let configure_client = options.configure_client.as_mut().unwrap();
-        configure_client(reqwest::blocking::Client::builder())
-            .unwrap()
-            .build()
-            .unwrap();
+    fn every_level_gets_an_http_client() {
+        for crypto_level in [TlsCryptoLevel::Normal, TlsCryptoLevel::PostQuantumOnly] {
+            let backend = tls_backend(crypto_level).unwrap();
+            let mut backend = backend.lock().unwrap();
+            let options = backend.downcast_mut::<http::reqwest::Options>().unwrap();
+            let configure_client = options.configure_client.as_mut().unwrap();
+            configure_client(reqwest::blocking::Client::builder())
+                .unwrap()
+                .build()
+                .unwrap();
+        }
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {

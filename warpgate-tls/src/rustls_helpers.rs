@@ -381,10 +381,8 @@ pub fn configure_tls_connector(
     Ok(config)
 }
 
-/// A finished config for an HTTP client library. reqwest takes its key
-/// exchange groups from the process-wide provider. A per-target restriction
-/// has to replace its whole TLS setup, which includes certificate checking,
-/// ALPN and the client certificate
+/// A finished config for an HTTP client library. The library's default setup
+/// picks a different trust store and key exchange groups
 pub fn configure_http_tls_connector(
     accept_invalid_certs: bool,
     crypto_level: TlsCryptoLevel,
@@ -397,21 +395,6 @@ pub fn configure_http_tls_connector(
         vec![b"h2".to_vec(), b"http/1.1".to_vec()]
     };
     Ok(config)
-}
-
-/// The TLS setup for an HTTP client at `crypto_level`. `None` keeps the
-/// library's own setup, which is enough without a restriction
-pub fn configure_http_tls_override(
-    accept_invalid_certs: bool,
-    crypto_level: TlsCryptoLevel,
-    http1_only: bool,
-) -> Result<Option<ClientConfig>, RustlsSetupError> {
-    match crypto_level {
-        TlsCryptoLevel::Normal => Ok(None),
-        TlsCryptoLevel::PostQuantumOnly => {
-            configure_http_tls_connector(accept_invalid_certs, crypto_level, http1_only).map(Some)
-        }
-    }
 }
 
 /// Makes a finished client config present this certificate

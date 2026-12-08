@@ -2,7 +2,7 @@ use std::net::IpAddr;
 
 use reqwest::ClientBuilder;
 
-use crate::{RustlsSetupError, TlsCryptoLevel, configure_http_tls_override};
+use crate::{RustlsSetupError, TlsCryptoLevel, configure_http_tls_connector};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnencryptedHttp {
@@ -11,9 +11,21 @@ pub enum UnencryptedHttp {
     Allow,
 }
 
+/// A post-quantum only level refuses plain HTTP to anything but a credential
+/// endpoint. A client built with [`UnencryptedHttp::Allow`] checks each request
+pub fn refuses_plain_text(
+    crypto_level: TlsCryptoLevel,
+    scheme: Option<&str>,
+    host: Option<&str>,
+) -> bool {
+    crypto_level == TlsCryptoLevel::PostQuantumOnly
+        && scheme != Some("https")
+        && !host.is_some_and(is_credential_endpoint)
+}
+
 /// Instance metadata services and local credential agents are link-local or
 /// loopback addresses, `fd00:ec2::/32` or `localhost`
-pub fn is_credential_endpoint(host: &str) -> bool {
+fn is_credential_endpoint(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost")
         || host.parse().is_ok_and(|address| match address {
@@ -31,15 +43,12 @@ pub fn http_client_builder(
     plain_text: UnencryptedHttp,
 ) -> Result<ClientBuilder, RustlsSetupError> {
     #[allow(clippy::disallowed_methods)] // every client is built here
-    let builder = reqwest::Client::builder();
-    let Some(tls) = configure_http_tls_override(accept_invalid_certs, crypto_level, false)? else {
-        return Ok(builder.danger_accept_invalid_certs(accept_invalid_certs));
-    };
-    let builder = builder.tls_backend_preconfigured(tls);
-    Ok(match plain_text {
-        UnencryptedHttp::Refuse => builder.https_only(true),
-        UnencryptedHttp::Allow => builder,
-    })
+    let builder = reqwest::Client::builder().tls_backend_preconfigured(
+        configure_http_tls_connector(accept_invalid_certs, crypto_level, false)?,
+    );
+    Ok(builder.https_only(
+        crypto_level == TlsCryptoLevel::PostQuantumOnly && plain_text == UnencryptedHttp::Refuse,
+    ))
 }
 
 #[cfg(test)]
@@ -72,18 +81,26 @@ mod tests {
     /// reqwest rejects a TLS config built with another rustls version. It does
     /// so only when the client is built
     #[test]
-    fn a_post_quantum_only_level_gets_a_client() {
-        for accept_invalid_certs in [false, true] {
-            for plain_text in [UnencryptedHttp::Refuse, UnencryptedHttp::Allow] {
-                http_client_builder(
-                    accept_invalid_certs,
-                    TlsCryptoLevel::PostQuantumOnly,
-                    plain_text,
-                )
-                .unwrap()
-                .build()
-                .unwrap();
+    fn every_level_gets_a_client() {
+        for crypto_level in [TlsCryptoLevel::Normal, TlsCryptoLevel::PostQuantumOnly] {
+            for accept_invalid_certs in [false, true] {
+                for plain_text in [UnencryptedHttp::Refuse, UnencryptedHttp::Allow] {
+                    http_client_builder(accept_invalid_certs, crypto_level, plain_text)
+                        .unwrap()
+                        .build()
+                        .unwrap();
+                }
             }
         }
+    }
+
+    #[test]
+    fn only_a_post_quantum_only_level_refuses_plain_text() {
+        use TlsCryptoLevel::{Normal, PostQuantumOnly};
+        let refuses = |level, scheme, host| refuses_plain_text(level, Some(scheme), Some(host));
+        assert!(refuses(PostQuantumOnly, "http", "minio.example.com"));
+        assert!(!refuses(PostQuantumOnly, "https", "minio.example.com"));
+        assert!(!refuses(PostQuantumOnly, "http", "169.254.169.254"));
+        assert!(!refuses(Normal, "http", "minio.example.com"));
     }
 }

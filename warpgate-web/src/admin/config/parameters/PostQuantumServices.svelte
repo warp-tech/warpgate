@@ -57,9 +57,3 @@
         {/each}
     </tbody>
 </table>
-
-<HelpText>
-    Warpgate's connection to its own database is not covered. A login that
-    depends on an LDAP or SSO provider without post-quantum support stops
-    working.
-</HelpText>
