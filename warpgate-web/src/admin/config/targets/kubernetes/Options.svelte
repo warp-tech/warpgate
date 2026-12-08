@@ -109,8 +109,8 @@
             Impersonate-Group per role that both grants access to this target
             and the user holds. With SSO role sync those roles are their
             identity provider groups. Cluster RBAC on those groups decides what
-            the user may do, so the target credential needs the impersonate
-            verb on users and groups.
+            the user may do, so the target credential needs the impersonate verb
+            on users and groups.
         </InfoBox>
     {/if}
 </Section>
