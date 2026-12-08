@@ -17,7 +17,9 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use futures::{StreamExt, TryStreamExt};
-use poem::http::header::{CONNECTION, CONTENT_LENGTH, COOKIE, HOST, TRANSFER_ENCODING, UPGRADE};
+use poem::http::header::{
+    CONNECTION, CONTENT_LENGTH, COOKIE, HOST, SET_COOKIE, TRANSFER_ENCODING, UPGRADE,
+};
 use poem::http::{HeaderName, StatusCode};
 use poem::web::websocket::WebSocket;
 use poem::{Body, IntoResponse, Request, Response};
@@ -238,7 +240,7 @@ async fn forward_http_inner(
 
     let mut builder = Response::builder().status(response.status());
     for (name, value) in response.headers() {
-        if should_forward(name) {
+        if should_return(name, identity.forwards_cookie()) {
             builder = builder.header(name, value);
         }
     }
@@ -322,6 +324,13 @@ fn should_forward(name: &HeaderName) -> bool {
         && name != COOKIE
 }
 
+/// Response headers passed back to the client from a cluster hop. A peer that
+/// did not get the client's cookie answers with its own session, so its
+/// `Set-Cookie` would replace the client's session cookie and log them out.
+fn should_return(name: &HeaderName, cookie_forwarded: bool) -> bool {
+    should_forward(name) && (cookie_forwarded || name != SET_COOKIE)
+}
+
 pub trait ReparseForwardedResponse: Sized {
     fn reparse_forwarded_response(
         response: Response,
@@ -364,7 +373,7 @@ mod tests {
         RequestAuthorization, X_WARPGATE_CLUSTER_IDENTITY, X_WARPGATE_CLUSTER_IDENTITY_TOKEN,
     };
 
-    use super::request_authorization_as_forwarded_identity_headers as headers;
+    use super::{request_authorization_as_forwarded_identity_headers as headers, should_return};
 
     #[test]
     fn forwarded_identity_keeps_the_token_marker() {
@@ -389,5 +398,14 @@ mod tests {
         );
 
         assert!(names(RequestAuthorization::AdminToken).is_empty());
+    }
+
+    #[test]
+    fn peer_set_cookie_is_only_returned_when_the_cookie_was_forwarded() {
+        use poem::http::header::{CONTENT_TYPE, SET_COOKIE};
+
+        assert!(!should_return(&SET_COOKIE, false));
+        assert!(should_return(&SET_COOKIE, true));
+        assert!(should_return(&CONTENT_TYPE, false));
     }
 }
