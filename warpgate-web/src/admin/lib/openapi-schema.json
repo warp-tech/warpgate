@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-11-g7f35a34ad-modified"
+    "version": "v0.31.1-14-gaae72acc0-modified"
   },
   "servers": [
     {
@@ -8031,7 +8031,8 @@
           "SecretBackends",
           "RecordingStorage",
           "Aws",
-          "Gitops"
+          "Gitops",
+          "Analytics"
         ]
       },
       "PostQuantumTargetProtocol": {

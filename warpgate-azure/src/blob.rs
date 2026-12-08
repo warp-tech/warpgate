@@ -250,12 +250,14 @@ fn post_quantum_http_client(
     if crypto_level == TlsCryptoLevel::Normal {
         return Ok(None);
     }
-    // The timeouts and redirect policy of the SDK's default client
+    // The timeouts and redirect policy of the SDK's default client. A proxy
+    // from the environment would receive the plain HTTP credential requests
     let client = http_client_builder(false, crypto_level, UnencryptedHttp::Allow)
         .map_err(|e| AzureError::Config(format!("TLS setup: {e}")))?
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .build()
         .map_err(|e| AzureError::Config(format!("HTTP client: {e}")))?;
     Ok(Some(PostQuantumHttpClient(client)))

@@ -11,7 +11,8 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: SshClientKeyId,
     pub label: String,
-    /// PKCS#8 PEM (encrypted at rest), or a reference to a secret backend
+    /// OpenSSH private key, or PKCS#8 PEM (legacy rows), encrypted at rest. Or a reference to a
+    /// secret backend
     #[sea_orm(column_type = "Text")]
     pub secret_key: MaybeSecretRef,
     /// OpenSSH `<algo> <base64>` form, used for display and de-duplication, or PKCS#8 (legacy rows)

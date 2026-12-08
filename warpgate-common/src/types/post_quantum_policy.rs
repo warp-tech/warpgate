@@ -162,6 +162,8 @@ pub enum PostQuantumService {
     /// AWS APIs used for IAM role authentication to targets
     Aws,
     Gitops,
+    /// The usage report, when the admin has enabled it
+    Analytics,
 }
 
 /// Connections that are refused without a post-quantum key exchange
@@ -208,7 +210,7 @@ mod tests {
         let all: ServiceSet = PostQuantumService::iter().collect();
         assert_eq!(
             serde_json::to_string(&all).unwrap(),
-            r#"["Ldap","Sso","SecretBackends","RecordingStorage","Aws","Gitops"]"#
+            r#"["Ldap","Sso","SecretBackends","RecordingStorage","Aws","Gitops","Analytics"]"#
         );
     }
 }

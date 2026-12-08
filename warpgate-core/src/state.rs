@@ -490,7 +490,7 @@ mod tests {
 
         let mut parameters: Parameters::ActiveModel =
             Parameters::Entity::get(&db).await.unwrap().into();
-        parameters.post_quantum_only_targets = Set(Some([Protocol::Http].into_iter().collect()));
+        parameters.post_quantum_only_targets = Set([Protocol::Http].into_iter().collect());
         parameters.update(&db).await.unwrap();
 
         let started = parent

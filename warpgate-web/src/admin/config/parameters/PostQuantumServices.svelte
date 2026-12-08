@@ -16,6 +16,7 @@
         [PostQuantumService.RecordingStorage]: 'Recording storage',
         [PostQuantumService.Aws]: 'AWS APIs',
         [PostQuantumService.Gitops]: 'GitOps',
+        [PostQuantumService.Analytics]: 'Analytics',
     }
 </script>
 

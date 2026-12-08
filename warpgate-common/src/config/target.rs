@@ -274,7 +274,8 @@ pub struct Tls {
     pub crypto_level: TlsCryptoLevel,
 }
 
-// API compat wrapper for `Tls` due to addition of `crypto_level` omit it. It is an `Option` and not `#[oai(default)]`: a default wraps the enum reference in `allOf`, which client generators mistype
+// The API form of `Tls`. A request may omit `crypto_level`. The field is an `Option` and not
+// `#[oai(default)]`: a default wraps the enum reference in `allOf`, which client generators mistype
 #[derive(Object)]
 #[oai(rename = "Tls")]
 struct ApiTls {

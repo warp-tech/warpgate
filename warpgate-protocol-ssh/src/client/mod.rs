@@ -763,7 +763,7 @@ fn preferred_algos(level: SshCryptoLevel) -> Preferred {
         return post_quantum_only_algorithms();
     }
 
-    // Each next level starts expands on the previous one
+    // Each level adds to the previous one
 
     let mut kex = Preferred::POST_QUANTUM.kex.into_owned();
     let classical: Vec<_> = Preferred::DEFAULT

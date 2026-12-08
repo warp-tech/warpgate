@@ -1,5 +1,7 @@
 avoid-breaking-exported-api = false
 allow-unwrap-in-tests = true
+# `reqwest::Client::default()` and a derived `Default` on a struct that holds a client are not
+# caught: a trait impl has no path to disallow.
 disallowed-methods = [
     { path = "sea_orm::TransactionTrait::begin", reason = "deferred transactions fail under concurrent writes on SQLite; use warpgate_db_entities::begin_write" },
     { path = "sea_orm::TransactionTrait::transaction", reason = "deferred transactions fail under concurrent writes on SQLite; use warpgate_db_entities::begin_write" },

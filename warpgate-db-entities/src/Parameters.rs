@@ -14,8 +14,7 @@ use warpgate_azure::AzureBlobConfig;
 use warpgate_common::auth::CredentialKind;
 use warpgate_common::{
     MaybeSecretRef, PasswordPolicy, PostQuantumPolicy, Protocol, ProtocolSet, ServiceSet,
-    SshHostKeyKind,
-    StoredSecret, StoredSecrets, UserAuthCredential, UserRequireCredentialsPolicy,
+    SshHostKeyKind, StoredSecret, StoredSecrets, UserAuthCredential, UserRequireCredentialsPolicy,
 };
 
 #[derive(Debug, PartialEq, Eq, Serialize, Clone, Copy, Enum, EnumIter, DeriveActiveEnum)]
@@ -339,12 +338,12 @@ pub struct Model {
     #[sea_orm(column_type = "Text")]
     pub banner: String,
     pub web_clients_enabled: bool,
-    #[sea_orm(column_type = "Json", nullable)]
-    pub post_quantum_only_clients: Option<ProtocolSet>,
-    #[sea_orm(column_type = "Json", nullable)]
-    pub post_quantum_only_targets: Option<ProtocolSet>,
-    #[sea_orm(column_type = "Json", nullable)]
-    pub post_quantum_only_services: Option<ServiceSet>,
+    #[sea_orm(column_type = "Json")]
+    pub post_quantum_only_clients: ProtocolSet,
+    #[sea_orm(column_type = "Json")]
+    pub post_quantum_only_targets: ProtocolSet,
+    #[sea_orm(column_type = "Json")]
+    pub post_quantum_only_services: ServiceSet,
     pub analytics_consent: AnalyticsConsent,
     pub analytics_normal: bool,
     pub analytics_instance_id: String,
@@ -405,11 +404,11 @@ impl Column {
 
 impl Model {
     pub fn post_quantum_policy(&self) -> PostQuantumPolicy {
-        post_quantum_policy(
-            self.post_quantum_only_clients.clone(),
-            self.post_quantum_only_targets.clone(),
-            self.post_quantum_only_services.clone(),
-        )
+        PostQuantumPolicy {
+            clients: self.post_quantum_only_clients.clone(),
+            targets: self.post_quantum_only_targets.clone(),
+            services: self.post_quantum_only_services.clone(),
+        }
     }
 
     pub const fn ssh_host_key(&self, kind: SshHostKeyKind) -> &StoredSecret {
@@ -553,24 +552,16 @@ impl Entity {
             .one(db)
             .await?
             .ok_or_else(missing_row)?;
-        Ok(post_quantum_policy(clients, targets, services))
+        Ok(PostQuantumPolicy {
+            clients,
+            targets,
+            services,
+        })
     }
 }
 
 fn missing_row() -> DbErr {
     DbErr::RecordNotFound("the parameters row is missing; run the database migrations".into())
-}
-
-fn post_quantum_policy(
-    clients: Option<ProtocolSet>,
-    targets: Option<ProtocolSet>,
-    services: Option<ServiceSet>,
-) -> PostQuantumPolicy {
-    PostQuantumPolicy {
-        clients: clients.unwrap_or_default(),
-        targets: targets.unwrap_or_default(),
-        services: services.unwrap_or_default(),
-    }
 }
 
 #[cfg(test)]
@@ -654,9 +645,9 @@ mod tests {
             lp_preauth_timeout_seconds: 0,
             banner: "".into(),
             web_clients_enabled: true,
-            post_quantum_only_clients: None,
-            post_quantum_only_targets: None,
-            post_quantum_only_services: None,
+            post_quantum_only_clients: ProtocolSet::default(),
+            post_quantum_only_targets: ProtocolSet::default(),
+            post_quantum_only_services: ServiceSet::default(),
             analytics_consent: AnalyticsConsent::Undecided,
             analytics_normal: false,
             analytics_instance_id: "".into(),

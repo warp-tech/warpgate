@@ -640,23 +640,17 @@ impl Api {
         parameters.post_quantum_only_clients = body
             .post_quantum_only_clients
             .as_ref()
+            .map_or(NotSet, |protocols| Set(protocols.iter().copied().collect()));
+        parameters.post_quantum_only_targets = body
+            .post_quantum_only_targets
+            .as_ref()
             .map_or(NotSet, |protocols| {
-                Set(Some(protocols.iter().copied().collect()))
+                Set(protocols.iter().copied().map(Protocol::from).collect())
             });
-        parameters.post_quantum_only_targets =
-            body.post_quantum_only_targets
-                .as_ref()
-                .map_or(NotSet, |protocols| {
-                    Set(Some(
-                        protocols.iter().copied().map(Protocol::from).collect(),
-                    ))
-                });
         parameters.post_quantum_only_services = body
             .post_quantum_only_services
             .as_ref()
-            .map_or(NotSet, |services| {
-                Set(Some(services.iter().copied().collect()))
-            });
+            .map_or(NotSet, |services| Set(services.iter().copied().collect()));
         parameters.web_auth_max_age_seconds = body.web_auth_max_age_seconds.map_or(NotSet, Set);
         parameters.web_approval_grace_period_seconds =
             body.web_approval_grace_period_seconds.map_or(NotSet, Set);
