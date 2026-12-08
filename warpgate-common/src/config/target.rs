@@ -452,6 +452,8 @@ pub struct Target {
     pub ticket_requests_disabled: bool,
     pub ticket_require_approval: bool,
     pub require_approval: bool,
+    #[serde(default)]
+    pub require_mfa: bool,
     pub ticket_max_uses: Option<i16>,
     #[serde(default)]
     pub provider: Option<ProviderId>,
@@ -472,6 +474,8 @@ pub struct TargetDataRequest {
     pub ticket_requests_disabled: bool,
     pub ticket_require_approval: bool,
     pub require_approval: bool,
+    #[oai(default)]
+    pub require_mfa: bool,
     #[oai(validator(minimum(value = "1")))]
     pub ticket_max_uses: Option<i16>,
 }
@@ -685,6 +689,38 @@ mod tests {
         TargetSSHOptions, Tls,
     };
     use crate::StoredSecrets;
+
+    #[test]
+    fn require_mfa_defaults_and_api_parsing() -> Result<(), Box<dyn std::error::Error>> {
+        use poem_openapi::types::{ParseFromJSON, ToJSON};
+
+        let mut config = serde_json::json!({
+            "name": "web", "description": "", "http": {"url": "https://example.com"},
+            "ticket_requests_disabled": false, "ticket_require_approval": false,
+            "require_approval": false
+        });
+        let target: super::Target = serde_json::from_value(config.clone())?;
+        assert!(!target.require_mfa);
+        config["require_mfa"] = true.into();
+        let target: super::Target = serde_json::from_value(config)?;
+        assert!(target.require_mfa);
+
+        let mut request = serde_json::json!({
+            "name": "web", "options": target.options.to_json(),
+            "ticket_requests_disabled": false, "ticket_require_approval": false,
+            "require_approval": false
+        });
+        let parsed = super::TargetDataRequest::parse_from_json(Some(request.clone()))
+            .map_err(|error| error.into_message())?;
+        assert!(!parsed.require_mfa);
+        request["require_mfa"] = true.into();
+        let parsed = super::TargetDataRequest::parse_from_json(Some(request.clone()))
+            .map_err(|error| error.into_message())?;
+        assert!(parsed.require_mfa);
+        request["require_mfa"] = "true".into();
+        assert!(super::TargetDataRequest::parse_from_json(Some(request)).is_err());
+        Ok(())
+    }
 
     const REFERENCE: &str = "secret://vault-prod/secret/db#password";
 

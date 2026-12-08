@@ -398,8 +398,16 @@ impl Api {
             sid: response.sid.clone(),
         });
 
-        if let Ok(user_info) = outcome.into_accepted() {
-            authorize_session(req, &ctx, user_info).await?;
+        if outcome.into_accepted().is_ok()
+            && crate::api::auth::pending_target_mfa(
+                session,
+                services.config_provider.as_ref(),
+                warpgate_core::AuthorizedIdentity::from_auth_state(&state),
+            )
+            .await?
+            .is_none()
+        {
+            authorize_session(req, &ctx, &state).await?;
             state.emit_authenticated_event_once();
             if let Some(ip) = client_ip {
                 let _ = services

@@ -114,12 +114,19 @@ pub async fn authorize_web_client_target(
 
     let identity = full.identity(protocol);
 
-    Ok(authorize_for_target(config_provider, &identity, target)
-        .await?
-        .map_or(
+    let name = target.name.clone();
+    match authorize_for_target(config_provider, &identity, target).await {
+        Err(WarpgateError::TargetMfaRequired(_)) if ctx.auth.is_session() => {
+            session.set_target_name(name);
+            Ok(WebClientTargetAccess::ReauthRequired)
+        }
+        Err(WarpgateError::TargetMfaRequired(_)) => Ok(WebClientTargetAccess::Forbidden),
+        Err(error) => Err(error.into()),
+        Ok(result) => Ok(result.map_or(
             WebClientTargetAccess::Forbidden,
             WebClientTargetAccess::Authorized,
-        ))
+        )),
+    }
 }
 
 /// only the protocols that can be proxied through a web client (SSH, RDP, VNC)

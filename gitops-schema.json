@@ -853,6 +853,10 @@
           "default": false,
           "type": "boolean"
         },
+        "require_mfa": {
+          "default": false,
+          "type": "boolean"
+        },
         "roles": {
           "default": [],
           "description": "Role names that are allowed to access the target",

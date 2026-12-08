@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -8,7 +9,7 @@ use poem::session::Session;
 use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
-use warpgate_common::auth::AuthStateUserInfo;
+use warpgate_common::auth::{AuthResult, AuthState, AuthStateUserInfo, CredentialKind};
 use warpgate_common::{Protocol, TargetId, UserId, WarpgateError};
 use warpgate_core::AuthorizedIdentity;
 use warpgate_db_entities::Parameters;
@@ -66,11 +67,13 @@ fn login_too_old(
 }
 
 /// Represents the source of authentication of a session
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub enum SessionAuthorization {
     User {
         user_id: UserId,
         username: String,
+        #[serde(default)]
+        verified_credential_kinds: HashSet<CredentialKind>,
     },
     Ticket {
         user_id: UserId,
@@ -84,6 +87,18 @@ pub enum SessionAuthorization {
 }
 
 impl SessionAuthorization {
+    /// Captures only factors verified by the server in an accepted login attempt.
+    pub fn from_auth_state(state: &AuthState) -> Option<Self> {
+        let AuthResult::Accepted { user_info } = state.verify() else {
+            return None;
+        };
+        Some(Self::User {
+            user_id: user_info.id,
+            username: user_info.username,
+            verified_credential_kinds: state.valid_credential_kinds(),
+        })
+    }
+
     pub const fn username(&self) -> &String {
         match self {
             Self::User { username, .. } | Self::Ticket { username, .. } => username,
@@ -226,7 +241,7 @@ impl Deref for AuthenticatedRequestContext {
 /// Created only by RequestAuthorization::as_full_user
 /// (compile time enforcement)
 #[derive(Debug, Clone)]
-pub struct FullUserAuthorization(AuthStateUserInfo);
+pub struct FullUserAuthorization(AuthStateUserInfo, HashSet<CredentialKind>);
 
 impl FullUserAuthorization {
     pub const fn user_id(&self) -> UserId {
@@ -239,6 +254,7 @@ impl FullUserAuthorization {
 
     pub fn identity(&self, protocol: Protocol) -> AuthorizedIdentity {
         AuthorizedIdentity::for_authenticated_session(self.0.clone(), protocol)
+            .with_session_factors(self.1.clone())
     }
 }
 
@@ -273,13 +289,24 @@ impl RequestAuthorization {
     /// Type safety chokepoint - only this produces [FullUserAuthorization]
     pub fn as_full_user(&self) -> Option<FullUserAuthorization> {
         match self {
-            Self::Session(SessionAuthorization::User { user_id, username })
-            | Self::UserToken { user_id, username } => {
-                Some(FullUserAuthorization(AuthStateUserInfo {
+            Self::Session(SessionAuthorization::User {
+                user_id,
+                username,
+                verified_credential_kinds,
+            }) => Some(FullUserAuthorization(
+                AuthStateUserInfo {
                     id: *user_id,
                     username: username.clone(),
-                }))
-            }
+                },
+                verified_credential_kinds.clone(),
+            )),
+            Self::UserToken { user_id, username } => Some(FullUserAuthorization(
+                AuthStateUserInfo {
+                    id: *user_id,
+                    username: username.clone(),
+                },
+                HashSet::new(),
+            )),
             Self::Session(SessionAuthorization::Ticket { .. })
             | Self::AdminToken
             | Self::ClusterPeer => None,
@@ -343,6 +370,7 @@ mod tests {
         RequestAuthorization::Session(SessionAuthorization::User {
             user_id: UserId(Uuid::nil()),
             username: "alice".into(),
+            verified_credential_kinds: Default::default(),
         })
     }
 
@@ -351,6 +379,41 @@ mod tests {
             user_id: UserId(Uuid::nil()),
             username: "alice".into(),
         }
+    }
+
+    #[test]
+    fn unverified_or_rejected_states_cannot_become_session_evidence() {
+        use tokio::sync::broadcast;
+        use warpgate_common::UserSessionId;
+        use warpgate_common::auth::{
+            AnySingleCredentialPolicy, AuthState, AuthStateUserInfo, CredentialKind,
+        };
+
+        let (tx, _) = broadcast::channel(1);
+        let mut state = AuthState::new(
+            UserSessionId(Uuid::new_v4()),
+            None,
+            AuthStateUserInfo {
+                id: UserId(Uuid::new_v4()),
+                username: "alice".into(),
+            },
+            warpgate_common::Protocol::Http,
+            String::new(),
+            Box::new(AnySingleCredentialPolicy {
+                supported_credential_types: [CredentialKind::Password, CredentialKind::Totp]
+                    .into_iter()
+                    .collect(),
+            }),
+            tx,
+        );
+        assert!(SessionAuthorization::from_auth_state(&state).is_none());
+        state.reject();
+        assert!(SessionAuthorization::from_auth_state(&state).is_none());
+        assert!(
+            user_token()
+                .as_full_user()
+                .is_some_and(|full| full.1.is_empty())
+        );
     }
 
     #[test]

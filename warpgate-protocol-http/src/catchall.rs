@@ -48,7 +48,20 @@ pub async fn catchall_endpoint(
     let Some(RequestTarget {
         authorization,
         remember,
-    }) = get_target_for_request(req, &ctx).await?
+    }) = (match get_target_for_request(req, &ctx).await {
+        Err(error)
+            if matches!(
+                error.downcast_ref::<WarpgateError>(),
+                Some(WarpgateError::TargetMfaRequired(_))
+            ) && matches!(
+                ctx.auth,
+                RequestAuthorization::Session(SessionAuthorization::User { .. })
+            ) =>
+        {
+            return Ok(crate::common::gateway_redirect(req));
+        }
+        result => result?,
+    })
     else {
         return Ok(target_select_redirect());
     };
@@ -211,7 +224,7 @@ async fn get_target_for_request(
                 target,
                 *ticket_id,
                 crate::common::PROTOCOL_NAME,
-            ))
+            )?)
             .map(|authorization| RequestTarget {
                 authorization,
                 remember: false,
@@ -285,15 +298,22 @@ async fn get_target_for_request(
             belongs
         });
 
-        if let Some(target) = target
-            && let Some(authorization) =
-                authorize_for_target(config_provider, &identity, target).await?
-            && let Some(authorization) = is_http_authorization(authorization)
-        {
-            return Ok(Some(RequestTarget {
-                authorization,
-                remember,
-            }));
+        if let Some(target) = target {
+            let name = target.name.clone();
+            let authorization = match authorize_for_target(config_provider, &identity, target).await
+            {
+                Err(error @ WarpgateError::TargetMfaRequired(_)) => {
+                    session.set_target_name(name);
+                    return Err(error.into());
+                }
+                result => result?,
+            };
+            if let Some(authorization) = authorization.and_then(is_http_authorization) {
+                return Ok(Some(RequestTarget {
+                    authorization,
+                    remember,
+                }));
+            }
         }
     }
 
@@ -330,6 +350,7 @@ mod tests {
             ticket_requests_disabled: false,
             ticket_require_approval: false,
             require_approval: false,
+            require_mfa: false,
             ticket_max_uses: None,
             provider: None,
         }

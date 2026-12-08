@@ -220,6 +220,7 @@ pub(crate) mod tests {
             ticket_requests_disabled: false,
             ticket_require_approval: false,
             require_approval: false,
+            require_mfa: false,
             ticket_max_uses: None,
         }
     }
@@ -242,6 +243,46 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .len()
+    }
+
+    #[tokio::test]
+    async fn target_require_mfa_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await?;
+        migrate_database(&db).await?;
+        let spec: warpgate_resources::TargetSpec = serde_json::from_value(json!({
+            "options": {"ssh": {"host": "h"}}
+        }))?;
+        assert!(!spec.require_mfa);
+        let mut request = spec.data_request("mfa", spec.options.clone(), None);
+        assert!(!request.require_mfa);
+        let created = targets::create(&db, Actor::Admin, &request)
+            .await?
+            .skip_audit();
+        assert!(!created.require_mfa);
+        request.require_mfa = true;
+        let updated = targets::update(&db, Actor::Admin, created.id, &request)
+            .await?
+            .skip_audit();
+        assert!(updated.require_mfa);
+        let stored = Target::Entity::find_by_id(created.id)
+            .one(&db)
+            .await?
+            .ok_or("missing target")?;
+        let config: warpgate_common::Target = stored.try_into()?;
+        assert!(config.require_mfa);
+        let row = targets::row(config, vec![], &targets::Names::default())?;
+        assert!(row.live.require_mfa);
+        let spec: warpgate_resources::TargetSpec =
+            serde_json::from_value(serde_json::to_value(&row.live)?)?;
+        let mut request = spec.data_request("mfa", spec.options.clone(), None);
+        assert!(request.require_mfa);
+        request.require_mfa = false;
+        let updated = targets::update(&db, Actor::Admin, created.id, &request)
+            .await?
+            .skip_audit();
+        assert!(!updated.require_mfa);
+        Ok(())
     }
 
     #[tokio::test]

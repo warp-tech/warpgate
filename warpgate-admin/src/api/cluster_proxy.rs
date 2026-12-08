@@ -41,9 +41,8 @@ pub use warpgate_core::cluster::{Owner, RemoteNode};
 /// Who a forwarded request acts as on the peer.
 enum ForwardIdentity<'a> {
     /// An authenticated request: the peer runs it as this user and re-checks
-    /// ownership of whatever the path names. The browser session cookie is
-    /// dropped — peer hops authenticate via the node's TLS identity, not the
-    /// cookie.
+    /// ownership of whatever the path names. Full browser sessions also forward
+    /// their cookie so the peer restores verified factors from server storage.
     User(&'a RequestAuthorization),
     /// An in-progress, not-yet-authenticated login: there is no identity to
     /// stamp, and the session cookie is forwarded instead so the peer resolves
@@ -60,7 +59,13 @@ impl ForwardIdentity<'_> {
     }
 
     const fn forwards_cookie(&self) -> bool {
-        matches!(self, Self::PendingLogin)
+        matches!(
+            self,
+            Self::PendingLogin
+                | Self::User(RequestAuthorization::Session(
+                    warpgate_common_http::SessionAuthorization::User { .. }
+                ))
+        )
     }
 }
 
@@ -273,6 +278,11 @@ pub async fn forward_websocket(
     for (name, value) in request_authorization_as_forwarded_identity_headers(&ctx.auth) {
         builder = builder.header(name, value);
     }
+    if ForwardIdentity::User(&ctx.auth).forwards_cookie()
+        && let Some(cookie) = req.headers().get(COOKIE)
+    {
+        builder = builder.header(COOKIE, cookie);
+    }
     let request = builder.body(()).map_err(poem::error::InternalServerError)?;
 
     let stream = connect_any(&addrs).await.map_err(|e| {
@@ -367,12 +377,37 @@ mod tests {
     use super::request_authorization_as_forwarded_identity_headers as headers;
 
     #[test]
+    fn only_browser_auth_forwards_server_session_evidence() {
+        use super::ForwardIdentity;
+        let session = RequestAuthorization::Session(SessionAuthorization::User {
+            user_id: UserId(Uuid::nil()),
+            username: "alice".into(),
+            verified_credential_kinds: [warpgate_common::auth::CredentialKind::Totp]
+                .into_iter()
+                .collect(),
+        });
+        assert!(ForwardIdentity::User(&session).forwards_cookie());
+        assert_eq!(headers(&session).len(), 1);
+        let token = RequestAuthorization::UserToken {
+            user_id: UserId(Uuid::nil()),
+            username: "alice".into(),
+        };
+        assert!(!ForwardIdentity::User(&token).forwards_cookie());
+        assert!(ForwardIdentity::PendingLogin.forwards_cookie());
+        assert!(!super::should_forward(&poem::http::header::COOKIE));
+        assert!(!super::should_forward(
+            &poem::http::HeaderName::from_static("x-warpgate-verified-factors")
+        ));
+    }
+
+    #[test]
     fn forwarded_identity_keeps_the_token_marker() {
         let names = |auth| -> Vec<_> { headers(&auth).into_iter().map(|(name, _)| name).collect() };
 
         let session = RequestAuthorization::Session(SessionAuthorization::User {
             user_id: UserId(Uuid::nil()),
             username: "alice".into(),
+            verified_credential_kinds: Default::default(),
         });
         assert_eq!(names(session), [X_WARPGATE_CLUSTER_IDENTITY.clone()]);
 

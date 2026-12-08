@@ -607,6 +607,22 @@
                                 requests are refused with a retryable response
                                 until then.
                             </small>
+                            <label
+                                for="requireMfa"
+                                class="d-flex align-items-center mt-3 mb-2"
+                            >
+                                <Input
+                                    id="requireMfa"
+                                    class="mb-0 me-2"
+                                    type="switch"
+                                    on:change={() => {
+                                        target.requireMfa = !target.requireMfa
+                                        update()
+                                    }}
+                                    checked={target.requireMfa}
+                                />
+                                <div>Require second factor</div>
+                            </label>
                         </Section>
 
                         {#if $serverInfo?.ticketSelfServiceEnabled}

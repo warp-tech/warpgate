@@ -467,6 +467,15 @@ async fn record_sso_subject(
 }
 
 impl ConfigProvider for DatabaseConfigProvider {
+    async fn target_mfa_required_factor(
+        &self,
+        verified: &HashSet<CredentialKind>,
+    ) -> Result<Option<CredentialKind>, WarpgateError> {
+        Ok(entities::Parameters::Entity::get(&self.db)
+            .await?
+            .target_mfa_required_factor(verified))
+    }
+
     async fn list_users(&self) -> Result<Vec<User>, WarpgateError> {
         let db = &self.db;
 

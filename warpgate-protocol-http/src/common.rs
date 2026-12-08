@@ -16,7 +16,7 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use tracing::Instrument;
 use uuid::Uuid;
-use warpgate_common::auth::{AuthResult, AuthState, AuthStateUserInfo, CredentialKind};
+use warpgate_common::auth::{AuthResult, AuthState, CredentialKind};
 use warpgate_common::helpers::username::username_eq_ci;
 use warpgate_common::{Protocol, UserSessionId, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
@@ -392,8 +392,13 @@ pub async fn session_id_for_request(
 pub async fn authorize_session(
     req: &Request,
     ctx: &UnauthenticatedRequestContext,
-    user_info: AuthStateUserInfo,
+    state: &AuthState,
 ) -> Result<(), WarpgateError> {
+    let AuthResult::Accepted { user_info } = state.verify() else {
+        return Err(WarpgateError::InconsistentState(
+            "Session requires accepted authentication".into(),
+        ));
+    };
     let session_middleware = Data::<&Arc<Mutex<SessionStore>>>::from_request_without_body(req)
         .await
         .context("SessionStore not in request")?;
@@ -429,7 +434,11 @@ pub async fn authorize_session(
                 .await
                 .remove_session(old_id)
                 .await;
+            let target = session.get_target_name();
             session.clear();
+            if let Some(target) = target {
+                session.set_target_name(target);
+            }
             server_handle = session_middleware
                 .lock()
                 .await
@@ -449,10 +458,9 @@ pub async fn authorize_session(
         rotation.apply(session).await?;
     }
 
-    session.set_auth(SessionAuthorization::User {
-        user_id: user_info.id,
-        username: user_info.username,
-    });
+    session.set_auth(SessionAuthorization::from_auth_state(state).ok_or_else(|| {
+        WarpgateError::InconsistentState("Session requires accepted authentication".into())
+    })?);
     warpgate_common_http::auth::stamp_session_auth_time(session);
 
     Ok(())
@@ -491,6 +499,7 @@ async fn cluster_request_authorization(
                 RequestAuthorization::Session(SessionAuthorization::User {
                     user_id: user.id,
                     username: user.username,
+                    verified_credential_kinds: std::collections::HashSet::default(),
                 })
             }
         }))
