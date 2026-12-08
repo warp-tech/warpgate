@@ -79,12 +79,11 @@ impl HTTPProtocolServer {
 /// recordings are on disk (or the config can't be read). Read live so a storage
 /// config change takes effect on the next admin page load.
 async fn recordings_storage_browser_origin(ctx: &UnauthenticatedRequestContext) -> Option<String> {
-    match ctx
-        .parameters()
-        .await
-        .ok()?
+    let parameters = ctx.parameters().await.ok()?;
+    match parameters
         .recordings_storage_config()
         .ok()?
+        .for_connection(&parameters.post_quantum_policy())
     {
         // Streaming through Warpgate keeps the fetch same-origin, so storage
         // only needs allow-listing when the browser is redirected to it.

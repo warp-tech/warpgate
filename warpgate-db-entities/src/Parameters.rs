@@ -13,8 +13,9 @@ use warpgate_aws::S3StorageConfig;
 use warpgate_azure::AzureBlobConfig;
 use warpgate_common::auth::CredentialKind;
 use warpgate_common::{
-    MaybeSecretRef, PasswordPolicy, PostQuantumPolicy, Protocol, ProtocolSet, ServiceSet,
-    SshHostKeyKind, StoredSecret, StoredSecrets, UserAuthCredential, UserRequireCredentialsPolicy,
+    MaybeSecretRef, PasswordPolicy, PostQuantumPolicy, PostQuantumService, Protocol, ProtocolSet,
+    ServiceSet, SshHostKeyKind, StoredSecret, StoredSecrets, UserAuthCredential,
+    UserRequireCredentialsPolicy,
 };
 
 #[derive(Debug, PartialEq, Eq, Serialize, Clone, Copy, Enum, EnumIter, DeriveActiveEnum)]
@@ -146,6 +147,24 @@ impl StoredSecrets for RecordingsStorageConfig {
             Self::S3(s3) => s3.credentials.stored_secret_mut().into_iter().collect(),
             Self::Azure(azure) => azure.credentials.stored_secret_mut().into_iter().collect(),
         }
+    }
+}
+
+impl RecordingsStorageConfig {
+    #[must_use]
+    pub fn for_connection(mut self, policy: &PostQuantumPolicy) -> Self {
+        // force recordings through warpgate if any related PQ policy is active
+        // since we can't guarantee PQ via presigned URLs
+        let restricted = policy.clients.contains(Protocol::Http)
+            || policy
+                .services
+                .contains(PostQuantumService::RecordingStorage);
+        match &mut self {
+            Self::Disk(_) => {}
+            Self::S3(s3) => s3.serve_through_warpgate |= restricted,
+            Self::Azure(azure) => azure.serve_through_warpgate |= restricted,
+        }
+        self
     }
 }
 
@@ -582,6 +601,40 @@ mod tests {
             email: Some("user@example.com".into()),
             subject: None,
         })
+    }
+
+    #[test]
+    fn either_switch_streams_recordings_through_warpgate() {
+        let s3 = || {
+            RecordingsStorageConfig::S3(S3StorageConfig {
+                bucket: "recordings".into(),
+                region: "eu-west-1".into(),
+                endpoint: None,
+                path_style: false,
+                prefix: String::new(),
+                credentials: warpgate_aws::S3Credentials::Auto(warpgate_aws::AutoCredentials {}),
+                scratch_path: None,
+                serve_through_warpgate: false,
+            })
+        };
+        let streams = |policy: PostQuantumPolicy| match s3().for_connection(&policy) {
+            RecordingsStorageConfig::S3(s3) => s3.serve_through_warpgate,
+            _ => unreachable!(),
+        };
+
+        assert!(!streams(PostQuantumPolicy::default()));
+        assert!(streams(PostQuantumPolicy {
+            clients: [Protocol::Http].into_iter().collect(),
+            ..Default::default()
+        }));
+        assert!(streams(PostQuantumPolicy {
+            services: [PostQuantumService::RecordingStorage].into_iter().collect(),
+            ..Default::default()
+        }));
+        assert!(!streams(PostQuantumPolicy {
+            clients: [Protocol::Ssh].into_iter().collect(),
+            ..Default::default()
+        }));
     }
 
     fn parameters(mode: MfaEnforcement, exempt_sso: bool) -> Model {

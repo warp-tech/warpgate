@@ -243,10 +243,9 @@ impl Storage {
         let p = Parameters::Entity::get(db).await?;
         let mut local_root = params.paths_relative_to().clone();
 
-        let crypto_level = p
-            .post_quantum_policy()
-            .service_level(PostQuantumService::RecordingStorage);
-        let backend = match p.recordings_storage_config()? {
+        let policy = p.post_quantum_policy();
+        let crypto_level = policy.service_level(PostQuantumService::RecordingStorage);
+        let backend = match p.recordings_storage_config()?.for_connection(&policy) {
             RecordingsStorageConfig::Disk(disk) => {
                 local_root.push(&disk.path);
                 Backend::Disk
