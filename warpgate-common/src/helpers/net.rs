@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -199,6 +200,7 @@ pub struct PreAuth {
     /// `None` once a credential is accepted
     deadline: Arc<watch::Sender<Option<Instant>>>,
     started: Instant,
+    evicted: Arc<AtomicBool>,
 }
 
 impl PreAuth {
@@ -211,6 +213,12 @@ impl PreAuth {
     /// login that the user approves out of band. The connection keeps its
     /// slot. Counting from the start keeps a client that asks again from
     /// holding the slot longer
+    /// Whether the listener closed the connection to make room for another.
+    /// Says nothing about the client: any client's connection may be chosen
+    pub fn evicted(&self) -> bool {
+        self.evicted.load(Ordering::SeqCst)
+    }
+
     pub fn awaiting_approval(&self, window: Duration) {
         let extended = self.started + window;
         self.deadline.send_if_modified(|deadline| match deadline {
@@ -229,6 +237,7 @@ impl PreAuth {
         Self {
             deadline: Arc::new(watch::channel(Some(Instant::now())).0),
             started: Instant::now(),
+            evicted: Arc::default(),
         }
     }
 
@@ -319,14 +328,13 @@ pub async fn accept_loop<S, F, Fut>(
                 let started = Instant::now();
                 let deadline = Arc::new(watch::channel(Some(started + limits.timeout)).0);
                 let mut deadline_changes = deadline.subscribe();
-                let mut connection = Box::pin(handler(
-                    stream,
-                    remote_address,
-                    PreAuth {
-                        deadline: deadline.clone(),
-                        started,
-                    },
-                ));
+                let pre_auth = PreAuth {
+                    deadline: deadline.clone(),
+                    started,
+                    evicted: Arc::default(),
+                };
+                let mut connection =
+                    Box::pin(handler(stream, remote_address, pre_auth.clone()));
                 loop {
                     let due = *deadline_changes.borrow_and_update();
                     let Some(due) = due else {
@@ -341,6 +349,7 @@ pub async fn accept_loop<S, F, Fut>(
                         }
                         _ = deadline_changes.changed() => {}
                         _ = &mut evicted => {
+                            pre_auth.evicted.store(true, Ordering::SeqCst);
                             drop(connection);
                             info!(%remote_address, "Closed an unauthenticated connection to admit a new one");
                             return;
@@ -468,6 +477,19 @@ mod tests {
     struct FakePolicy {
         limits: PreAuthLimits,
         blocked: AtomicBool,
+        /// Every connection's, in the order they were admitted
+        pre_auths: Mutex<Vec<PreAuth>>,
+    }
+
+    impl FakePolicy {
+        fn evicted(&self) -> Vec<bool> {
+            self.pre_auths
+                .lock()
+                .unwrap()
+                .iter()
+                .map(PreAuth::evicted)
+                .collect()
+        }
     }
 
     #[async_trait]
@@ -493,27 +515,32 @@ mod tests {
         let policy = Arc::new(FakePolicy {
             limits,
             blocked: AtomicBool::new(false),
+            pre_auths: Mutex::default(),
         });
+        let pre_auths = policy.clone();
         tokio::spawn(accept_loop(
             "test",
             incoming,
             false,
             policy.clone(),
-            |mut stream: TcpStream, _, pre_auth: PreAuth| async move {
-                let mut buf = [0u8; 16];
-                loop {
-                    let n = stream.read(&mut buf).await?;
-                    if n == 0 {
-                        return Ok(());
+            move |mut stream: TcpStream, _, pre_auth: PreAuth| {
+                pre_auths.pre_auths.lock().unwrap().push(pre_auth.clone());
+                async move {
+                    let mut buf = [0u8; 16];
+                    loop {
+                        let n = stream.read(&mut buf).await?;
+                        if n == 0 {
+                            return Ok(());
+                        }
+                        let received = || buf.iter().take(n);
+                        if received().any(|b| *b == b'x') {
+                            pre_auth.credential_accepted();
+                        }
+                        if received().any(|b| *b == b'a') {
+                            pre_auth.awaiting_approval(APPROVAL_WINDOW);
+                        }
+                        stream.write_all(b"k").await?;
                     }
-                    let received = || buf.iter().take(n);
-                    if received().any(|b| *b == b'x') {
-                        pre_auth.credential_accepted();
-                    }
-                    if received().any(|b| *b == b'a') {
-                        pre_auth.awaiting_approval(APPROVAL_WINDOW);
-                    }
-                    stream.write_all(b"k").await?;
                 }
             },
         ));
@@ -578,7 +605,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_full_listener_closes_its_oldest_unauthenticated_connection() {
-        let (address, _) = serve(PreAuthLimits {
+        let (address, policy) = serve(PreAuthLimits {
             slots: 2,
             slots_per_source: 8,
             timeout: Duration::from_secs(60),
@@ -595,6 +622,7 @@ mod tests {
         for open in [&mut authenticated, &mut second, &mut newest] {
             assert!(stays_open(open).await);
         }
+        assert_eq!(policy.evicted(), [false, true, false, false]);
     }
 
     #[tokio::test]
@@ -654,7 +682,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_connection_still_unauthenticated_at_the_deadline_is_closed() {
-        let (address, _) = serve(limits(3, Duration::from_secs(1))).await;
+        let (address, policy) = serve(limits(3, Duration::from_secs(1))).await;
         let mut authenticated = connect(address).await;
         send(&mut authenticated, b"x").await;
         // Its deadline is later than the deadline of `authenticated`
@@ -662,6 +690,7 @@ mod tests {
 
         assert!(closed(&mut idle).await);
         assert!(stays_open(&mut authenticated).await);
+        assert_eq!(policy.evicted(), [false, false]);
     }
 
     #[tokio::test]

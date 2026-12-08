@@ -24,6 +24,7 @@ use warpgate_common::auth::{
     RememberApprovalBy,
 };
 use warpgate_common::eventhub::{EventHub, EventSender};
+use warpgate_common::helpers::net::PreAuth;
 use warpgate_common::helpers::username::username_eq_ci;
 use warpgate_common::{
     Secret, TargetOptions, TargetSSHOptions, TargetSessionId, UserFacingReason, UserSessionId,
@@ -186,6 +187,7 @@ pub struct ServerSession {
     allowed_auth_methods: MethodSet,
     /// Track the state of a client snooping around pre-auth
     probe: ProbeState,
+    pre_auth: PreAuth,
     /// The russh task, which owns the client socket. Dropping the handle
     /// closes the connection. Without it the connection would last until
     /// russh's inactivity timer. `None` once teardown has taken it
@@ -304,6 +306,7 @@ impl ServerSession {
         mut session_handle_rx: UnboundedReceiver<SessionHandleCommand>,
         mut handler_event_rx: UnboundedReceiver<ServerHandlerEvent>,
         protocol_task: AbortOnDropHandle<Result<()>>,
+        pre_auth: PreAuth,
     ) -> Result<impl Future<Output = Result<()>> + use<>> {
         let id = server_handle.lock().await.user_session_id();
 
@@ -349,6 +352,7 @@ impl ServerSession {
             cached_successful_ticket_auth: None,
             allowed_auth_methods: get_allowed_auth_methods(services).await?,
             probe: ProbeState::NoAttempt,
+            pre_auth,
             protocol_task: Some(protocol_task),
         };
 
@@ -2763,8 +2767,10 @@ impl Drop for ServerSession {
         let _ = self.rc_abort_tx.send(());
         // A session that only probed counts as one failed login. Recorded
         // here because the listener ends an unauthenticated session by
-        // dropping it
+        // dropping it. Not when it was evicted: a flood from other sources
+        // would charge the victim's address and username
         if self.user_info.is_none()
+            && !self.pre_auth.evicted()
             && let ProbeState::Probe { username, method } =
                 std::mem::replace(&mut self.probe, ProbeState::Settled)
         {

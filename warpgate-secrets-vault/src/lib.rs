@@ -57,17 +57,18 @@ impl VaultBackend {
 
         let mut builder = VaultClientSettingsBuilder::default();
         builder.address(&config.address);
-        builder.timeout(Some(REQUEST_TIMEOUT));
-        // Set explicitly so vaultrs does not fall back to VAULT_TOKEN / VAULT_CACERT /
-        // VAULT_CAPATH from the environment.
+        // Set explicitly so vaultrs does not read VAULT_TOKEN, VAULT_CACERT,
+        // VAULT_CAPATH, VAULT_CLIENT_CERT, VAULT_CLIENT_KEY or VAULT_SKIP_VERIFY.
+        // Its own HTTP client is replaced below, but building it still loads
+        // the files those name
         builder.token("");
         builder.ca_certs(Vec::new());
+        builder.identity(None);
+        builder.verify(true);
 
         if let Some(ns) = &config.namespace {
             builder.set_namespace(ns.clone());
         }
-
-        builder.verify(!config.tls_skip_verify);
 
         let settings = builder
             .build()

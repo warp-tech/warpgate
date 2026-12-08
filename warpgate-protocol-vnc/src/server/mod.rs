@@ -146,8 +146,8 @@ async fn negotiate_and_authorize(
 ) -> Result<Option<Box<ProxySession>>> {
     // Apple's Diffie-Hellman authentication runs without TLS and has no
     // post-quantum key exchange
-    let allow_apple_dh = services.config.lock().await.store.vnc.enable_ard_auth
-        && !tls_config.post_quantum_required().await?;
+    let ard_enabled = services.config.lock().await.store.vnc.enable_ard_auth;
+    let allow_apple_dh = ard_enabled && !tls_config.post_quantum_required().await?;
 
     // ProtocolVersion + security-type negotiation, then branch per chosen type to get
     // the (possibly TLS-upgraded) viewer stream and the credentials it carries.

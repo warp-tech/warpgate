@@ -1,6 +1,5 @@
 <script lang="ts">
     import { PostQuantumService } from 'admin/lib/api'
-    import HelpText from 'admin/lib/HelpText.svelte'
     import { withMember } from 'common/helpers'
 
     interface Props {

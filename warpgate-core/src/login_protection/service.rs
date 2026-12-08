@@ -88,8 +88,8 @@ pub struct CleanupStats {
 /// (ssh_client_auth_*, ticket_*, record_scp, …). An admin saving new settings
 /// takes effect on the very next login attempt with no restart.
 ///
-/// The pre-auth limits are the exception. Every accepted connection reads
-/// them through a [`CachedParameter`].
+/// The accept path is the exception. Every accepted connection reads
+/// [`PreAuthParameters`] through a [`CachedParameter`].
 ///
 /// Active blocks/lockouts are mirrored in an in-memory [`LoginProtectionCache`]
 /// for the read path; the cache is warmed on startup and updated incrementally
@@ -97,16 +97,30 @@ pub struct CleanupStats {
 pub struct LoginProtectionService {
     db: DatabaseConnection,
     cache: LoginProtectionCache,
-    pre_auth_limits: CachedParameter<PreAuthLimits>,
+    pre_auth: CachedParameter<PreAuthParameters>,
 }
 
-fn pre_auth_limits_from_params(params: &Parameters::Model) -> PreAuthLimits {
-    // A zero would refuse every connection
-    let at_least_one = |value: i32| Ord::max(u32::try_from(value).unwrap_or(0), 1);
-    PreAuthLimits {
-        slots: at_least_one(params.lp_preauth_max_connections) as usize,
-        slots_per_source: at_least_one(params.lp_preauth_max_connections_per_source) as usize,
-        timeout: Duration::from_secs(at_least_one(params.lp_preauth_timeout_seconds).into()),
+#[derive(Clone, Copy)]
+struct PreAuthParameters {
+    limits: PreAuthLimits,
+    login_protection_enabled: bool,
+}
+
+impl PreAuthParameters {
+    fn from_params(params: &Parameters::Model) -> Self {
+        // A zero would refuse every connection
+        let at_least_one = |value: i32| Ord::max(u32::try_from(value).unwrap_or(0), 1);
+        Self {
+            limits: PreAuthLimits {
+                slots: at_least_one(params.lp_preauth_max_connections) as usize,
+                slots_per_source: at_least_one(params.lp_preauth_max_connections_per_source)
+                    as usize,
+                timeout: Duration::from_secs(
+                    at_least_one(params.lp_preauth_timeout_seconds).into(),
+                ),
+            },
+            login_protection_enabled: params.login_protection_enabled,
+        }
     }
 }
 
@@ -174,9 +188,9 @@ impl LoginProtectionService {
             }
         }
         Ok(Self {
-            pre_auth_limits: CachedParameter::new(db.clone(), |db| {
+            pre_auth: CachedParameter::new(db.clone(), |db| {
                 Box::pin(async move {
-                    Ok(pre_auth_limits_from_params(
+                    Ok(PreAuthParameters::from_params(
                         &Parameters::Entity::get(db).await?,
                     ))
                 })
@@ -741,11 +755,17 @@ fn calculate_block_duration(block_count: u32, config: &IpRateLimitConfig) -> Dur
 #[async_trait]
 impl PreAuthPolicy for LoginProtectionService {
     async fn limits(&self) -> Result<PreAuthLimits, WarpgateError> {
-        self.pre_auth_limits.get().await
+        Ok(self.pre_auth.get().await?.limits)
     }
 
+    /// Consults only this node's cache, so that a connection flood costs no
+    /// queries. A block made on another node is enforced at the login,
+    /// through [`Self::ensure_login_allowed`]
     async fn is_blocked(&self, ip: IpAddr) -> Result<bool, WarpgateError> {
-        Ok(self.check_ip_blocked(&ip).await?.is_some())
+        if !self.pre_auth.get().await?.login_protection_enabled {
+            return Ok(false);
+        }
+        Ok(self.cache.is_ip_blocked(&ip.to_canonical()).await.is_some())
     }
 }
 

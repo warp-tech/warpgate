@@ -15,6 +15,7 @@ use tokio::sync::{Mutex, broadcast};
 use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::auth::{AuthState, CredentialKind};
+use warpgate_common::helpers::net::PreAuth;
 use warpgate_common::{
     GlobalParams, PostQuantumPolicy, PostQuantumService, Protocol, Secret, TargetId, UserId,
     UserSessionId, WarpgateConfig, WarpgateError,
@@ -408,17 +409,7 @@ impl Services {
             .exec(&self.db)
             .await?;
 
-        let session = self
-            .state
-            .lock()
-            .await
-            .user_sessions
-            .get(session_id)
-            .cloned();
-        let pre_auth = match session {
-            Some(session) => session.lock().await.pre_auth().cloned(),
-            None => None,
-        };
+        let pre_auth = self.pre_auth(session_id).await;
 
         Ok(self.auth_state_store.lock().await.create(
             session_id,
@@ -429,6 +420,18 @@ impl Services {
             remote_ip,
             pre_auth,
         ))
+    }
+
+    /// The unauthenticated phase of a local connection-bound session
+    pub(crate) async fn pre_auth(&self, session_id: &UserSessionId) -> Option<PreAuth> {
+        let session = self
+            .state
+            .lock()
+            .await
+            .user_sessions
+            .get(session_id)
+            .cloned()?;
+        session.lock().await.pre_auth().cloned()
     }
 
     async fn user_has_sso_credential(&self, user_id: UserId) -> Result<bool, WarpgateError> {

@@ -17,9 +17,7 @@ use warpgate_tls::{TlsCryptoLevel, TlsMode};
 use super::AdminContext;
 use crate::api::common::case_insensitive_search;
 
-pub async fn ldap_crypto_level(
-    admin: &AdminContext,
-) -> Result<TlsCryptoLevel, WarpgateError> {
+pub async fn ldap_crypto_level(admin: &AdminContext) -> Result<TlsCryptoLevel, WarpgateError> {
     admin
         .services()
         .service_crypto_level(PostQuantumService::Ldap)

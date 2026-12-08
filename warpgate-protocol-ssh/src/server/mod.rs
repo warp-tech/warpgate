@@ -127,7 +127,7 @@ async fn _handle_connection(
             handle: Box::new(session_handle),
         },
         stream,
-        pre_auth,
+        pre_auth.clone(),
     )
     .await
     .context("registering session")?;
@@ -194,6 +194,7 @@ async fn _handle_connection(
         session_handle_rx,
         event_rx,
         protocol_task,
+        pre_auth,
     )
     .await
     {

@@ -256,7 +256,8 @@ fn tls_backend(crypto_level: TlsCryptoLevel) -> Result<TlsBackend, SourceError> 
 }
 
 /// The repository's own transport options, with `tls` as the HTTP backend's.
-/// A `file://` source has no HTTP options to change
+/// A `file://` source has no HTTP options to change. Any other transport
+/// (`git://`, `ssh://`) would bypass `tls`, so it is refused
 fn use_tls_backend(
     connection: &mut gix::remote::Connection<'_, '_, '_, Box<dyn Transport + Send>>,
     tls: TlsBackend,
@@ -264,13 +265,17 @@ fn use_tls_backend(
     let Some(url) = connection.remote().url(Direction::Fetch) else {
         return Err(message("the remote has no fetch URL").raise());
     };
+    let is_file = url.scheme == gix::url::Scheme::File;
     let url = url.to_bstring();
     let Some(mut options) = connection
         .remote()
         .repo
         .transport_options(url.as_slice(), None)?
     else {
-        return Ok(());
+        if is_file {
+            return Ok(());
+        }
+        return Err(message("only https:// and file:// sources are supported").raise());
     };
     let Some(http_options) = options.downcast_mut::<http::Options>() else {
         return Err(message("unexpected transport options for an HTTP remote").raise());

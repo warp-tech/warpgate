@@ -171,6 +171,13 @@ impl Services {
 
         let session_id = subject.session_id;
 
+        // A target authorization means the user has authenticated, but a login
+        // without an auth state (a ticket) is still in its unauthenticated
+        // phase, whose deadline is shorter than the wait
+        if let Some(pre_auth) = self.pre_auth(&session_id).await {
+            pre_auth.credential_accepted();
+        }
+
         if self.admin_approval_is_remembered(&subject).await? {
             subject.emit_bypassed_event();
             return Ok(GateOutcome::Approved(ApprovedTarget::new(authorization)));
