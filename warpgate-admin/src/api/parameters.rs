@@ -533,7 +533,7 @@ impl Api {
     ) -> Result<UpdateParametersResponse, WarpgateError> {
         admin
             .require(AdminPermission::GitopsManage)
-            .or(admin.require(AdminPermission::ConfigEdit))?;
+            .or_else(|_| admin.require(AdminPermission::ConfigEdit))?;
 
         let services = admin.services();
         let db = &services.db;

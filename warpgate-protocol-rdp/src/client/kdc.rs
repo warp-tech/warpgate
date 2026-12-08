@@ -17,7 +17,7 @@ pub(super) struct KdcClient {
 }
 
 impl KdcClient {
-    pub(super) fn new(crypto_level: TlsCryptoLevel) -> Self {
+    pub(super) const fn new(crypto_level: TlsCryptoLevel) -> Self {
         Self {
             crypto_level,
             proxy: None,

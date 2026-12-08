@@ -283,7 +283,7 @@ impl PostQuantumPreferringServerConfig {
         post_quantum_required: impl Fn() -> HandshakeFuture<bool> + Send + Sync + 'static,
     ) -> Result<Self, RustlsSetupError> {
         Self::new(
-            |level| {
+            move |level| {
                 Ok(
                     rustls::ServerConfig::builder_with_provider(level.crypto_provider())
                         .with_protocol_versions(level.protocol_versions())?

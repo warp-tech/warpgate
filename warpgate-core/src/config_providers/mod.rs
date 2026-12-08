@@ -177,7 +177,7 @@ impl std::ops::Deref for AuthorizedIdentity {
 /// Converts a stored target into the target that a session connects to.
 /// Every target that reaches a protocol client must pass through here,
 /// because this applies the post-quantum policy
-pub(crate) fn connectable_target(
+pub fn connectable_target(
     model: e::Target::Model,
     policy: &PostQuantumPolicy,
 ) -> Result<Target, WarpgateError> {

@@ -274,6 +274,7 @@ impl AuthStateStore {
     /// the previous one. Anything already waiting on the old state holds its
     /// `Arc` and still observes its outcome; it just stops being reachable by
     /// session id.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn create(
         &mut self,
         session_id: &UserSessionId,

@@ -13,7 +13,7 @@ use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder, is_cred
 
 /// An SDK HTTP client restricted to `crypto_level`. `None` keeps the SDK's
 /// own client
-pub(crate) fn http_client(crypto_level: TlsCryptoLevel) -> Option<SharedHttpClient> {
+pub fn http_client(crypto_level: TlsCryptoLevel) -> Option<SharedHttpClient> {
     match crypto_level {
         TlsCryptoLevel::Normal => None,
         TlsCryptoLevel::PostQuantumOnly => Some(SharedHttpClient::new(PostQuantumHttpClient {

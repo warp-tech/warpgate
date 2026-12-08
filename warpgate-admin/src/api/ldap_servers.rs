@@ -17,7 +17,7 @@ use warpgate_tls::{TlsCryptoLevel, TlsMode};
 use super::AdminContext;
 use crate::api::common::case_insensitive_search;
 
-pub(crate) async fn ldap_crypto_level(
+pub async fn ldap_crypto_level(
     admin: &AdminContext,
 ) -> Result<TlsCryptoLevel, WarpgateError> {
     admin

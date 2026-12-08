@@ -105,7 +105,7 @@ pub enum SshRecordingMetadata {
 /// Post-quantum key exchanges, and only ciphers with 256-bit keys. Grover's
 /// algorithm halves the strength of a cipher key, so AES-128 is left with
 /// 64 bits
-pub(crate) fn post_quantum_only_algorithms() -> Preferred {
+pub fn post_quantum_only_algorithms() -> Preferred {
     const CIPHERS: &[cipher::Name] = &[
         cipher::CHACHA20_POLY1305,
         cipher::AES_256_GCM,

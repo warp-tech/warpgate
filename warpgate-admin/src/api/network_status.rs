@@ -103,6 +103,7 @@ impl Api {
         method = "get",
         operation_id = "get_connection_security"
     )]
+    #[allow(clippy::unused_async)]
     async fn api_get_connection_security(
         &self,
         admin: AdminContext,
