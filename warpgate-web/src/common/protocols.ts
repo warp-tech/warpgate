@@ -150,7 +150,7 @@ export const possibleCredentials: Record<string, Set<CredentialKind>> = {
         CredentialKind.Totp,
         CredentialKind.Sso,
     ]),
-    mysql: new Set([CredentialKind.Password]),
+    mysql: new Set([CredentialKind.Password, CredentialKind.WebUserApproval]),
     postgres: new Set([
         CredentialKind.Password,
         CredentialKind.WebUserApproval,

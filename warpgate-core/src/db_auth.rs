@@ -6,21 +6,26 @@
 //! everything else is [`run_db_authorization`], so the two protocols cannot
 //! drift apart on any of the security-relevant steps.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
+use std::sync::Arc;
 
+use tokio::sync::Mutex;
 use tracing::{error, info, warn};
 use url::Url;
 use warpgate_common::auth::{
-    AuthCredential, AuthResult, AuthSelector, CredentialKind, RememberApprovalBy,
+    AuthCredential, AuthResult, AuthSelector, AuthState, CredentialKind, CredentialPolicyResponse,
+    RememberApprovalBy,
 };
-use warpgate_common::{Protocol, Secret, UserSessionId, WarpgateError};
+use warpgate_common::{Protocol, Secret, TargetId, UserSessionId, WarpgateError};
 
 use crate::approvals::{GateOutcome, GatedConnection};
 use crate::auth::submit_credential;
+use crate::auth_state_store::{AuthStateStore, MySqlReconnectKey};
 use crate::login_protection::FailedAttemptInfo;
 use crate::{
-    ApprovedTarget, AuthorizedIdentity, Services, TargetAuthorization, authorize_and_spend_ticket,
-    authorize_for_target_by_name, wait_for_auth_completion,
+    ApprovedTarget, AuthorizedIdentity, ConfigProvider, Services, TargetAuthorization,
+    authorize_and_spend_ticket, authorize_for_target_by_name, wait_for_auth_completion,
 };
 
 /// Credential kinds the database protocols can collect. In-browser approval
@@ -52,6 +57,18 @@ pub trait DbAuthTransport {
     /// message is sent, so the client sees a clean denial rather than an OK packet
     /// immediately followed by an error.
     const SUPPORTS_WEB_APPROVAL: bool;
+
+    /// MySQL presents the URL in ERR and closes the first socket.
+    const RECONNECT_WEB_APPROVAL: bool = false;
+
+    async fn retain_web_approval(
+        &mut self,
+        _state: Arc<Mutex<AuthState>>,
+        _target_id: TargetId,
+        _password_verified: bool,
+    ) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
 
     /// Ask the client for a password. `Ok(None)` means this protocol has no way
     /// to ask again — MySQL sends its password once, inside the handshake — and
@@ -217,20 +234,78 @@ async fn authorize_user<T: DbAuthTransport>(
         return Ok(None);
     }
 
-    let state_arc = services
-        .create_auth_state(
-            &session_id,
+    let mut mysql_target_id = None;
+    let mut reconnect = if T::RECONNECT_WEB_APPROVAL && T::PROTOCOL == Protocol::MySql {
+        let (user, policy) = AuthStateStore::resolve_user_and_policy(
+            &services.config_provider,
+            &services.login_protection,
             username,
             T::PROTOCOL,
-            target_name,
             supported_credential_kinds(T::SUPPORTS_WEB_APPROVAL),
             Some(remote_ip),
             Some("password"),
         )
         .await?;
+        let target = services
+            .config_provider
+            .get_target_by_name(target_name)
+            .await?;
+        mysql_target_id = target.as_ref().map(|target| target.id);
+        let entry = if let Some(target) = target {
+            let key = MySqlReconnectKey::new(user.id, target.id, target_name, remote_ip);
+            services.auth_state_store.lock().await.mysql_reconnect(&key)
+        } else {
+            None
+        };
+        if let Some(entry) = entry {
+            let mut grant = entry.lock_owned().await;
+            // AnySingle trusts its input factors. Do not feed it a browser
+            // factor that the current policy no longer offers.
+            let needed = match policy.is_sufficient(T::PROTOCOL, &HashSet::new()) {
+                CredentialPolicyResponse::Need(kinds) => kinds,
+                CredentialPolicyResponse::Ok => HashSet::new(),
+            };
+            let mut factors = HashSet::from([CredentialKind::WebUserApproval]);
+            if grant.password_verified {
+                factors.insert(CredentialKind::Password);
+            }
+            factors.retain(|kind| needed.contains(kind));
+            if grant.available().await
+                && matches!(
+                    policy.is_sufficient(T::PROTOCOL, &factors),
+                    CredentialPolicyResponse::Ok
+                )
+            {
+                Some(grant)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let state_arc = if let Some(grant) = &reconnect {
+        grant.state.clone()
+    } else {
+        services
+            .create_auth_state(
+                &session_id,
+                username,
+                T::PROTOCOL,
+                target_name,
+                supported_credential_kinds(T::SUPPORTS_WEB_APPROVAL),
+                Some(remote_ip),
+                Some("password"),
+            )
+            .await?
+    };
+    let mut password_verified = false;
+    let mut password_unavailable = false;
 
-    // Sent before the approval prompt because some clients discard anything that
-    // arrives ahead of it, which spends the permit early.
+    // PostgreSQL spends this before its NoticeResponse; MySQL keeps it unused
+    // while showing the browser link in ERR on the first connection.
     let mut auth_ok = Some(auth_ok);
 
     loop {
@@ -262,6 +337,17 @@ async fn authorize_user<T: DbAuthTransport>(
                     return Ok(None);
                 };
 
+                if reconnect.is_some()
+                    && (mysql_target_id != Some(authorization.target().id)
+                        || !matches!(
+                            authorization.options(),
+                            warpgate_common::TargetOptions::MySql(_)
+                        ))
+                {
+                    transport.send_denied().await?;
+                    return Ok(None);
+                }
+
                 let credentials = state_arc.lock().await.remembered_by();
                 let Some(approved) = hold_for_admin_approval(
                     transport,
@@ -281,8 +367,17 @@ async fn authorize_user<T: DbAuthTransport>(
                     return Ok(None);
                 };
 
+                if let Some(grant) = &mut reconnect
+                    && !grant.available().await
+                {
+                    transport.send_denied().await?;
+                    return Ok(None);
+                }
                 if let Some(permit) = auth_ok.take() {
                     transport.send_auth_ok(permit).await?;
+                }
+                if let Some(grant) = &mut reconnect {
+                    grant.consume();
                 }
 
                 let _ = services
@@ -293,8 +388,20 @@ async fn authorize_user<T: DbAuthTransport>(
                 return Ok(Some(approved));
             }
 
-            AuthResult::Need(kinds) if kinds.contains(&CredentialKind::Password) => {
-                let Some(password) = transport.prompt_password().await? else {
+            AuthResult::Need(kinds)
+                if kinds.contains(&CredentialKind::Password) && !password_unavailable =>
+            {
+                let password = transport.prompt_password().await?;
+                if T::RECONNECT_WEB_APPROVAL
+                    && kinds.contains(&CredentialKind::WebUserApproval)
+                    && password
+                        .as_ref()
+                        .is_none_or(|password| password.expose_secret().is_empty())
+                {
+                    password_unavailable = true;
+                    continue;
+                }
+                let Some(password) = password else {
                     transport.send_denied().await?;
                     return Ok(None);
                 };
@@ -307,6 +414,10 @@ async fn authorize_user<T: DbAuthTransport>(
                 )
                 .await?;
 
+                if outcome.is_valid() {
+                    password_verified = true;
+                }
+
                 // Only an invalid password counts toward brute-force protection;
                 // a valid one that needs a further factor does not.
                 if !outcome.is_valid() {
@@ -317,7 +428,9 @@ async fn authorize_user<T: DbAuthTransport>(
             }
 
             AuthResult::Need(kinds) if kinds.contains(&CredentialKind::WebUserApproval) => {
-                if services.try_web_approval_bypass(&state_arc).await? {
+                if !T::RECONNECT_WEB_APPROVAL
+                    && services.try_web_approval_bypass(&state_arc).await?
+                {
                     continue;
                 }
 
@@ -349,7 +462,19 @@ async fn authorize_user<T: DbAuthTransport>(
                     .await
                     .construct_web_approval_url(external_url);
 
-                if let Some(permit) = auth_ok.take() {
+                if T::RECONNECT_WEB_APPROVAL {
+                    let Some(target_id) = mysql_target_id else {
+                        transport.send_denied().await?;
+                        return Ok(None);
+                    };
+                    if !transport
+                        .retain_web_approval(state_arc.clone(), target_id, password_verified)
+                        .await?
+                    {
+                        transport.send_denied().await?;
+                        return Ok(None);
+                    }
+                } else if let Some(permit) = auth_ok.take() {
                     transport.send_auth_ok(permit).await?;
                 }
 
@@ -358,6 +483,10 @@ async fn authorize_user<T: DbAuthTransport>(
                     .await?
                 {
                     transport.send_denied().await?;
+                    return Ok(None);
+                }
+
+                if T::RECONNECT_WEB_APPROVAL {
                     return Ok(None);
                 }
 

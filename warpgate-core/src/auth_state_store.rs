@@ -1,15 +1,16 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use sea_orm::DatabaseConnection;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, Notify, broadcast};
+use tokio::time::Instant as ReconnectInstant;
 use tracing::error;
 use warpgate_common::auth::{AuthResult, AuthState, CredentialKind, CredentialPolicy};
 use warpgate_common::helpers::ipnet::WarpgateIpNet;
 use warpgate_common::helpers::username::username_eq_ci;
-use warpgate_common::{Protocol, User, UserSessionId, WarpgateError};
+use warpgate_common::{Protocol, TargetId, User, UserId, UserSessionId, WarpgateError};
 
 use crate::cluster::{Cluster, ClusterNotification};
 use crate::login_protection::{FailedAttemptInfo, LoginProtectionService};
@@ -167,15 +168,61 @@ pub struct ApprovalRequestSink {
     pub cluster: Arc<Cluster>,
 }
 
+/// A MySQL-only continuation, separate from reusable remembered approvals.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MySqlReconnectKey(UserId, TargetId, String, IpAddr);
+
+impl MySqlReconnectKey {
+    pub(crate) fn new(user: UserId, target_id: TargetId, target: &str, ip: IpAddr) -> Self {
+        Self(user, target_id, target.to_owned(), normalize_ip(ip))
+    }
+}
+
+pub struct MySqlReconnect {
+    pub(crate) state: Arc<Mutex<AuthState>>,
+    pub(crate) password_verified: bool,
+    pending_deadline: ReconnectInstant,
+    approved_deadline: Option<ReconnectInstant>,
+    finished: Arc<Notify>,
+}
+
+impl MySqlReconnect {
+    /// Pending lasts at most TIMEOUT; first observing Accepted under this lock
+    /// starts a separate TIMEOUT reconnect window (also checked without vacuum).
+    pub(crate) async fn available(&mut self) -> bool {
+        if !matches!(
+            self.state.lock().await.verify(),
+            AuthResult::Accepted { .. }
+        ) {
+            return false;
+        }
+        if self.approved_deadline.is_none() && ReconnectInstant::now() >= self.pending_deadline {
+            return false;
+        }
+        let deadline = self
+            .approved_deadline
+            .get_or_insert_with(|| ReconnectInstant::now() + *TIMEOUT);
+        ReconnectInstant::now() < *deadline
+    }
+
+    pub(crate) fn consume(&mut self) {
+        // An expired approved deadline also marks one-shot consumption.
+        self.approved_deadline = Some(ReconnectInstant::now());
+        self.finished.notify_one();
+    }
+}
+
 pub struct AuthStateStore {
     store: HashMap<UserSessionId, (Arc<Mutex<AuthState>>, Instant)>,
     request_sink: Option<ApprovalRequestSink>,
+    mysql_reconnects: HashMap<MySqlReconnectKey, (UserSessionId, Arc<Mutex<MySqlReconnect>>)>,
 }
 
 impl AuthStateStore {
     pub fn new(request_sink: ApprovalRequestSink) -> Self {
         Self {
             store: HashMap::new(),
+            mysql_reconnects: HashMap::new(),
             request_sink: Some(request_sink),
         }
     }
@@ -184,8 +231,108 @@ impl AuthStateStore {
     pub(crate) fn without_request_recording() -> Self {
         Self {
             store: HashMap::new(),
+            mysql_reconnects: HashMap::new(),
             request_sink: None,
         }
+    }
+
+    pub(crate) fn mysql_reconnect(
+        &self,
+        key: &MySqlReconnectKey,
+    ) -> Option<Arc<Mutex<MySqlReconnect>>> {
+        self.mysql_reconnects
+            .get(key)
+            .map(|(_, entry)| entry.clone())
+    }
+
+    /// Keep the original session addressable after the first socket closes.
+    /// The task owns the handle, never Services or a strong store reference,
+    /// and is bounded by the pending timeout plus one reconnect window.
+    pub async fn retain_mysql_reconnect(
+        store: &Arc<Mutex<Self>>,
+        state: Arc<Mutex<AuthState>>,
+        target_id: TargetId,
+        password_verified: bool,
+        handle: Arc<Mutex<crate::WarpgateServerHandle>>,
+    ) -> bool {
+        let (key, session_id) = {
+            let state = state.lock().await;
+            if state.protocol() != Protocol::MySql {
+                return false;
+            }
+            let Some(ip) = state.remote_ip() else {
+                return false;
+            };
+            (
+                MySqlReconnectKey::new(state.user_info().id, target_id, state.target_name(), ip),
+                *state.session_id(),
+            )
+        };
+        let mut locked = store.lock().await;
+        let pending_remaining = locked
+            .store
+            .get(&session_id)
+            .map_or(Duration::ZERO, |(_, started)| {
+                TIMEOUT.saturating_sub(started.elapsed())
+            });
+        let pending_deadline = ReconnectInstant::now() + pending_remaining;
+        let finished = Arc::new(Notify::new());
+        let entry = Arc::new(Mutex::new(MySqlReconnect {
+            state: state.clone(),
+            password_verified,
+            pending_deadline,
+            approved_deadline: None,
+            finished: finished.clone(),
+        }));
+        // Never replace a live continuation for another socket using the same key.
+        if locked.mysql_reconnects.contains_key(&key) || pending_remaining.is_zero() {
+            return false;
+        }
+        locked
+            .mysql_reconnects
+            .insert(key.clone(), (session_id, entry.clone()));
+        drop(locked);
+        let store = Arc::downgrade(store);
+        tokio::spawn(async move {
+            // The outer deadline also bounds waiting for a reconnect that
+            // currently holds the grant lock while checking its admin gate.
+            let _ = tokio::time::timeout_at(pending_deadline + *TIMEOUT, async {
+                if matches!(
+                    tokio::time::timeout_at(pending_deadline, wait_for_auth_completion(&state))
+                        .await,
+                    Ok(AuthResult::Accepted { .. })
+                ) {
+                    let deadline = {
+                        let mut entry = entry.lock().await;
+                        if entry.available().await {
+                            entry.approved_deadline
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(deadline) = deadline {
+                        tokio::select! {
+                            () = finished.notified() => {},
+                            () = tokio::time::sleep_until(deadline) => {},
+                        }
+                    }
+                }
+            })
+            .await;
+            if let Some(store) = store.upgrade() {
+                let mut store = store.lock().await;
+                if store
+                    .mysql_reconnects
+                    .get(&key)
+                    .is_some_and(|(_, current)| Arc::ptr_eq(current, &entry))
+                {
+                    store.mysql_reconnects.remove(&key);
+                }
+                store.remove_if_same(&session_id, &state);
+            }
+            drop(handle);
+        });
+        true
     }
 
     pub fn contains_key(&self, id: &UserSessionId) -> bool {
@@ -243,6 +390,19 @@ impl AuthStateStore {
 
         check_ip_allowed(user.allowed_ip_ranges.as_ref(), remote_ip, username)?;
 
+        // Enabling the MySQL continuation must not turn a default policy with
+        // no usable password into an implicit browser-only login.
+        let supported_credential_types = if protocol == Protocol::MySql
+            && user
+                .credential_policy
+                .as_ref()
+                .and_then(|policy| policy.mysql.as_ref())
+                .is_none()
+        {
+            &[CredentialKind::Password][..]
+        } else {
+            supported_credential_types
+        };
         let policy = config_provider
             .get_credential_policy(username, supported_credential_types)
             .await?;
@@ -322,9 +482,12 @@ impl AuthStateStore {
                 };
 
                 // bypass before advertising
-                match crate::approvals::try_web_approval_bypass(&sink.db, &sink.cluster, &watched)
-                    .await
-                {
+                match if protocol == Protocol::MySql {
+                    Ok(false)
+                } else {
+                    crate::approvals::try_web_approval_bypass(&sink.db, &sink.cluster, &watched)
+                        .await
+                } {
                     Ok(true) => continue,
                     Ok(false) => {}
                     Err(error) => error!(%error, "Failed to check for a remembered web approval"),
@@ -371,8 +534,9 @@ impl AuthStateStore {
     }
 
     pub fn vacuum(&mut self) {
+        let retained: HashSet<_> = self.mysql_reconnects.values().map(|(id, _)| *id).collect();
         self.store
-            .retain(|_, (_, started_at)| started_at.elapsed() < *TIMEOUT);
+            .retain(|id, (_, started_at)| retained.contains(id) || started_at.elapsed() < *TIMEOUT);
     }
 }
 
@@ -511,6 +675,38 @@ mod tests {
             wait_for_auth_completion_within(&state, Duration::from_millis(50)).await,
             AuthResult::Rejected
         ));
+    }
+
+    #[tokio::test]
+    async fn mysql_reconnect_checks_deadlines_without_vacuum() {
+        let state = interactive_state();
+        let _ = state.lock().await.add_web_user_approval();
+        let now = ReconnectInstant::now();
+        let mut grant = MySqlReconnect {
+            state,
+            password_verified: false,
+            pending_deadline: now - Duration::from_secs(1),
+            approved_deadline: None,
+            finished: Arc::new(Notify::new()),
+        };
+        // A late decision must not turn an expired pending request into a grant.
+        assert!(!grant.available().await);
+        grant.pending_deadline = now + Duration::from_secs(1);
+        assert!(grant.available().await);
+        // Acceptance starts a full new window, independent of pending expiry.
+        assert!(
+            grant
+                .approved_deadline
+                .is_some_and(|deadline| deadline >= now + *TIMEOUT)
+        );
+        grant.pending_deadline = now - Duration::from_secs(1);
+        assert!(grant.available().await);
+        grant.approved_deadline = Some(now - Duration::from_secs(1));
+        assert!(!grant.available().await);
+        grant.approved_deadline = Some(now + *TIMEOUT);
+        assert!(grant.available().await);
+        grant.consume();
+        assert!(!grant.available().await);
     }
 
     #[test]

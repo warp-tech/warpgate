@@ -74,7 +74,12 @@
             ],
         ]),
         http: new Map(),
-        mysql: new Map(),
+        mysql: new Map([
+            [
+                [CredentialKind.WebUserApproval, true],
+                'Open the URL from the MySQL error and approve, then reconnect within 10 minutes using the same username, target and IP address. Approval is valid for one connection.',
+            ],
+        ]),
         ssh: new Map(),
         vnc: new Map([
             [
