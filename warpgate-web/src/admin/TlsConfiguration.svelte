@@ -65,8 +65,15 @@
                     bind:checked={value.verify}
                 />
             </div>
+            {#snippet label()}
+                {#if value.ca}
+                    Edit custom CA certificate
+                {:else}
+                    Add custom CA certificate
+                {/if}
+            {/snippet}
             <Button
-                class="mb-3 {(protocol && value.verify) ? '' : "invisible"}"
+                class="d-flex align-items-center justify-content-center gap-2 mb-3 {(protocol && value.verify) ? '' : "invisible"}"
                 id="certificate-edit"
                 color="secondary"
                 on:click={() => (caModalOpen = true)}
@@ -81,14 +88,11 @@
                         translateY="0.4"
                     />
                 </FaLayers>
+                <div class="ca-button-label">
+                    {@render label()}
+                </div>
             </Button>
-            <Tooltip target="certificate-edit">
-                {#if value.ca}
-                    Edit custom CA certificate
-                {:else}
-                    Add custom CA certificate
-                {/if}
-            </Tooltip>
+            <Tooltip target="certificate-edit"> {@render label()} </Tooltip>
         {/if}
     </div>
 </div>
@@ -103,10 +107,18 @@
         container-type: inline-size;
     }
 
+    .ca-button-label {
+        display: none;
+    }
+
     @container (max-width: 576px) {
         .wrapper {
             flex-direction: column;
             gap: 0 !important;
+
+            .ca-button-label {
+                display: block;
+            }
         }
     }
 </style>
