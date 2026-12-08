@@ -7,15 +7,16 @@ use uuid::Uuid;
 use warpgate_common::{UserId, UserSessionId, WarpgateError};
 use warpgate_db_entities::UserSession::{EndedTargetSessions, mark_ended_in_transaction};
 use warpgate_db_entities::{
-    HttpSession, SessionApprovalRequest, TargetSession, UserSession, begin_write,
+    HttpSession, LogEntry, SessionApprovalRequest, TargetSession, UserSession, begin_write,
 };
 
-use crate::logging::AuditEvent;
+use crate::logging::{AuditEvent, is_excluded_user};
 
 /// Logs the ended target sessions and closes the session's approval requests.
 /// Call it only after the transaction that ended them has committed
 pub async fn settle(ended: EndedTargetSessions, db: &DatabaseConnection) {
     let id = ended.id;
+    let excluded = ended.username.as_deref().is_some_and(is_excluded_user);
     if let (Some(user_id), Some(username)) = (ended.user_id, &ended.username) {
         for child in &ended.children {
             emit_ended_audit_event(child, user_id, username);
@@ -23,6 +24,32 @@ pub async fn settle(ended: EndedTargetSessions, db: &DatabaseConnection) {
     }
     if let Err(error) = SessionApprovalRequest::abandon_requests_for_session(db, id).await {
         error!(%error, %id, "Could not close the session's approval requests");
+    }
+    if excluded {
+        purge(id, db).await;
+    }
+}
+
+/// Deletes an ended session of a user in `log.exclude_users`, with what it
+/// holds: its target sessions (and their recordings) and the log entries
+/// stored before the user was known
+async fn purge(id: UserSessionId, db: &DatabaseConnection) {
+    if let Err(error) = LogEntry::Entity::delete_many()
+        .filter(LogEntry::Column::SessionId.eq(id.0))
+        .exec(db)
+        .await
+    {
+        error!(%error, %id, "Could not delete the log entries of an excluded user's session");
+    }
+    if let Err(error) = TargetSession::Entity::delete_many()
+        .filter(TargetSession::Column::UserSessionId.eq(id))
+        .exec(db)
+        .await
+    {
+        error!(%error, %id, "Could not delete the target sessions of an excluded user's session");
+    }
+    if let Err(error) = UserSession::Entity::delete_by_id(id).exec(db).await {
+        error!(%error, %id, "Could not delete an excluded user's session");
     }
 }
 

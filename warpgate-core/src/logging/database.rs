@@ -12,6 +12,7 @@ use uuid::Uuid;
 pub use warpgate_common::helpers::logging::format_related_ids;
 use warpgate_db_entities::LogEntry;
 
+use super::exclusions::is_excluded_user;
 use super::layer::ValuesLogLayer;
 use super::values::SerializedRecordValues;
 
@@ -90,6 +91,9 @@ fn values_to_log_entry_data(
             .cloned()
             .filter(|_| session_id.is_some())
     });
+    if username.as_deref().is_some_and(is_excluded_user) {
+        return None;
+    }
     let related_users = (*values).remove("related_users");
     let related_access_roles = (*values).remove("related_access_roles");
     let related_admin_roles = (*values).remove("related_admin_roles");

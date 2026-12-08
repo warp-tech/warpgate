@@ -48,6 +48,7 @@
       "$ref": "#/$defs/LogConfig",
       "default": {
         "audit_retention": "11months 30days 3h 50m 24s",
+        "exclude_users": [],
         "format": "text",
         "retention": "7days",
         "send_to": null
@@ -261,6 +262,14 @@
         "audit_retention": {
           "type": "string",
           "default": "11months 30days 3h 50m 24s"
+        },
+        "exclude_users": {
+          "description": "Usernames whose sessions and actions are not recorded: no session\nrecord is kept once the session ends, and their log and audit entries\nare not stored or forwarded to `send_to`. For service accounts, such as\nautomation that signs in often and would only fill the session list.\nRecordings of an excluded user's sessions are not kept either.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
         },
         "format": {
           "$ref": "#/$defs/LogFormat",
