@@ -923,19 +923,34 @@ impl ConfigProvider for DatabaseConfigProvider {
             .map_err(Into::into)
     }
 
-    async fn user_role_names(&self, user_id: UserId) -> Result<Vec<String>, WarpgateError> {
-        let role_ids: Vec<_> = entities::UserRoleAssignment::Entity::find_active()
+    async fn user_role_names_for_target(
+        &self,
+        user_id: UserId,
+        target_id: TargetId,
+    ) -> Result<Vec<String>, WarpgateError> {
+        let user_role_ids: Vec<_> = entities::UserRoleAssignment::Entity::find_active()
             .filter(entities::UserRoleAssignment::Column::UserId.eq(user_id))
             .all(&self.db)
             .await?
             .into_iter()
             .map(|assignment| assignment.role_id)
             .collect();
-        if role_ids.is_empty() {
+        if user_role_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let target_role_ids: Vec<_> = entities::TargetRoleAssignment::Entity::find()
+            .filter(entities::TargetRoleAssignment::Column::TargetId.eq(target_id))
+            .all(&self.db)
+            .await?
+            .into_iter()
+            .map(|assignment| assignment.role_id)
+            .filter(|role_id| user_role_ids.contains(role_id))
+            .collect();
+        if target_role_ids.is_empty() {
             return Ok(vec![]);
         }
         Ok(entities::Role::Entity::find()
-            .filter(entities::Role::Column::Id.is_in(role_ids))
+            .filter(entities::Role::Column::Id.is_in(target_role_ids))
             .order_by_asc(entities::Role::Column::Name)
             .all(&self.db)
             .await?
@@ -1777,19 +1792,55 @@ mod tests {
         .id
     }
 
+    async fn target_named(db: &DatabaseConnection, name: &str) -> TargetId {
+        entities::Target::ActiveModel {
+            id: Set(TargetId(Uuid::new_v4())),
+            name: Set(name.to_owned()),
+            description: Set(String::new()),
+            kind: Set(entities::Target::TargetKind::Kubernetes),
+            options: Set(serde_json::json!({})),
+            ticket_requests_disabled: Set(false),
+            ticket_require_approval: Set(false),
+            require_approval: Set(false),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap()
+        .id
+    }
+
+    async fn bind_role_to_target(db: &DatabaseConnection, target_id: TargetId, role_id: RoleId) {
+        entities::TargetRoleAssignment::ActiveModel {
+            target_id: Set(target_id),
+            role_id: Set(role_id),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+
     /// These names become impersonated Kubernetes groups, so a role the user
-    /// has lost must not keep granting cluster access.
+    /// has lost, or one that belongs to another target, must not be sent.
     #[tokio::test]
-    async fn user_role_names_omits_revoked_and_expired_roles() {
+    async fn user_role_names_for_target_is_scoped_and_active_only() {
         set_config_migration_values(ConfigMigrationValues::default());
         let db = Database::connect("sqlite::memory:").await.unwrap();
         migrate_database(&db).await.unwrap();
         let user_id = user_named(&db, "dev").await;
-        let team_b = role_named(&db, "TeamB").await;
         let team_a = role_named(&db, "TeamA").await;
+        let team_b = role_named(&db, "TeamB").await;
         let revoked = role_named(&db, "Revoked").await;
         let expired = role_named(&db, "Expired").await;
-        role_named(&db, "Unassigned").await;
+        let other_users_only = role_named(&db, "OtherUser").await;
+
+        let dev = target_named(&db, "dev-cluster").await;
+        let prod = target_named(&db, "prod-cluster").await;
+        for role in [team_a, revoked, expired, other_users_only] {
+            bind_role_to_target(&db, dev, role).await;
+        }
+        bind_role_to_target(&db, prod, team_b).await;
 
         for role in [team_b, team_a, revoked, expired] {
             entities::UserRoleAssignment::Entity::idempotent_grant(&db, user_id, role, None)
@@ -1811,11 +1862,28 @@ mod tests {
         model.update(&db).await.unwrap();
 
         let provider = DatabaseConfigProvider::new(&db);
+        // TeamB is the user's, but it grants access to another target only.
         assert_eq!(
-            provider.user_role_names(user_id).await.unwrap(),
-            ["TeamA", "TeamB"],
+            provider
+                .user_role_names_for_target(user_id, dev)
+                .await
+                .unwrap(),
+            ["TeamA"],
+        );
+        assert_eq!(
+            provider
+                .user_role_names_for_target(user_id, prod)
+                .await
+                .unwrap(),
+            ["TeamB"],
         );
         let nobody = user_named(&db, "nobody").await;
-        assert!(provider.user_role_names(nobody).await.unwrap().is_empty());
+        assert!(
+            provider
+                .user_role_names_for_target(nobody, dev)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }

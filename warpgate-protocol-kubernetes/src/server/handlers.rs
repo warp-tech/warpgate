@@ -299,7 +299,7 @@ pub async fn handle_api_request(
                 KubernetesImpersonation::WarpgateUsernameAndRoles => {
                     ctx.services()
                         .config_provider
-                        .user_role_names(admitted.user_info().id)
+                        .user_role_names_for_target(admitted.user_info().id, target.id)
                         .await?
                 }
                 _ => vec![],

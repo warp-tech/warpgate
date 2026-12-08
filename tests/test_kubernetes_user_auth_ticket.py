@@ -183,6 +183,10 @@ def test_impersonation_modes(shared_wg, ticket_setup, echo_server_port):
 def test_impersonation_with_roles(shared_wg, ticket_setup, echo_server_port):
     api, user, target = ticket_setup
     role, token = role_access_token(shared_wg, api, user, target)
+    # A role the user holds for a different target must not be forwarded here,
+    # or a binding for that name in this cluster would grant unintended access.
+    elsewhere = api.create_role(sdk.RoleDataRequest(name=f"k8s-other-{uuid4()}"))
+    api.add_user_role(user.id, elsewhere.id)
     api.update_target(target.id, target_request(
         target.name, echo_server_port,
         impersonation=sdk.KubernetesImpersonation.WARPGATEUSERNAMEANDROLES,
