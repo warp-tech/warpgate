@@ -8,6 +8,7 @@ parameters, and the timeout is a global parameter.
 
 import os
 import subprocess
+import time
 
 from .api_client import admin_client, sdk
 from .approval_util import (
@@ -253,15 +254,25 @@ class Test:
         client.communicate(timeout=timeout)
         assert client.returncode != 0, "an unapproved session must not connect"
 
-        # The expiry is audited, and the request stops being listed.
-        with admin_client(url) as api:
-            assert not [
-                a
-                for a in api.get_session_approvals()
-                if a.target == target.name
-            ], "a timed-out request must not stay in the queue"
-            events = {
-                (entry.values or {}).get("_type")
-                for entry in api.get_logs(sdk.GetLogsRequest(limit=500))
-            }
-        assert "SessionApprovalTimedOut1" in events
+        # The expiry is audited, and the request stops being listed. Both
+        # happen just after the session drops, so poll rather than reading
+        # once: the audit write races the client's disconnect.
+        deadline = time.monotonic() + 15
+        while True:
+            with admin_client(url) as api:
+                queued = [
+                    a
+                    for a in api.get_session_approvals()
+                    if a.target == target.name
+                ]
+                timed_out = "SessionApprovalTimedOut1" in {
+                    (entry.values or {}).get("_type")
+                    for entry in api.get_logs(sdk.GetLogsRequest(limit=500))
+                }
+            if not queued and timed_out:
+                break
+            assert time.monotonic() < deadline, (
+                f"timed-out request still queued={queued!r}, "
+                f"timeout audited={timed_out}"
+            )
+            time.sleep(0.2)
