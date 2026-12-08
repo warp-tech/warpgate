@@ -519,7 +519,7 @@ pub async fn create_authenticated_client(
     // This config replaces reqwest's own TLS setup. Certificate checking and
     // the client certificate must be set on it, not on the builder
     let mut tls = configure_http_tls_connector(
-        !k8s_options.tls.verify,
+        k8s_options.tls.verification(),
         k8s_options.tls.crypto_level,
         http1_only,
     )

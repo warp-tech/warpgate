@@ -10169,6 +10169,11 @@
           },
           "crypto_level": {
             "$ref": "#/components/schemas/TlsCryptoLevel"
+          },
+          "ca": {
+            "type": "string",
+            "description": "PEM certificates trusted in addition to the system roots when `verify`\nis on",
+            "maxLength": 262144
           }
         }
       },

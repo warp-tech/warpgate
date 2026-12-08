@@ -16,6 +16,7 @@ use sea_orm::{
 };
 use warpgate_common::{ProviderId, RowId, UserSessionId, WarpgateError};
 use warpgate_resources::ResourceKind;
+use warpgate_tls::RustlsSetupError;
 
 use crate::db::is_unique_violation;
 
@@ -39,6 +40,8 @@ pub enum ResourceError {
     KeyTaken,
     #[error("at least one SSH client key must remain")]
     LastClientKey,
+    #[error("invalid TLS CA certificate: {0}")]
+    InvalidTlsCa(RustlsSetupError),
 
     #[error(transparent)]
     Other(#[from] WarpgateError),

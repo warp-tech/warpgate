@@ -10,7 +10,7 @@ use tokio::net::TcpStream;
 use tracing::{debug, info, warn};
 use warpgate_common::{SecretResolver, TargetPostgresOptions, WarpgateError};
 use warpgate_core::{AdmittedTarget, DATABASE_TARGET_CONNECT_TIMEOUT};
-use warpgate_tls::{ClientTlsStream, TlsCryptoLevel, TlsMode, configure_tls_connector};
+use warpgate_tls::{ClientTlsStream, TlsCryptoLevel, TlsMode};
 
 use crate::error::PostgresError;
 use crate::stream::{PgWireGenericBackendMessage, PostgresEncode, PostgresStream};
@@ -105,14 +105,7 @@ impl PostgresClient {
             }
 
             if response == pgwire::messages::response::SslResponse::Accept {
-                let accept_invalid_certs = !target.tls.verify;
-                let accept_invalid_hostname = false; // ca + hostname verification
-                let client_config = Arc::new(configure_tls_connector(
-                    accept_invalid_certs,
-                    accept_invalid_hostname,
-                    None,
-                    target.tls.crypto_level,
-                )?);
+                let client_config = Arc::new(target.tls.client_config()?);
 
                 stream = stream
                     .upgrade((

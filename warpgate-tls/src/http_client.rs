@@ -2,7 +2,7 @@ use std::net::IpAddr;
 
 use reqwest::ClientBuilder;
 
-use crate::{RustlsSetupError, TlsCryptoLevel, configure_http_tls_connector};
+use crate::{RustlsSetupError, ServerVerification, TlsCryptoLevel, configure_http_tls_connector};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnencryptedHttp {
@@ -38,13 +38,13 @@ fn is_credential_endpoint(host: &str) -> bool {
 
 /// A reqwest client builder restricted to `crypto_level`
 pub fn http_client_builder(
-    accept_invalid_certs: bool,
+    verification: ServerVerification<'_>,
     crypto_level: TlsCryptoLevel,
     plain_text: UnencryptedHttp,
 ) -> Result<ClientBuilder, RustlsSetupError> {
     #[allow(clippy::disallowed_methods)] // every client is built here
     let builder = reqwest::Client::builder().tls_backend_preconfigured(
-        configure_http_tls_connector(accept_invalid_certs, crypto_level, false)?,
+        configure_http_tls_connector(verification, crypto_level, false)?,
     );
     Ok(builder.https_only(
         crypto_level == TlsCryptoLevel::PostQuantumOnly && plain_text == UnencryptedHttp::Refuse,
@@ -83,9 +83,9 @@ mod tests {
     #[test]
     fn every_level_gets_a_client() {
         for crypto_level in [TlsCryptoLevel::Normal, TlsCryptoLevel::PostQuantumOnly] {
-            for accept_invalid_certs in [false, true] {
+            for verification in [ServerVerification::SYSTEM_ROOTS, ServerVerification::Skip] {
                 for plain_text in [UnencryptedHttp::Refuse, UnencryptedHttp::Allow] {
-                    http_client_builder(accept_invalid_certs, crypto_level, plain_text)
+                    http_client_builder(verification, crypto_level, plain_text)
                         .unwrap()
                         .build()
                         .unwrap();

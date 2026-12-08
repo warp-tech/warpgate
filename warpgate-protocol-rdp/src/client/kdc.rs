@@ -8,7 +8,7 @@ use ironrdp_tokio::NetworkClient;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tracing::warn;
-use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder};
+use warpgate_tls::{ServerVerification, TlsCryptoLevel, UnencryptedHttp, http_client_builder};
 
 /// PQ policy aware client
 pub(super) struct KdcClient {
@@ -27,10 +27,14 @@ impl KdcClient {
     async fn send_to_proxy(&mut self, request: &NetworkRequest) -> ConnectorResult<Vec<u8>> {
         let client = match self.proxy.take() {
             Some(client) => client,
-            None => http_client_builder(false, self.crypto_level, UnencryptedHttp::Refuse)
-                .map_err(|e| custom_err!("KDC proxy TLS setup", e))?
-                .build()
-                .map_err(|e| custom_err!("KDC proxy client", e))?,
+            None => http_client_builder(
+                ServerVerification::SYSTEM_ROOTS,
+                self.crypto_level,
+                UnencryptedHttp::Refuse,
+            )
+            .map_err(|e| custom_err!("KDC proxy TLS setup", e))?
+            .build()
+            .map_err(|e| custom_err!("KDC proxy client", e))?,
         };
         let response = self
             .proxy

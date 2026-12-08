@@ -984,6 +984,13 @@
     },
     "Tls": {
       "properties": {
+        "ca": {
+          "description": "PEM certificates trusted in addition to the system roots when `verify`\nis on",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "crypto_level": {
           "$ref": "#/$defs/TlsCryptoLevel",
           "default": "normal"

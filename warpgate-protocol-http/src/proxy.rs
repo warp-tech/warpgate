@@ -30,7 +30,7 @@ use warpgate_common_http::{
     passthrough_accept_encoding,
 };
 use warpgate_core::AdmittedTarget;
-use warpgate_tls::{TlsMode, configure_tls_connector};
+use warpgate_tls::TlsMode;
 use warpgate_web::lookup_built_file;
 
 use crate::client_cache::{HttpClientCache, build_client};
@@ -618,9 +618,10 @@ async fn proxy_ws_inner(
     client_request = inject_own_headers(req, client_request).await?;
     client_request = rewrite_request(client_request, &options)?;
 
-    let tls_config =
-        configure_tls_connector(!options.tls.verify, false, None, options.tls.crypto_level)
-            .map_err(poem::error::InternalServerError)?;
+    let tls_config = options
+        .tls
+        .client_config()
+        .map_err(poem::error::InternalServerError)?;
     let connector = Connector::Rustls(Arc::new(tls_config));
 
     let connect = connect_async_tls_with_config(

@@ -18,7 +18,7 @@ use gix::sec::identity::Account;
 use sha2::{Digest, Sha256};
 use warpgate_common::Secret;
 use warpgate_db_entities::Parameters::{GitopsGitSource, GitopsSource};
-use warpgate_tls::{TlsCryptoLevel, configure_http_tls_connector};
+use warpgate_tls::{ServerVerification, TlsCryptoLevel, configure_http_tls_connector};
 
 use crate::read_files;
 
@@ -241,7 +241,7 @@ type TlsBackend = Arc<Mutex<dyn std::any::Any + Send + Sync>>;
 /// Warpgate's TLS setup at `crypto_level` for gix. gix builds its blocking
 /// reqwest client itself
 fn tls_backend(crypto_level: TlsCryptoLevel) -> Result<TlsBackend, SourceError> {
-    let tls = configure_http_tls_connector(false, crypto_level, false)
+    let tls = configure_http_tls_connector(ServerVerification::SYSTEM_ROOTS, crypto_level, false)
         .map_err(|e| SourceError::Git(e.to_string()))?;
     let https_only = crypto_level == TlsCryptoLevel::PostQuantumOnly;
     let options = http::reqwest::Options {
