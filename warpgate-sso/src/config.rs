@@ -194,6 +194,12 @@ pub enum SsoInternalProviderConfig {
         additional_trusted_audiences: Option<Vec<String>>,
         #[serde(default)]
         trust_unknown_audiences: bool,
+        /// Fail closed when the roles claim is missing: sync an empty role set
+        /// instead of leaving the stored memberships in place. Set it only when
+        /// the provider emits the claim for every user; otherwise a login that
+        /// could not read the claim would take every role away.
+        #[serde(default)]
+        require_roles_claim: bool,
     },
 }
 
@@ -386,6 +392,17 @@ impl SsoInternalProviderConfig {
             _ => None,
         }
         .unwrap_or("warpgate_roles")
+    }
+
+    #[inline]
+    pub fn require_roles_claim(&self) -> bool {
+        match self {
+            Self::Custom {
+                require_roles_claim,
+                ..
+            } => *require_roles_claim,
+            _ => false,
+        }
     }
 
     #[inline]

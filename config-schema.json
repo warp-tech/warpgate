@@ -692,6 +692,11 @@
             "issuer_url": {
               "type": "string"
             },
+            "require_roles_claim": {
+              "description": "Fail closed when the roles claim is missing: sync an empty role set\ninstead of leaving the stored memberships in place. Set it only when\nthe provider emits the claim for every user; otherwise a login that\ncould not read the claim would take every role away.",
+              "type": "boolean",
+              "default": false
+            },
             "role_mappings": {
               "description": "Maps the groups in the roles claim to Warpgate role names. The\nmapped roles follow the claim: a login without it removes them.",
               "type": [
