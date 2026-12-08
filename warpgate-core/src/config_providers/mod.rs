@@ -102,8 +102,13 @@ pub trait ConfigProvider {
         user_id: UserId,
     ) -> Result<HashSet<TargetId>, WarpgateError>;
 
-    /// Names of the user's active access roles.
-    async fn user_role_names(&self, user_id: UserId) -> Result<Vec<String>, WarpgateError>;
+    /// Names of the user's active access roles that are assigned to this
+    /// target, so a role granted for another target is never forwarded.
+    async fn user_role_names_for_target(
+        &self,
+        user_id: UserId,
+        target_id: TargetId,
+    ) -> Result<Vec<String>, WarpgateError>;
 
     async fn update_public_key_last_used(
         &self,
