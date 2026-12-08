@@ -73,7 +73,10 @@
                 {/if}
             {/snippet}
             <Button
-                class="d-flex align-items-center justify-content-center gap-2 mb-3 {(protocol && value.verify) ? '' : "invisible"}"
+                class="d-flex align-items-center justify-content-center gap-2 mb-3 {protocol &&
+                value.verify
+                    ? ''
+                    : 'invisible'}"
                 id="certificate-edit"
                 color="secondary"
                 on:click={() => (caModalOpen = true)}
@@ -83,7 +86,7 @@
                     <Fa
                         icon={faCertificate}
                         scale="0.75"
-                        class={value.ca ? "text-warning" : ''}
+                        class={value.ca ? 'text-warning' : ''}
                         translateX="0.3"
                         translateY="0.4"
                     />
