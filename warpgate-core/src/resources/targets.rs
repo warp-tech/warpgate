@@ -8,7 +8,7 @@ use uuid::Uuid;
 pub use warpgate_common::TargetDataRequest;
 use warpgate_common::{
     RoleId, RowId, SSHTargetAuth, SshClientKeyId, StoredSecrets, Target as TargetConfig,
-    TargetGroupId, TargetId, TargetOptions, TargetSecrets, WarpgateError,
+    TargetGroupId, TargetId, TargetOptions, WarpgateError,
 };
 use warpgate_db_entities::{
     KnownHost, Role, SshClientKey, Target, TargetGroup, TargetRoleAssignment, TargetSession,
@@ -21,7 +21,6 @@ use warpgate_resources::{
 use super::audit::{Audited, ChangedBy, Subject, Unaudited};
 use super::{
     Actor, AdmittedSessions, OwnedEntity, ResourceError, check_name, name_taken, names_of,
-    reveal_inline,
 };
 use crate::db::is_unique_violation;
 use crate::logging::AuditEvent;
@@ -91,12 +90,7 @@ impl Names {
     }
 }
 
-/// Inline credentials come back decrypted, so the result must not be logged
-pub(super) fn row(
-    mut target: TargetConfig,
-    roles: Vec<String>,
-    names: &Names,
-) -> Result<Row<TargetSpec>, WarpgateError> {
+pub(super) fn row(mut target: TargetConfig, roles: Vec<String>, names: &Names) -> Row<TargetSpec> {
     let mut references = OptionReferences::default();
     if let TargetOptions::Ssh(ssh) = &mut target.options {
         // A deleted jump host keeps its ID as the name. No row is called
@@ -114,10 +108,7 @@ pub(super) fn row(
                 .and_then(|id| names.keys.get(&id).cloned());
         }
     }
-    for slot in target.options.secrets_mut() {
-        reveal_inline(slot)?;
-    }
-    Ok(Row {
+    Row {
         id: target.id.uuid(),
         name: target.name,
         provider: target.provider,
@@ -136,7 +127,7 @@ pub(super) fn row(
             ticket_max_uses: target.ticket_max_uses,
             references,
         },
-    })
+    }
 }
 
 impl Audited for Target::Model {
@@ -155,7 +146,7 @@ impl Audited for Target::Model {
         let target = TargetConfig::try_from(self.clone())?;
         let names = Names::referenced_by(db, &[&target]).await?;
         // A role assignment has a log entry of its own
-        Ok(row(target, vec![], &names)?.live.compared())
+        Ok(row(target, vec![], &names).live.compared()?)
     }
 }
 

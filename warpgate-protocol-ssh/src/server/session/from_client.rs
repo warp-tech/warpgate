@@ -173,7 +173,6 @@ impl ServerSession {
                     channel_id,
                     ChannelOperation::RequestPty(request),
                 ))?;
-                let _ = self.client.channel_success(server_channel_id.0);
                 if let Some(channel_state) = self.channels.get_mut(&channel_id) {
                     channel_state.mark_pty();
                 }
@@ -197,8 +196,6 @@ impl ServerSession {
                 self.maybe_start_command_detector(channel_id);
 
                 info!(%channel_id, "Opening shell");
-
-                let _ = self.client.channel_success(server_channel_id.0);
 
                 let _ = reply.send(true);
             }

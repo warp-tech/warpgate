@@ -20,14 +20,14 @@ use warpgate_common::auth::{
     AuthCredential, AuthResult, AuthSelector, AuthState, AuthStateUserInfo, CredentialKind,
     RememberApprovalBy,
 };
+use warpgate_common::helpers::net::PreAuth;
 use warpgate_common::helpers::username::username_eq_ci;
 use warpgate_common::{Secret, UserSessionId, WarpgateError};
 use warpgate_common_http::ext::construct_external_url;
-use warpgate_core::auth::submit_credential;
-use warpgate_core::login_protection::FailedAttemptInfo;
+use warpgate_core::auth::{rate_limited_credential_type, submit_credential, unless_refused};
 use warpgate_core::{
-    AuthorizedIdentity, ConfigProvider, Services, TargetAuthorization, authorize_and_spend_ticket,
-    authorize_for_target_by_name,
+    AuthorizedIdentity, ConfigProvider, Services, TIMEOUT, TargetAuthorization,
+    authorize_and_spend_ticket, authorize_for_target_by_name,
 };
 
 use super::get_allowed_auth_methods;
@@ -147,6 +147,7 @@ pub struct Authenticator {
     keyboard_interactive: Option<PendingKeyboardInteractiveAuth>,
     /// Track the state of a client snooping around pre-auth
     probe: ProbeState,
+    pre_auth: PreAuth,
 }
 
 fn format_web_auth_instructions(login_url: Option<Url>, identification_string: &str) -> String {
@@ -227,6 +228,7 @@ impl Authenticator {
         session_id: UserSessionId,
         remote_ip: IpAddr,
         services: &Services,
+        pre_auth: PreAuth,
     ) -> Result<Self> {
         Ok(Self {
             session_id,
@@ -236,6 +238,7 @@ impl Authenticator {
             auth_state: None,
             keyboard_interactive: None,
             probe: ProbeState::NoAttempt,
+            pre_auth,
         })
     }
 
@@ -356,15 +359,6 @@ impl Authenticator {
         AuthVerdict::Refused(auth)
     }
 
-    /// At session end, record a failure if session only did
-    /// unsuccessful probes
-    pub async fn settle_failed_probe(&mut self) {
-        if let ProbeState::Probe { username, method } = &self.probe {
-            let (username, method) = (username.clone(), *method);
-            self.record_failed_login_attempt(&username, method).await;
-        }
-    }
-
     async fn method_allowed(&mut self, selector: &AuthSelector, method: Method) -> bool {
         self.note_probe(selector, method.credential_type());
         if self.allowed_methods.contains(&method.kind()) {
@@ -389,19 +383,6 @@ impl Authenticator {
         selector: &AuthSelector,
         credential: Option<AuthCredential>,
     ) -> Result<Evaluation> {
-        // Login protection applies to every auth path, tickets included:
-        // reject attempts from blocked IPs before evaluating anything.
-        if self
-            .services
-            .login_protection
-            .check_ip_blocked(&self.remote_ip)
-            .await?
-            .is_some()
-        {
-            warn!(ip = %self.remote_ip, "SSH auth from blocked IP");
-            return Ok(Evaluation::Rejected);
-        }
-
         match selector {
             AuthSelector::User {
                 username,
@@ -417,45 +398,34 @@ impl Authenticator {
         target_name: &str,
         credential: Option<AuthCredential>,
     ) -> Result<Evaluation> {
-        if self
-            .services
-            .login_protection
-            .check_user_locked(username)
-            .await?
-            .is_some()
-        {
-            warn!(username = %username, "SSH auth for locked user");
-            return Ok(Evaluation::Rejected);
-        }
-
+        let credential_type = credential.as_ref().and_then(rate_limited_credential_type);
         let state_arc = self
-            .get_auth_state(
-                username,
-                target_name,
-                credential
-                    .as_ref()
-                    .and_then(Self::rate_limited_credential_type),
-            )
-            .await?;
+            .get_auth_state(username, target_name, credential_type)
+            .await;
+        let Some(state_arc) = unless_refused(state_arc)? else {
+            self.probe = ProbeState::Settled;
+            return Ok(Evaluation::Rejected);
+        };
         let mut state = state_arc.lock().await;
 
         let mut credential_accepted = false;
         if let Some(credential) = credential {
-            let credential_type = Self::rate_limited_credential_type(&credential);
             let outcome = submit_credential(
                 &mut state,
                 credential,
                 self.services.config_provider.as_ref(),
                 &self.services.login_protection,
             )
-            .await?;
+            .await;
+            let Some(outcome) = unless_refused(outcome)? else {
+                self.probe = ProbeState::Settled;
+                return Ok(Evaluation::Rejected);
+            };
 
             credential_accepted = outcome.is_valid();
-            if credential_accepted {
+            // A wrong key is not a login attempt. Clients try each of their keys
+            if credential_accepted || credential_type.is_some() {
                 self.probe = ProbeState::Settled;
-            } else if let Some(credential_type) = credential_type {
-                self.record_failed_login_attempt(username, credential_type)
-                    .await;
             }
         }
 
@@ -523,6 +493,7 @@ impl Authenticator {
             secret,
             Some(self.remote_ip),
             crate::PROTOCOL_NAME,
+            &self.services.post_quantum_policy().await?,
         )
         .await?
         else {
@@ -565,7 +536,11 @@ impl Authenticator {
         }
 
         if kinds.contains(&CredentialKind::WebUserApproval) {
-            let identification_string = auth_state.lock().await.identification_string().to_owned();
+            let identification_string = {
+                let auth_state = auth_state.lock().await;
+                auth_state.awaiting_web_approval(*TIMEOUT);
+                auth_state.identification_string().to_owned()
+            };
 
             let ext_url = construct_external_url(None, &*self.services.config.lock().await, None)
                 .await
@@ -646,6 +621,12 @@ impl Authenticator {
             && cached_target == target_name
             && username_eq_ci(&state.lock().await.user_info().username, username)
         {
+            // A new state is vetted at creation. A reused state is vetted again,
+            // because the block or lock may be newer than the state
+            self.services
+                .login_protection
+                .ensure_login_allowed(Some(self.remote_ip), username)
+                .await?;
             return Ok(state.clone());
         }
 
@@ -665,28 +646,16 @@ impl Authenticator {
         Ok(state)
     }
 
-    /// SSH counts only password/OTP guesses toward rate-limiting — public-key
-    /// offers legitimately fail as clients try each agent key in turn, so they
-    /// aren't counted as brute-force attempts.
-    const fn rate_limited_credential_type(credential: &AuthCredential) -> Option<&'static str> {
-        match credential {
-            AuthCredential::Password(_) => Some("password"),
-            AuthCredential::Otp(_) => Some("otp"),
-            _ => None,
-        }
-    }
-
     async fn record_failed_login_attempt(&mut self, username: &str, credential_type: &str) {
         self.probe = ProbeState::Settled;
-        let _ = self
-            .services
+        self.services
             .login_protection
-            .record_failed_attempt(FailedAttemptInfo {
-                username: username.to_string(),
-                remote_ip: self.remote_ip,
-                protocol: crate::PROTOCOL_NAME,
-                credential_type: credential_type.to_string(),
-            })
+            .note_failed_login(
+                self.remote_ip,
+                username,
+                crate::PROTOCOL_NAME,
+                credential_type,
+            )
             .await;
     }
 
@@ -698,6 +667,29 @@ impl Authenticator {
                 username: username.clone(),
                 method,
             };
+        }
+    }
+}
+
+impl Drop for Authenticator {
+    fn drop(&mut self) {
+        // A session that only probed counts as one failed login. Recorded
+        // here because the listener ends an unauthenticated session by
+        // dropping it. Not when it was evicted: a flood from other sources
+        // would charge the victim's address and username
+        if self.pre_auth.evicted() {
+            return;
+        }
+        if let ProbeState::Probe { username, method } =
+            std::mem::replace(&mut self.probe, ProbeState::Settled)
+        {
+            let login_protection = self.services.login_protection.clone();
+            let remote_ip = self.remote_ip;
+            tokio::spawn(async move {
+                login_protection
+                    .note_failed_login(remote_ip, &username, crate::PROTOCOL_NAME, method)
+                    .await;
+            });
         }
     }
 }

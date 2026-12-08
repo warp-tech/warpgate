@@ -1,11 +1,13 @@
 import aiohttp
 import pytest
+import requests
 from pathlib import Path
 from uuid import uuid4
 
 from .api_client import admin_client, sdk
 from .approval_util import default_params
 from .conftest import ProcessManager, WarpgateProcess
+from .test_api import _create_user_api_token
 from .util import wait_port
 
 
@@ -96,6 +98,19 @@ async def log_in_through_the_browser(processes, wg, user, ssh_target, timeout, *
         auth_state = await (await session.get(f'{url}/@warpgate/api/auth/state/{auth_id}', ssl=False)).json()
         assert auth_state['protocol'] == 'SSH'
         assert auth_state['state'] == 'WebUserApprovalNeeded'
+
+        # An API token is not a browser session and can't stand in for one
+        token = _create_user_api_token(url, user.username, "123")
+        r = requests.post(
+            f'{url}/@warpgate/api/auth/state/{auth_id}/approve',
+            json={"scope": scope},
+            headers={"X-Warpgate-Token": token},
+            verify=False,
+        )
+        assert r.status_code == 401
+        auth_state = await (await session.get(f'{url}/@warpgate/api/auth/state/{auth_id}', ssl=False)).json()
+        assert auth_state['state'] == 'WebUserApprovalNeeded'
+
         r = await session.post(f'{url}/@warpgate/api/auth/state/{auth_id}/approve', json={"scope": scope}, ssl=False)
         assert r.status == 200
 

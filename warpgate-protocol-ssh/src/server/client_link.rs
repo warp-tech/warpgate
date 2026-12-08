@@ -5,9 +5,8 @@ use anyhow::{Result, anyhow};
 use russh::ChannelId;
 use russh::server::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio_util::task::AbortOnDropHandle;
 use tracing::warn;
-
-use super::client_closer::ClientCloser;
 
 /// How much target output may be outstanding towards the client at once.
 ///
@@ -42,8 +41,6 @@ enum ChannelWriteOperation {
     ),
     Eof(Handle, ChannelId),
     Close(Handle, ChannelId),
-    Success(Handle, ChannelId),
-    Failure(Handle, ChannelId),
     ExitStatus(Handle, ChannelId, u32),
     ExitSignal(Handle, ChannelId, russh::Sig, bool, String, String),
     Flush(oneshot::Sender<()>),
@@ -66,13 +63,14 @@ pub struct ClientLink {
     tx: mpsc::UnboundedSender<ChannelWriteOperation>,
     data_slots: Arc<Semaphore>,
     handle: Option<Handle>,
-    /// Closes the client connection at teardown. Without it the connection
-    /// would last until russh's inactivity timer. `None` once used
-    closer: Option<ClientCloser>,
+    /// The russh task, which owns the client socket. Dropping the handle
+    /// closes the connection. Without it the connection would last until
+    /// russh's inactivity timer. `None` once closed
+    protocol_task: Option<AbortOnDropHandle<Result<()>>>,
 }
 
 impl ClientLink {
-    pub fn new(closer: ClientCloser) -> Self {
+    pub fn new(protocol_task: AbortOnDropHandle<Result<()>>) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<ChannelWriteOperation>();
         tokio::spawn(async move {
             while let Some(operation) = rx.recv().await {
@@ -88,12 +86,6 @@ impl ClientLink {
                     }
                     ChannelWriteOperation::Close(handle, channel) => {
                         let _ = handle.close(channel).await;
-                    }
-                    ChannelWriteOperation::Success(handle, channel) => {
-                        let _ = handle.channel_success(channel).await;
-                    }
-                    ChannelWriteOperation::Failure(handle, channel) => {
-                        let _ = handle.channel_failure(channel).await;
                     }
                     ChannelWriteOperation::ExitStatus(handle, channel, status) => {
                         let _ = handle.exit_status_request(channel, status).await;
@@ -120,7 +112,7 @@ impl ClientLink {
             tx,
             data_slots: Arc::new(Semaphore::new(OUTBOUND_DATA_SLOTS)),
             handle: None,
-            closer: Some(closer),
+            protocol_task: Some(protocol_task),
         }
     }
 
@@ -181,14 +173,6 @@ impl ClientLink {
         self.enqueue(|handle| ChannelWriteOperation::Close(handle, channel))
     }
 
-    pub fn channel_success(&self, channel: ChannelId) -> Result<()> {
-        self.enqueue(|handle| ChannelWriteOperation::Success(handle, channel))
-    }
-
-    pub fn channel_failure(&self, channel: ChannelId) -> Result<()> {
-        self.enqueue(|handle| ChannelWriteOperation::Failure(handle, channel))
-    }
-
     pub fn exit_status(&self, channel: ChannelId, status: u32) -> Result<()> {
         self.enqueue(|handle| ChannelWriteOperation::ExitStatus(handle, channel, status))
     }
@@ -229,7 +213,7 @@ impl ClientLink {
     /// Close `channels` and then the connection, once the queued output was
     /// sent or timed out. Only the first call does anything
     pub async fn close(&mut self, channels: impl IntoIterator<Item = ChannelId>) {
-        let Some(closer) = self.closer.take() else {
+        let Some(protocol_task) = self.protocol_task.take() else {
             return;
         };
         for channel in channels {
@@ -272,30 +256,32 @@ impl ClientLink {
                 .await;
             }
             tokio::time::sleep(delay.saturating_sub(DISCONNECT_NOTICE_GAP)).await;
-            closer.close();
+            drop(protocol_task);
         });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use russh::keys::ssh_encoding::Decode;
+    use russh::keys::ssh_encoding::{Decode, Decoder};
     use tokio::io::AsyncReadExt;
 
     use super::*;
 
     #[tokio::test(start_paused = true)]
     async fn close_ends_the_connection_and_later_writes_are_dropped() {
-        let closer = ClientCloser::default();
-        let (_peer, stream) = tokio::io::duplex(64);
-        let mut stream = closer.guard(stream);
-        let mut link = ClientLink::new(closer);
+        let (mut peer, stream) = tokio::io::duplex(64);
+        let protocol_task = AbortOnDropHandle::new(tokio::spawn(async move {
+            let _stream = stream;
+            std::future::pending::<Result<()>>().await
+        }));
+        let mut link = ClientLink::new(protocol_task);
 
         link.close([]).await;
-        assert_eq!(stream.read(&mut [0u8; 1]).await.unwrap(), 0);
+        assert_eq!(peer.read(&mut [0u8; 1]).await.unwrap(), 0);
 
         link.close([]).await;
-        let channel = ChannelId::decode(&mut &[0, 0, 0, 1][..]).unwrap();
+        let channel = ChannelId::decode(&mut Decoder::new(&[0, 0, 0, 1][..]).unwrap()).unwrap();
         assert!(link.eof(channel).is_ok());
     }
 }

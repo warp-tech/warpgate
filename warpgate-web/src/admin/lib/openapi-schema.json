@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-18-ge419220fe-modified"
+    "version": "v0.31.1-20-g2ad9d52f0-modified"
   },
   "servers": [
     {
@@ -4597,6 +4597,35 @@
         "operationId": "get_ip_echo"
       }
     },
+    "/network/connection-security": {
+      "get": {
+        "summary": "TLS params of this request's connection",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionSecurity"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_connection_security"
+      }
+    },
     "/session-approvals": {
       "get": {
         "responses": {
@@ -5396,7 +5425,7 @@
     },
     "/gitops/export": {
       "get": {
-        "summary": "Every target, group, role and SSH client key that GitOps doesn't\nmanage yet, as resource documents that adopt them. Contains their\ncredentials in plain text.",
+        "summary": "Every target, group, role and SSH client key that GitOps doesn't\nmanage yet, as resource documents that adopt them.",
         "responses": {
           "200": {
             "description": "",
@@ -5608,7 +5637,11 @@
           "tickets_delete",
           "config_edit",
           "admin_roles_manage",
-          "ticket_requests_manage"
+          "ticket_requests_manage",
+          "gitops_manage",
+          "ssh_keys_create",
+          "ssh_keys_edit",
+          "ssh_keys_delete"
         ],
         "properties": {
           "id": {
@@ -5679,6 +5712,18 @@
             "type": "boolean"
           },
           "ticket_requests_manage": {
+            "type": "boolean"
+          },
+          "gitops_manage": {
+            "type": "boolean"
+          },
+          "ssh_keys_create": {
+            "type": "boolean"
+          },
+          "ssh_keys_edit": {
+            "type": "boolean"
+          },
+          "ssh_keys_delete": {
             "type": "boolean"
           }
         }
@@ -5770,6 +5815,18 @@
             "type": "boolean"
           },
           "ticket_requests_manage": {
+            "type": "boolean"
+          },
+          "gitops_manage": {
+            "type": "boolean"
+          },
+          "ssh_keys_create": {
+            "type": "boolean"
+          },
+          "ssh_keys_edit": {
+            "type": "boolean"
+          },
+          "ssh_keys_delete": {
             "type": "boolean"
           }
         }
@@ -6091,6 +6148,25 @@
           }
         }
       },
+      "ConnectionSecurity": {
+        "type": "object",
+        "title": "ConnectionSecurity",
+        "required": [
+          "tls_version",
+          "post_quantum"
+        ],
+        "properties": {
+          "tls_version": {
+            "type": "string"
+          },
+          "key_exchange": {
+            "type": "string"
+          },
+          "post_quantum": {
+            "type": "boolean"
+          }
+        }
+      },
       "CreateLdapServerRequest": {
         "type": "object",
         "title": "CreateLdapServerRequest",
@@ -6110,7 +6186,9 @@
           "port": {
             "type": "integer",
             "format": "int32",
-            "default": 389
+            "default": 389,
+            "maximum": 65535.0,
+            "minimum": 1.0
           },
           "bind_dn": {
             "type": "string"
@@ -7284,6 +7362,9 @@
           "ssh_host_key_verification": {
             "$ref": "#/components/schemas/SshHostKeyVerificationMode"
           },
+          "ssh_post_quantum_host_key_enabled": {
+            "type": "boolean"
+          },
           "password_login_mode": {
             "$ref": "#/components/schemas/PasswordLoginMode"
           },
@@ -7400,11 +7481,46 @@
           "lp_user_exempt_admins": {
             "type": "boolean"
           },
+          "lp_preauth_max_connections": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 100000.0,
+            "minimum": 1.0
+          },
+          "lp_preauth_max_connections_per_source": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 100000.0,
+            "minimum": 1.0
+          },
+          "lp_preauth_timeout_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1.0
+          },
           "banner": {
             "type": "string"
           },
           "web_clients_enabled": {
             "type": "boolean"
+          },
+          "post_quantum_only_clients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Protocol"
+            }
+          },
+          "post_quantum_only_targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostQuantumTargetProtocol"
+            }
+          },
+          "post_quantum_only_services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostQuantumService"
+            }
           },
           "web_auth_max_age_seconds": {
             "type": "integer",
@@ -7470,6 +7586,7 @@
           "ssh_client_auth_password",
           "ssh_client_auth_keyboard_interactive",
           "ssh_host_key_verification",
+          "ssh_post_quantum_host_key_enabled",
           "password_login_mode",
           "mfa_enforcement",
           "mfa_policy_exempt_sso_users",
@@ -7497,8 +7614,14 @@
           "lp_user_auto_unlock",
           "lp_user_lockout_duration_seconds",
           "lp_user_exempt_admins",
+          "lp_preauth_max_connections",
+          "lp_preauth_max_connections_per_source",
+          "lp_preauth_timeout_seconds",
           "banner",
           "web_clients_enabled",
+          "post_quantum_only_clients",
+          "post_quantum_only_targets",
+          "post_quantum_only_services",
           "analytics_consent",
           "analytics_normal",
           "recordings_enable",
@@ -7527,6 +7650,9 @@
           },
           "ssh_host_key_verification": {
             "$ref": "#/components/schemas/SshHostKeyVerificationMode"
+          },
+          "ssh_post_quantum_host_key_enabled": {
+            "type": "boolean"
           },
           "password_login_mode": {
             "$ref": "#/components/schemas/PasswordLoginMode"
@@ -7631,11 +7757,44 @@
           "lp_user_exempt_admins": {
             "type": "boolean"
           },
+          "lp_preauth_max_connections": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "lp_preauth_max_connections_per_source": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "lp_preauth_timeout_seconds": {
+            "type": "integer",
+            "format": "int32"
+          },
           "banner": {
             "type": "string"
           },
           "web_clients_enabled": {
             "type": "boolean"
+          },
+          "post_quantum_only_clients": {
+            "type": "array",
+            "description": "Protocols whose clients must use a post-quantum key exchange",
+            "items": {
+              "$ref": "#/components/schemas/Protocol"
+            }
+          },
+          "post_quantum_only_targets": {
+            "type": "array",
+            "description": "Protocols whose targets must be reached with a post-quantum key exchange",
+            "items": {
+              "$ref": "#/components/schemas/PostQuantumTargetProtocol"
+            }
+          },
+          "post_quantum_only_services": {
+            "type": "array",
+            "description": "Services that Warpgate must reach with a post-quantum key exchange",
+            "items": {
+              "$ref": "#/components/schemas/PostQuantumService"
+            }
           },
           "logo_etag": {
             "type": "string"
@@ -7863,11 +8022,48 @@
           "to": {}
         }
       },
+      "PostQuantumService": {
+        "type": "string",
+        "description": "A service that Warpgate itself connects to",
+        "enum": [
+          "Ldap",
+          "Sso",
+          "SecretBackends",
+          "RecordingStorage",
+          "Aws",
+          "Gitops",
+          "Analytics"
+        ]
+      },
+      "PostQuantumTargetProtocol": {
+        "type": "string",
+        "description": "A protocol whose target connections can be required to use a\npost-quantum key exchange",
+        "enum": [
+          "Http",
+          "Ssh",
+          "MySql",
+          "Postgres",
+          "Kubernetes",
+          "Rdp"
+        ]
+      },
       "PostgresProtocolVersion": {
         "type": "string",
         "enum": [
           "3.0",
           "3.2"
+        ]
+      },
+      "Protocol": {
+        "type": "string",
+        "enum": [
+          "Http",
+          "Ssh",
+          "MySql",
+          "Postgres",
+          "Kubernetes",
+          "Vnc",
+          "Rdp"
         ]
       },
       "Provider": {
@@ -8367,7 +8563,8 @@
         "type": "string",
         "enum": [
           "Ed25519",
-          "Rsa"
+          "Rsa",
+          "MlDsa44Ed25519"
         ]
       },
       "SSHKnownHost": {
@@ -8952,6 +9149,14 @@
             "$ref": "#/components/schemas/ApprovalRequestStatus"
           }
         }
+      },
+      "SshCryptoLevel": {
+        "type": "string",
+        "enum": [
+          "AllowLegacy",
+          "Modern",
+          "PostQuantumOnly"
+        ]
       },
       "SshHostKeyVerificationMode": {
         "type": "string",
@@ -9580,7 +9785,7 @@
           },
           "kdc_url": {
             "type": "string",
-            "description": "Kerberos KDC for network-level authentication: `tcp://dc:88`, `udp://dc:88`\nor a KDC proxy `https://` URL. When set, CredSSP negotiates Kerberos (falling\nback to NTLM), which accounts barred from NTLM (Protected Users) require.\nThe target host must then be a name matching its `TERMSRV/` SPN, not an IP.",
+            "description": "Kerberos KDC for network-level authentication: `tcp://dc:88`, `udp://dc:88`\nor a KDC proxy `https://` URL. When set, CredSSP negotiates Kerberos (falling\nback to NTLM), which accounts barred from NTLM (Protected Users) require.\nThe target host must then be a name matching its `TERMSRV/` SPN, not an IP.\nA post-quantum only crypto level refuses every KDC except an `https://` proxy.",
             "maxLength": 2048,
             "pattern": "^$|^(tcp|udp|https?)://.+"
           },
@@ -9600,6 +9805,9 @@
           },
           "tls_security": {
             "$ref": "#/components/schemas/RdpTlsSecurity"
+          },
+          "crypto_level": {
+            "$ref": "#/components/schemas/TlsCryptoLevel"
           }
         }
       },
@@ -9626,7 +9834,12 @@
             "type": "string"
           },
           "allow_insecure_algos": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Deprecated, to be removed in v0.32: use `crypto_level`. Ignored when\n`crypto_level` is set.",
+            "deprecated": true
+          },
+          "crypto_level": {
+            "$ref": "#/components/schemas/SshCryptoLevel"
           },
           "auth": {
             "$ref": "#/components/schemas/SSHTargetAuth"
@@ -9727,7 +9940,9 @@
           },
           "port": {
             "type": "integer",
-            "format": "int32"
+            "format": "int32",
+            "maximum": 65535.0,
+            "minimum": 1.0
           },
           "bind_dn": {
             "type": "string"
@@ -9951,6 +10166,9 @@
           },
           "verify": {
             "type": "boolean"
+          },
+          "crypto_level": {
+            "$ref": "#/components/schemas/TlsCryptoLevel"
           }
         }
       },
@@ -9973,6 +10191,13 @@
             "format": "date-time"
           }
         }
+      },
+      "TlsCryptoLevel": {
+        "type": "string",
+        "enum": [
+          "Normal",
+          "PostQuantumOnly"
+        ]
       },
       "TlsMode": {
         "type": "string",
@@ -10033,7 +10258,9 @@
           },
           "port": {
             "type": "integer",
-            "format": "int32"
+            "format": "int32",
+            "maximum": 65535.0,
+            "minimum": 1.0
           },
           "bind_dn": {
             "type": "string"

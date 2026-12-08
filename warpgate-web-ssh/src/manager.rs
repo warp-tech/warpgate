@@ -168,7 +168,7 @@ async fn relay_events(
                     .push(ServerMessage::ExitStatus { channel_id, code })
                     .await;
             }
-            RCEvent::Close(channel_id) | RCEvent::ChannelFailure(channel_id) => {
+            RCEvent::Close(channel_id) => {
                 session.end_channel(channel_id).await;
                 session
                     .push(ServerMessage::ChannelClosed { channel_id })

@@ -618,9 +618,9 @@ async fn proxy_ws_inner(
     client_request = inject_own_headers(req, client_request).await?;
     client_request = rewrite_request(client_request, &options)?;
 
-    let tls_config = configure_tls_connector(!options.tls.verify, false, None)
-        .await
-        .map_err(poem::error::InternalServerError)?;
+    let tls_config =
+        configure_tls_connector(!options.tls.verify, false, None, options.tls.crypto_level)
+            .map_err(poem::error::InternalServerError)?;
     let connector = Connector::Rustls(Arc::new(tls_config));
 
     let connect = connect_async_tls_with_config(
@@ -723,9 +723,45 @@ async fn proxy_ws_inner(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     use warpgate_common::http_headers::X_WARPGATE_TICKET;
+    use warpgate_common::{PostQuantumPolicy, Protocol, TargetOptions};
 
     use super::*;
+
+    #[test]
+    fn a_post_quantum_only_target_is_never_reached_over_plain_ws() {
+        let request = Request::builder().uri(Uri::from_static("/socket")).finish();
+        let websocket_uri = |tls: serde_json::Value, policy: &PostQuantumPolicy| {
+            let options = serde_json::from_value(json!({"url": "http://app", "tls": tls})).unwrap();
+            let TargetOptions::Http(options) = TargetOptions::Http(options).for_connection(policy)
+            else {
+                panic!("not an HTTP target")
+            };
+            construct_uri(&request, &options, true).unwrap().to_string()
+        };
+        let no_policy = PostQuantumPolicy::default();
+        let http_targets = PostQuantumPolicy {
+            targets: [Protocol::Http].into_iter().collect(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            websocket_uri(json!({"mode": "disabled"}), &no_policy),
+            "ws://app/socket"
+        );
+        assert_eq!(
+            websocket_uri(
+                json!({"mode": "disabled", "crypto_level": "post_quantum_only"}),
+                &no_policy
+            ),
+            "wss://app/socket"
+        );
+        assert_eq!(
+            websocket_uri(json!({"mode": "disabled"}), &http_targets),
+            "wss://app/socket"
+        );
+    }
 
     fn forwarded_cookie_header(values: &[&str]) -> Option<String> {
         let mut request = Request::builder();

@@ -10,7 +10,7 @@ use tokio::net::TcpStream;
 use tracing::{debug, info, warn};
 use warpgate_common::{SecretResolver, TargetPostgresOptions, WarpgateError};
 use warpgate_core::{AdmittedTarget, DATABASE_TARGET_CONNECT_TIMEOUT};
-use warpgate_tls::{ClientTlsStream, TlsMode, configure_tls_connector};
+use warpgate_tls::{ClientTlsStream, TlsCryptoLevel, TlsMode, configure_tls_connector};
 
 use crate::error::PostgresError;
 use crate::stream::{PgWireGenericBackendMessage, PostgresEncode, PostgresStream};
@@ -56,10 +56,11 @@ impl PostgresClient {
         admitted: AdmittedTarget<TargetPostgresOptions>,
         options: ConnectionOptions,
         secrets: &dyn SecretResolver,
+        aws_crypto_level: TlsCryptoLevel,
     ) -> Result<Self, PostgresError> {
         tokio::time::timeout(
             DATABASE_TARGET_CONNECT_TIMEOUT,
-            Self::connect_unbounded(admitted, options, secrets),
+            Self::connect_unbounded(admitted, options, secrets, aws_crypto_level),
         )
         .await
         .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
@@ -69,6 +70,7 @@ impl PostgresClient {
         admitted: AdmittedTarget<TargetPostgresOptions>,
         options: ConnectionOptions,
         secrets: &dyn SecretResolver,
+        aws_crypto_level: TlsCryptoLevel,
     ) -> Result<Self, PostgresError> {
         let target = admitted.specific_target().options().clone();
         let stream = TcpStream::connect((target.host.clone(), target.port)).await?;
@@ -105,10 +107,12 @@ impl PostgresClient {
             if response == pgwire::messages::response::SslResponse::Accept {
                 let accept_invalid_certs = !target.tls.verify;
                 let accept_invalid_hostname = false; // ca + hostname verification
-                let client_config = Arc::new(
-                    configure_tls_connector(accept_invalid_certs, accept_invalid_hostname, None)
-                        .await?,
-                );
+                let client_config = Arc::new(configure_tls_connector(
+                    accept_invalid_certs,
+                    accept_invalid_hostname,
+                    None,
+                    target.tls.crypto_level,
+                )?);
 
                 stream = stream
                     .upgrade((
@@ -144,9 +148,14 @@ impl PostgresClient {
                 .expose_secret()
                 .clone(),
             warpgate_common::DatabaseTargetAuth::IamRole(_) => {
-                warpgate_aws::generate_rds_auth_token(&target.host, target.port, &target.username)
-                    .await
-                    .map_err(|e| WarpgateError::Aws(e.into()))?
+                warpgate_aws::generate_rds_auth_token(
+                    &target.host,
+                    target.port,
+                    &target.username,
+                    aws_crypto_level,
+                )
+                .await
+                .map_err(|e| WarpgateError::Aws(e.into()))?
             }
         };
 

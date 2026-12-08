@@ -1,15 +1,12 @@
-use std::sync::Arc;
-
 use base64::{self, Engine};
 use poem::listener::Acceptor;
 use poem::web::RemoteAddr;
-use rustls::ServerConfig;
 use warpgate_common::helpers::concurrent_acceptor::ConcurrentAcceptor;
 use warpgate_common_http::mtls_acceptor::{
     RemoteAddrExtension, Verified, annotate_remote_addr, extracting_mtls_acceptor,
     remote_addr_annotation,
 };
-use warpgate_tls::ServerTlsStream;
+use warpgate_tls::{PostQuantumPreferringServerConfig, ServerTlsStream};
 
 const CAPTURED_CERT_SCHEME: &str = "captured-cert";
 
@@ -17,18 +14,18 @@ const CAPTURED_CERT_SCHEME: &str = "captured-cert";
 pub fn certificate_capturing_acceptor<A>(
     inner: A,
     proxy_protocol: bool,
-    server_config: ServerConfig,
+    server_config: PostQuantumPreferringServerConfig,
 ) -> ConcurrentAcceptor<ServerTlsStream<A::Io>>
 where
     A: Acceptor + 'static,
 {
-    let server_config = Arc::new(server_config);
     extracting_mtls_acceptor(
+        "Kubernetes",
         inner,
         proxy_protocol,
-        move |_| server_config.clone(),
-        |certificate, remote_addr| async move {
-            Ok(Verified::Ordinary(match certificate {
+        move |client_hello| server_config.for_client(client_hello),
+        |handshake, remote_addr| async move {
+            Ok(Verified::Ordinary(match handshake.client_certificate {
                 Some(certificate) => annotate_remote_addr(
                     &remote_addr,
                     CAPTURED_CERT_SCHEME,
@@ -88,14 +85,14 @@ mod tests {
     use tokio::net::TcpStream;
     use tokio::time::timeout;
     use tokio_rustls::TlsConnector;
-    use warpgate_tls::PossessionOnlyClientCertVerifier;
+    use warpgate_tls::{PossessionOnlyClientCertVerifier, PostQuantumPreferringServerConfig};
 
     use super::{certificate_capturing_acceptor, client_certificate_from_remote_addr};
 
     struct Rig {
         tcp_acceptor: TcpAcceptor,
         address: SocketAddr,
-        server_config: ServerConfig,
+        server_config: PostQuantumPreferringServerConfig,
         connector: TlsConnector,
         client_certificate_der: CertificateDer<'static>,
     }
@@ -112,14 +109,22 @@ mod tests {
             PrivatePkcs8KeyDer::from(client_certificate.signing_key.serialize_der());
 
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let server_config = ServerConfig::builder_with_provider(provider.clone())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_client_cert_verifier(Arc::new(PossessionOnlyClientCertVerifier::optional(
-                provider.clone(),
-            )))
-            .with_single_cert(vec![certificate_der.clone()], private_key.into())
-            .unwrap();
+        let server_config = PostQuantumPreferringServerConfig::new(
+            |level| {
+                let provider = level.crypto_provider();
+                ServerConfig::builder_with_provider(provider.clone())
+                    .with_protocol_versions(level.protocol_versions())?
+                    .with_client_cert_verifier(Arc::new(
+                        PossessionOnlyClientCertVerifier::optional(provider),
+                    ))
+                    .with_single_cert(
+                        vec![certificate_der.clone()],
+                        private_key.clone_key().into(),
+                    )
+            },
+            || Box::pin(async { Ok(false) }),
+        )
+        .unwrap();
 
         let mut roots = RootCertStore::empty();
         roots.add(certificate_der).unwrap();

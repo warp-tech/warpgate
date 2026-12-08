@@ -27,6 +27,8 @@ pub enum AwsError {
     Signing(#[from] SigningError),
     #[error("HTTP: {0}")]
     Http(#[from] http::Error),
+    #[error("the post-quantum policy refuses the plain-text endpoint {0}")]
+    PlainTextEndpoint(String),
     #[error("{0:#}")]
     Sdk(anyhow::Error),
     #[error(transparent)]

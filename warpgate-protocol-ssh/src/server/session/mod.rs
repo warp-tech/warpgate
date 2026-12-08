@@ -11,10 +11,12 @@ use termcolor::Color;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Mutex, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 use tracing::*;
 use uuid::Uuid;
 use warpgate_common::auth::{AuthStateUserInfo, RememberApprovalBy};
 use warpgate_common::eventhub::{EventHub, EventSender};
+use warpgate_common::helpers::net::PreAuth;
 use warpgate_common::{TargetId, TargetSSHOptions, UserSessionId, WarpgateError};
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::approvals::{GateOutcome, GatedConnection};
@@ -26,7 +28,6 @@ use warpgate_core::{
 
 use super::auth::Authenticator;
 use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
-use super::client_closer::ClientCloser;
 use super::client_link::ClientLink;
 use super::event_intake::EventIntake;
 use super::russh_handler::ServerHandlerEvent;
@@ -132,7 +133,8 @@ impl ServerSession {
         server_handle: Arc<Mutex<WarpgateServerHandle>>,
         mut session_handle_rx: UnboundedReceiver<SessionHandleCommand>,
         mut handler_event_rx: UnboundedReceiver<ServerHandlerEvent>,
-        client_closer: ClientCloser,
+        protocol_task: AbortOnDropHandle<Result<()>>,
+        pre_auth: PreAuth,
     ) -> Result<impl Future<Output = Result<()>> + use<>> {
         let id = server_handle.lock().await.user_session_id();
 
@@ -146,7 +148,7 @@ impl ServerSession {
             .subscribe(|e| !matches!(e, Event::ConsoleInput(_) | Event::Client(_)))
             .await;
         let target_events = hub.subscribe(|e| matches!(e, Event::Client(_))).await;
-        let client = ClientLink::new(client_closer);
+        let client = ClientLink::new(protocol_task);
         let intake = EventIntake::new(control_events, target_events, client.data_slots());
 
         let mut this = Self {
@@ -165,7 +167,7 @@ impl ServerSession {
             intake,
             service_output: ServiceOutput::new(),
             client,
-            auth: Authenticator::new(id, remote_address.ip(), services).await?,
+            auth: Authenticator::new(id, remote_address.ip(), services, pre_auth).await?,
             remember_approval_by: RememberApprovalBy::Nothing,
             disconnect_token: CancellationToken::new(),
         };
@@ -269,7 +271,6 @@ impl ServerSession {
             };
             debug!("No more events");
             this.close(CloseReason::Ended).await;
-            this.auth.settle_failed_probe().await;
             result?;
             Ok::<_, anyhow::Error>(())
         })

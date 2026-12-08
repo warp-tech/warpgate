@@ -12,6 +12,7 @@ use warpgate_common::{
     Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, StoredSecret,
     VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth, VaultTokenAuth,
 };
+use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder};
 
 type SecretDataMap = std::collections::HashMap<String, serde_json::Value>;
 
@@ -42,7 +43,10 @@ pub struct VaultBackend {
 }
 
 impl VaultBackend {
-    pub async fn new(config: &SecretBackendConfig) -> Result<Self, SecretError> {
+    pub async fn new(
+        config: &SecretBackendConfig,
+        crypto_level: TlsCryptoLevel,
+    ) -> Result<Self, SecretError> {
         if !config.address.starts_with("https://") {
             warn!(
                 address = %config.address,
@@ -53,17 +57,18 @@ impl VaultBackend {
 
         let mut builder = VaultClientSettingsBuilder::default();
         builder.address(&config.address);
-        builder.timeout(Some(REQUEST_TIMEOUT));
-        // Set explicitly so vaultrs does not fall back to VAULT_TOKEN / VAULT_CACERT /
-        // VAULT_CAPATH from the environment.
+        // Set explicitly so vaultrs does not read VAULT_TOKEN, VAULT_CACERT,
+        // VAULT_CAPATH, VAULT_CLIENT_CERT, VAULT_CLIENT_KEY or VAULT_SKIP_VERIFY.
+        // Its own HTTP client is replaced below, but building it still loads
+        // the files those name
         builder.token("");
         builder.ca_certs(Vec::new());
+        builder.identity(None);
+        builder.verify(true);
 
         if let Some(ns) = &config.namespace {
             builder.set_namespace(ns.clone());
         }
-
-        builder.verify(!config.tls_skip_verify);
 
         let settings = builder
             .build()
@@ -71,6 +76,16 @@ impl VaultBackend {
 
         let mut client = VaultClient::new(settings)
             .map_err(|e| SecretError::Backend(format!("create Vault client: {e}")))?;
+        // vaultrs has no TLS setting beyond certificate checking
+        client.http.http = http_client_builder(
+            config.tls_skip_verify,
+            crypto_level,
+            UnencryptedHttp::Refuse,
+        )
+        .map_err(|e| SecretError::Backend(format!("set up Vault TLS: {e}")))?
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|e| SecretError::Backend(format!("create Vault client: {e}")))?;
 
         let initial_lease = match authenticate(&mut client, &config.auth).await {
             Ok(lease) => lease,
