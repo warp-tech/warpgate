@@ -21,7 +21,7 @@ ironrdp-input = "0.9"
 ironrdp-pdu = "0.11"
 ironrdp-server = "0.14"
 ironrdp-session = "0.13"
-ironrdp-tokio = { version = "0.12", features = ["reqwest"] }
+ironrdp-tokio = "0.12"
 libz-sys = { version = "1", features = ["static"] } # winscard (via sspi) links C zlib
 openssl = { version = "0.10", optional = true, features = ["vendored"] }
 reqwest.workspace = true

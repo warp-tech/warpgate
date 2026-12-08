@@ -1899,6 +1899,18 @@ impl ConnectionState {
     }
 }
 
+/// CredSSP is accepted without a Kerberos config, so no KDC request is made
+struct NoNetworkClient;
+
+impl ironrdp_async::NetworkClient for NoNetworkClient {
+    async fn send(
+        &mut self,
+        _request: &ironrdp_connector::sspi::generator::NetworkRequest,
+    ) -> ironrdp_connector::ConnectorResult<Vec<u8>> {
+        Err(ironrdp_connector::general_err!("no KDC is configured"))
+    }
+}
+
 /// Advance a stream that is now past the security upgrade: mark the acceptor
 /// accordingly and, under [`RdpServerSecurity::Hybrid`], run the CredSSP
 /// exchange.
@@ -1932,7 +1944,7 @@ where
         ironrdp_acceptor::accept_credssp_with(
             framed,
             acceptor,
-            &mut ironrdp_tokio::reqwest::ReqwestNetworkClient::new(),
+            &mut NoNetworkClient,
             client_name.into(),
             pub_key.clone(),
             None,

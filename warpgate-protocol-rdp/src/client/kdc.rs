@@ -1,14 +1,17 @@
+use std::io;
+use std::net::Ipv4Addr;
+
 use ironrdp_connector::sspi::generator::NetworkRequest;
 use ironrdp_connector::sspi::network_client::NetworkProtocol;
 use ironrdp_connector::{ConnectorResult, custom_err, reason_err};
 use ironrdp_tokio::NetworkClient;
-use ironrdp_tokio::reqwest::ReqwestNetworkClient;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpStream, UdpSocket};
 use tracing::warn;
 use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder};
 
 /// PQ policy aware client
 pub(super) struct KdcClient {
-    direct: ReqwestNetworkClient,
     crypto_level: TlsCryptoLevel,
     proxy: Option<reqwest::Client>,
 }
@@ -16,7 +19,6 @@ pub(super) struct KdcClient {
 impl KdcClient {
     pub(super) fn new(crypto_level: TlsCryptoLevel) -> Self {
         Self {
-            direct: ReqwestNetworkClient::new(),
             crypto_level,
             proxy: None,
         }
@@ -54,9 +56,12 @@ impl NetworkClient for KdcClient {
             (NetworkProtocol::Https, _) | (NetworkProtocol::Http, TlsCryptoLevel::Normal) => {
                 self.send_to_proxy(request).await
             }
-            (NetworkProtocol::Tcp | NetworkProtocol::Udp, TlsCryptoLevel::Normal) => {
-                self.direct.send_request(request).await
-            }
+            (NetworkProtocol::Tcp, TlsCryptoLevel::Normal) => send_tcp(request)
+                .await
+                .map_err(|e| custom_err!("KDC request over TCP", e)),
+            (NetworkProtocol::Udp, TlsCryptoLevel::Normal) => send_udp(request)
+                .await
+                .map_err(|e| custom_err!("KDC request over UDP", e)),
             (
                 NetworkProtocol::Tcp | NetworkProtocol::Udp | NetworkProtocol::Http,
                 TlsCryptoLevel::PostQuantumOnly,
@@ -71,24 +76,117 @@ impl NetworkClient for KdcClient {
     }
 }
 
+const KDC_PORT: u16 = 88;
+const MAX_TCP_REPLY: u32 = 1 << 20;
+/// The default maximum token size in Windows
+const MAX_UDP_REPLY: usize = 48_000;
+
+fn kdc_address(request: &NetworkRequest) -> String {
+    format!(
+        "{}:{}",
+        request.url.host_str().unwrap_or_default(),
+        request.url.port().unwrap_or(KDC_PORT)
+    )
+}
+
+/// Kerberos over TCP prefixes each message with its length. sspi sends the
+/// request with the prefix and expects it on the reply
+async fn send_tcp(request: &NetworkRequest) -> io::Result<Vec<u8>> {
+    let mut stream = TcpStream::connect(kdc_address(request)).await?;
+    stream.write_all(&request.data).await?;
+
+    let len = stream.read_u32().await?;
+    if len > MAX_TCP_REPLY {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut body = vec![0; len as usize];
+    stream.read_exact(&mut body).await?;
+
+    let mut reply = len.to_be_bytes().to_vec();
+    reply.extend(body);
+    Ok(reply)
+}
+
+/// Kerberos over UDP has no length prefix. sspi sends the request without
+/// one and expects one on the reply
+async fn send_udp(request: &NetworkRequest) -> io::Result<Vec<u8>> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+    socket.send_to(&request.data, kdc_address(request)).await?;
+
+    let mut body = vec![0; MAX_UDP_REPLY];
+    let len = socket.recv(&mut body).await?;
+    body.truncate(len);
+
+    let mut reply = u32::try_from(len)
+        .map_err(io::Error::other)?
+        .to_be_bytes()
+        .to_vec();
+    reply.extend(body);
+    Ok(reply)
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error;
 
     use ironrdp_connector::{ConnectorError, ConnectorErrorKind};
+    use tokio::net::TcpListener;
 
     use super::*;
 
-    async fn error(protocol: NetworkProtocol, url: &str) -> ConnectorError {
-        let request = NetworkRequest {
+    fn request(protocol: NetworkProtocol, url: &str, data: &[u8]) -> NetworkRequest {
+        NetworkRequest {
             protocol,
             url: url.parse().unwrap(),
-            data: vec![],
-        };
+            data: data.to_vec(),
+        }
+    }
+
+    async fn error(protocol: NetworkProtocol, url: &str) -> ConnectorError {
         KdcClient::new(TlsCryptoLevel::PostQuantumOnly)
-            .send(&request)
+            .send(&request(protocol, url, b""))
             .await
             .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn a_tcp_reply_keeps_its_length_prefix() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("tcp://{}", listener.local_addr().unwrap());
+        let kdc = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut received = [0; 7];
+            stream.read_exact(&mut received).await.unwrap();
+            stream.write_all(b"\0\0\0\x05reply").await.unwrap();
+            received
+        });
+
+        let reply = KdcClient::new(TlsCryptoLevel::Normal)
+            .send(&request(NetworkProtocol::Tcp, &url, b"\0\0\0\x03req"))
+            .await
+            .unwrap();
+        assert_eq!(reply, b"\0\0\0\x05reply");
+        assert_eq!(&kdc.await.unwrap(), b"\0\0\0\x03req");
+    }
+
+    #[tokio::test]
+    async fn a_udp_reply_gains_a_length_prefix() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("udp://{}", socket.local_addr().unwrap());
+        let kdc = tokio::spawn(async move {
+            let mut received = vec![0; 16];
+            let (len, from) = socket.recv_from(&mut received).await.unwrap();
+            socket.send_to(b"reply", from).await.unwrap();
+            received.truncate(len);
+            received
+        });
+
+        let reply = KdcClient::new(TlsCryptoLevel::Normal)
+            .send(&request(NetworkProtocol::Udp, &url, b"req"))
+            .await
+            .unwrap();
+        assert_eq!(reply, b"\0\0\0\x05reply");
+        assert_eq!(kdc.await.unwrap(), b"req");
     }
 
     /// Nothing listens at these URLs. A request that is sent fails with a

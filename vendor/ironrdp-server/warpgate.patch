@@ -210,7 +210,35 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
                          Ok(accept) => accept,
                          Err(e) => {
                              warn!("Failed to TLS accept: {}", e);
-@@ -2392,7 +2420,7 @@
+@@ -1871,6 +1899,18 @@
+     }
+ }
+ 
++/// CredSSP is accepted without a Kerberos config, so no KDC request is made
++struct NoNetworkClient;
++
++impl ironrdp_async::NetworkClient for NoNetworkClient {
++    async fn send(
++        &mut self,
++        _request: &ironrdp_connector::sspi::generator::NetworkRequest,
++    ) -> ironrdp_connector::ConnectorResult<Vec<u8>> {
++        Err(ironrdp_connector::general_err!("no KDC is configured"))
++    }
++}
++
+ /// Advance a stream that is now past the security upgrade: mark the acceptor
+ /// accordingly and, under [`RdpServerSecurity::Hybrid`], run the CredSSP
+ /// exchange.
+@@ -1904,7 +1944,7 @@
+         ironrdp_acceptor::accept_credssp_with(
+             framed,
+             acceptor,
+-            &mut ironrdp_tokio::reqwest::ReqwestNetworkClient::new(),
++            &mut NoNetworkClient,
+             client_name.into(),
+             pub_key.clone(),
+             None,
+@@ -2392,7 +2432,7 @@
      fn supports_auto_reconnect(&self) -> bool {
          matches!(
              &self.opts.security,
@@ -219,7 +247,7 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
          )
      }
  
-@@ -2763,6 +2791,10 @@
+@@ -2763,6 +2803,10 @@
              dvc
          };
  
@@ -230,7 +258,7 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
          acceptor.attach_static_channel(dvc);
  
          for factory in &self.static_channel_factories {
-@@ -5183,6 +5215,9 @@
+@@ -5183,6 +5227,9 @@
              server.set_client_frame_ack_limit(core_limit);
          }
          conn.static_channels = result.static_channels;
@@ -240,7 +268,7 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
          conn.client_supports_heartbeat = result
              .client_early_capability_flags
              .contains(ironrdp_pdu::gcc::ClientEarlyCapabilityFlags::SUPPORT_HEART_BEAT_PDU);
-@@ -6303,6 +6338,8 @@
+@@ -6303,6 +6350,8 @@
                  remotefx_quant: Quant::default(),
                  remotefx_entropy_coder: None,
                  udp_bind_addr: None,

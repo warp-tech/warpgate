@@ -1733,16 +1733,6 @@ dependencies = [
 
 [[package]]
 name = "core-foundation"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91e195e091a93c46f7102ec7818a2aa394e1e1771c3ab4825963fa03e45afb8f"
-dependencies = [
- "core-foundation-sys",
- "libc",
-]
-
-[[package]]
-name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
@@ -3869,7 +3859,7 @@ dependencies = [
  "gix-url",
  "gix-utils",
  "parking_lot 0.12.5",
- "reqwest 0.13.5",
+ "reqwest",
 ]
 
 [[package]]
@@ -4385,11 +4375,9 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
- "system-configuration",
  "tokio",
  "tower-service",
  "tracing",
- "windows-registry",
 ]
 
 [[package]]
@@ -5019,10 +5007,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "45f72d972fe3b5c41602af5dae2a7efb2194879e618c65ccf3c524aaa6d81de4"
 dependencies = [
  "ironrdp-async",
- "ironrdp-connector",
- "reqwest 0.12.28",
  "tokio",
- "url",
 ]
 
 [[package]]
@@ -7771,40 +7756,6 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "reqwest"
-version = "0.12.28"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "futures-core",
- "h2",
- "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
- "js-sys",
- "log",
- "percent-encoding",
- "pin-project-lite",
- "serde",
- "serde_json",
- "serde_urlencoded",
- "sync_wrapper",
- "tokio",
- "tower",
- "tower-http",
- "tower-service",
- "url",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
@@ -7857,7 +7808,7 @@ dependencies = [
  "async-tungstenite",
  "bytes",
  "futures-util",
- "reqwest 0.13.5",
+ "reqwest",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -8138,7 +8089,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "http",
- "reqwest 0.13.5",
+ "reqwest",
  "rustify_derive",
  "serde",
  "serde_json",
@@ -8228,7 +8179,7 @@ version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
 dependencies = [
- "core-foundation 0.10.1",
+ "core-foundation",
  "core-foundation-sys",
  "jni",
  "log",
@@ -8614,7 +8565,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
 dependencies = [
  "bitflags 2.13.2",
- "core-foundation 0.10.1",
+ "core-foundation",
  "core-foundation-sys",
  "libc",
  "security-framework-sys",
@@ -9553,27 +9504,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "system-configuration"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a13f3d0daba03132c0aa9767f98351b3488edc2c100cda2d2ec2b04f3d8d3c8b"
-dependencies = [
- "bitflags 2.13.2",
- "core-foundation 0.9.4",
- "system-configuration-sys",
-]
-
-[[package]]
-name = "system-configuration-sys"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
-dependencies = [
- "core-foundation-sys",
- "libc",
-]
-
-[[package]]
 name = "tap"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10180,7 +10110,7 @@ dependencies = [
  "futures",
  "pin-project",
  "rand 0.10.4",
- "reqwest 0.13.5",
+ "reqwest",
  "serde",
  "serde_json",
  "time",
@@ -10398,7 +10328,7 @@ dependencies = [
  "async-trait",
  "derive_builder",
  "http",
- "reqwest 0.13.5",
+ "reqwest",
  "rustify",
  "rustify_derive",
  "serde",
@@ -10519,7 +10449,7 @@ dependencies = [
  "notify",
  "rand 0.10.4",
  "rcgen",
- "reqwest 0.13.5",
+ "reqwest",
  "rustls",
  "schemars 1.2.3",
  "sd-notify",
@@ -10567,7 +10497,7 @@ dependencies = [
  "poem-openapi",
  "rcgen",
  "regex",
- "reqwest 0.13.5",
+ "reqwest",
  "russh",
  "rust-embed",
  "rustls",
@@ -10613,7 +10543,7 @@ dependencies = [
  "data-encoding",
  "http",
  "poem-openapi",
- "reqwest 0.13.5",
+ "reqwest",
  "serde",
  "thiserror 2.0.21",
  "tokio",
@@ -10637,7 +10567,7 @@ dependencies = [
  "futures",
  "http",
  "poem-openapi",
- "reqwest 0.13.5",
+ "reqwest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -10693,7 +10623,7 @@ dependencies = [
  "rand_chacha 0.10.0",
  "rand_core 0.10.1",
  "rcgen",
- "reqwest 0.13.5",
+ "reqwest",
  "reqwest-websocket",
  "russh",
  "rustls",
@@ -10744,7 +10674,7 @@ dependencies = [
  "poem",
  "poem-openapi",
  "rcgen",
- "reqwest 0.13.5",
+ "reqwest",
  "rustls",
  "serde",
  "thiserror 2.0.21",
@@ -10783,7 +10713,7 @@ dependencies = [
  "rand 0.10.4",
  "rand_chacha 0.10.0",
  "rand_core 0.10.1",
- "reqwest 0.13.5",
+ "reqwest",
  "russh",
  "rustls",
  "sea-orm",
@@ -10909,7 +10839,7 @@ dependencies = [
  "data-encoding",
  "gix",
  "poem-openapi",
- "reqwest 0.13.5",
+ "reqwest",
  "saphyr",
  "saphyr-parser",
  "schemars 1.2.3",
@@ -10960,7 +10890,7 @@ dependencies = [
  "poem",
  "poem-openapi",
  "regex",
- "reqwest 0.13.5",
+ "reqwest",
  "russh",
  "rustls",
  "sea-orm",
@@ -11009,7 +10939,7 @@ dependencies = [
  "poem",
  "poem-openapi",
  "rcgen",
- "reqwest 0.13.5",
+ "reqwest",
  "reqwest-websocket",
  "rustls",
  "sea-orm",
@@ -11116,7 +11046,7 @@ dependencies = [
  "ironrdp-tokio",
  "libz-sys",
  "openssl",
- "reqwest 0.13.5",
+ "reqwest",
  "rustls",
  "tokio",
  "tokio-openssl",
@@ -11237,7 +11167,7 @@ dependencies = [
  "jsonwebtoken",
  "openidconnect",
  "rcgen",
- "reqwest 0.13.5",
+ "reqwest",
  "rustls",
  "schemars 1.2.3",
  "serde",
@@ -11257,7 +11187,7 @@ dependencies = [
  "bytes",
  "poem",
  "poem-openapi",
- "reqwest 0.13.5",
+ "reqwest",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
