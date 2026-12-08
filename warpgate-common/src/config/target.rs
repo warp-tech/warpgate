@@ -405,6 +405,10 @@ pub struct TargetPostgresOptions {
 
     #[serde(default)]
     pub protocol_version: PostgresProtocolVersion,
+
+    #[serde(default)]
+    #[oai(default)]
+    pub log_query_results: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, JsonSchema)]
@@ -892,6 +896,30 @@ mod tests {
         TargetRdpOptions, TargetSSHOptions, Tls, TlsCryptoLevel, TlsMode,
     };
     use crate::{PostQuantumTargetProtocol, StoredSecrets};
+
+    #[test]
+    fn postgres_result_logging_defaults_and_api_payloads() {
+        use poem_openapi::types::{ParseFromJSON, ToJSON};
+        for (json, enabled) in [
+            (serde_json::json!({}), false),
+            (serde_json::json!({"log_query_results": false}), false),
+            (serde_json::json!({"log_query_results": true}), true),
+        ] {
+            let serde: TargetPostgresOptions = serde_json::from_value(json.clone()).unwrap();
+            let mut api_payload = serde.to_json().unwrap();
+            if json.get("log_query_results").is_none() {
+                api_payload
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("log_query_results");
+            }
+            let api = TargetPostgresOptions::parse_from_json(Some(api_payload))
+                .ok()
+                .unwrap();
+            assert_eq!(serde.log_query_results, enabled);
+            assert_eq!(api.log_query_results, enabled);
+        }
+    }
 
     const REFERENCE: &str = "secret://vault-prod/secret/db#password";
 
