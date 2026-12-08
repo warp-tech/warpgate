@@ -141,7 +141,11 @@ impl UserRequireCredentialsPolicy {
         if let Some(policy) = &mut copy.ssh
             && !policy.is_empty()
         {
-            if !policy.contains(&CredentialKind::Totp) {
+            // An SSH policy set without a password (e.g. key only) is an explicit
+            // choice to not prompt for anything else, so OTP only strengthens
+            // password logins. MFA enforcement = Require still demands OTP for SSH.
+            if policy.contains(&CredentialKind::Password) && !policy.contains(&CredentialKind::Totp)
+            {
                 policy.push(CredentialKind::Totp);
             }
         } else {
@@ -1163,6 +1167,39 @@ mod tests {
         assert_eq!(
             empty_vecs.ssh,
             Some(vec![CredentialKind::PublicKey, CredentialKind::Totp])
+        );
+    }
+
+    #[test]
+    fn upgrade_to_otp_keeps_explicit_ssh_policy_without_password() {
+        let creds = [
+            UserAuthCredential::Password(UserPasswordCredential {
+                hash: Secret::new("hash".into()),
+            }),
+            UserAuthCredential::PublicKey(UserPublicKeyCredential {
+                key: Secret::new("ssh-ed25519 AAAA".into()),
+            }),
+        ];
+
+        let key_only = UserRequireCredentialsPolicy {
+            ssh: Some(vec![CredentialKind::PublicKey]),
+            ..Default::default()
+        }
+        .upgrade_to_otp(&creds);
+        assert_eq!(key_only.ssh, Some(vec![CredentialKind::PublicKey]));
+        assert_eq!(
+            key_only.http,
+            Some(vec![CredentialKind::Password, CredentialKind::Totp])
+        );
+
+        let password = UserRequireCredentialsPolicy {
+            ssh: Some(vec![CredentialKind::Password]),
+            ..Default::default()
+        }
+        .upgrade_to_otp(&creds);
+        assert_eq!(
+            password.ssh,
+            Some(vec![CredentialKind::Password, CredentialKind::Totp])
         );
     }
 }
