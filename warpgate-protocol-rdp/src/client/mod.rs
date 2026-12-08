@@ -5,6 +5,7 @@
 //! so the web-desktop manager and the native RDP server front end both work unchanged.
 
 mod input;
+mod kdc;
 mod logon;
 mod tls;
 
@@ -38,7 +39,6 @@ use ironrdp_pdu::rdp::capability_sets::{
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
-use ironrdp_tokio::reqwest::ReqwestNetworkClient;
 use ironrdp_tokio::{FramedWrite as _, TokioFramed};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -51,6 +51,7 @@ use warpgate_core::{
 
 pub use self::logon::LogonWatcher;
 use crate::client::input::InputHold;
+use crate::client::kdc::KdcClient;
 use crate::clipboard::{Clipboard, ClipboardSink, TextClipboard};
 use crate::desktop_size::bound_desktop_size;
 
@@ -116,15 +117,7 @@ pub async fn run(
 
     let (connection_result, framed) = within_deadline(
         DESKTOP_HANDSHAKE_TIMEOUT,
-        Box::pin(connect(
-            config,
-            options.host.clone(),
-            options.port,
-            options.verify_tls,
-            options.tls_security,
-            options.kdc_url.clone().filter(|url| !url.is_empty()),
-            clipboard.backend(),
-        )),
+        Box::pin(connect(config, &options, clipboard.backend())),
     )
     .await?;
 
@@ -947,21 +940,21 @@ impl GraphicsPipelineHandler for GraphicsPipelineOutput {
 
 async fn connect(
     config: connector::Config,
-    server_name: String,
-    port: u16,
-    verify_tls: bool,
-    tls_security: warpgate_common::RdpTlsSecurity,
-    kdc_url: Option<String>,
+    options: &TargetRdpOptions,
     clipboard: TextClipboard<ClientClipboardSink>,
 ) -> Result<(ConnectionResult, Framed), DesktopConnectionError> {
+    let server_name = options.host.clone();
     // Without a Kerberos config IronRDP runs CredSSP over NTLM only.
-    let kerberos_config = kdc_url
+    let kerberos_config = options
+        .kdc_url
+        .clone()
+        .filter(|url| !url.is_empty())
         .map(|url| KerberosConfig::new(Some(url), config.client_name.clone()))
         .transpose()
         .map_err(|error| connector_error("kerberos_config", error))?;
 
     let tcp_stream = within_deadline(DESKTOP_CONNECT_TIMEOUT, async {
-        TcpStream::connect((server_name.as_str(), port))
+        TcpStream::connect((server_name.as_str(), options.port))
             .await
             .map_err(DesktopConnectionError::Io)
     })
@@ -997,8 +990,9 @@ async fn connect(
     let (upgraded_stream, server_public_key) = tls::upgrade(
         initial_stream,
         server_name.clone(),
-        verify_tls,
-        tls_security,
+        options.verify_tls,
+        options.tls_security,
+        options.crypto_level.unwrap_or_default(),
     )
     .await
     .map_err(DesktopConnectionError::Tls)?;
@@ -1006,7 +1000,7 @@ async fn connect(
     let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
     let mut upgraded_framed = TokioFramed::new(upgraded_stream);
 
-    let mut network_client = ReqwestNetworkClient::new();
+    let mut network_client = KdcClient::new(options.crypto_level.unwrap_or_default());
     let connection_result = ironrdp_tokio::connect_finalize(
         upgraded,
         connector,

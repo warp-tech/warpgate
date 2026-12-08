@@ -11,6 +11,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream as RustlsTlsStream;
 use warpgate_common::RdpTlsSecurity;
+use warpgate_tls::{TlsCryptoLevel, configure_tls_connector};
 
 #[allow(clippy::large_enum_variant)]
 pub enum TargetTlsStream {
@@ -70,9 +71,20 @@ pub async fn upgrade(
     server_name: String,
     verify: bool,
     tls_security: RdpTlsSecurity,
+    crypto_level: TlsCryptoLevel,
 ) -> Result<(TargetTlsStream, Vec<u8>)> {
+    // Only the rustls profile applies the crypto level
+    anyhow::ensure!(
+        crypto_level == TlsCryptoLevel::Normal || tls_security == RdpTlsSecurity::Tls12,
+        "RDP TLS security profile `{tls_security:?}` has no post-quantum key exchange"
+    );
     match tls_security {
-        RdpTlsSecurity::Tls12 => upgrade_rustls(stream, server_name, verify).await,
+        RdpTlsSecurity::Tls12 => {
+            // RDP servers commonly use self-signed certs, so verification is off by default;
+            // CredSSP/NLA still channel-binds to the server's public key.
+            let config = configure_tls_connector(!verify, false, None, crypto_level)?;
+            upgrade_rustls_with_config(stream, server_name, config).await
+        }
         RdpTlsSecurity::Tls12WithLegacyCiphers => {
             #[cfg(feature = "openssl-tls")]
             {
@@ -102,42 +114,6 @@ pub async fn upgrade(
             }
         }
     }
-}
-
-async fn upgrade_rustls(
-    stream: TcpStream,
-    server_name: String,
-    verify: bool,
-) -> Result<(TargetTlsStream, Vec<u8>)> {
-    let config = build_rustls_config(verify);
-    upgrade_rustls_with_config(stream, server_name, config).await
-}
-
-fn build_rustls_config(verify: bool) -> rustls::client::ClientConfig {
-    if verify {
-        let mut roots = rustls::RootCertStore::empty();
-        for cert in native_root_certificates() {
-            roots.add(cert).ok();
-        }
-        rustls::client::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth()
-    } else {
-        // RDP servers commonly use self-signed certs, so verification is off by default;
-        // CredSSP/NLA still channel-binds to the server's public key.
-        rustls::client::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(danger::NoCertificateVerification))
-            .with_no_client_auth()
-    }
-}
-
-fn native_root_certificates() -> Vec<rustls::pki_types::CertificateDer<'static>> {
-    let result = rustls_native_certs::load_native_certs();
-    for error in result.errors {
-        tracing::debug!(%error, "native root CA certificate loading error");
-    }
-    result.certs
 }
 
 async fn upgrade_rustls_with_config(
@@ -171,6 +147,7 @@ mod openssl_inner {
 
     use anyhow::Context;
     use openssl::provider::Provider;
+    use warpgate_tls::native_root_certificates;
 
     use super::*;
 
@@ -339,59 +316,5 @@ mod tests {
     #[test]
     fn openssl_root_store_contains_native_certificates() {
         let _store = build_openssl_root_store().unwrap();
-    }
-}
-
-mod danger {
-    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-    use rustls::{DigitallySignedStruct, Error, SignatureScheme};
-
-    #[derive(Debug)]
-    pub struct NoCertificateVerification;
-
-    impl ServerCertVerifier for NoCertificateVerification {
-        fn verify_server_cert(
-            &self,
-            _end_entity: &CertificateDer<'_>,
-            _intermediates: &[CertificateDer<'_>],
-            _server_name: &ServerName<'_>,
-            _ocsp: &[u8],
-            _now: UnixTime,
-        ) -> Result<ServerCertVerified, Error> {
-            Ok(ServerCertVerified::assertion())
-        }
-
-        fn verify_tls12_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
-            Ok(HandshakeSignatureValid::assertion())
-        }
-
-        fn verify_tls13_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
-            Ok(HandshakeSignatureValid::assertion())
-        }
-
-        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            vec![
-                SignatureScheme::RSA_PKCS1_SHA256,
-                SignatureScheme::RSA_PKCS1_SHA384,
-                SignatureScheme::RSA_PKCS1_SHA512,
-                SignatureScheme::ECDSA_NISTP256_SHA256,
-                SignatureScheme::ECDSA_NISTP384_SHA384,
-                SignatureScheme::RSA_PSS_SHA256,
-                SignatureScheme::RSA_PSS_SHA384,
-                SignatureScheme::RSA_PSS_SHA512,
-                SignatureScheme::ED25519,
-            ]
-        }
     }
 }

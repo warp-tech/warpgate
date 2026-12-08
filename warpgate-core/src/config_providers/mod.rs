@@ -20,8 +20,8 @@ use warpgate_common::auth::{
 };
 use warpgate_common::helpers::hash::hash_secret;
 use warpgate_common::{
-    Protocol, Secret, SpecificTarget, Target, TargetOptions, TargetOptionsVariant, User,
-    WarpgateError,
+    FromTargetOptions, PostQuantumPolicy, Protocol, Secret, SpecificTarget, Target, TargetOptions,
+    TargetOptionsVariant, User, WarpgateError,
 };
 use warpgate_db_entities as e;
 use warpgate_sso::SsoProviderConfig;
@@ -182,6 +182,18 @@ impl std::ops::Deref for AuthorizedIdentity {
     }
 }
 
+/// Converts a stored target into the target that a session connects to.
+/// Every target that reaches a protocol client must pass through here,
+/// because this applies the post-quantum policy
+pub fn connectable_target(
+    model: e::Target::Model,
+    policy: &PostQuantumPolicy,
+) -> Result<Target, WarpgateError> {
+    let mut target = Target::try_from(model)?;
+    target.options = target.options.for_connection(policy);
+    Ok(target)
+}
+
 /// Proof that a user is authorized for a specific target (but not necessarily allowed to connect yet pending approval, see [ApprovedTarget]).
 pub struct TargetAuthorization<O = TargetOptions> {
     user_info: AuthStateUserInfo,
@@ -191,29 +203,15 @@ pub struct TargetAuthorization<O = TargetOptions> {
 }
 
 impl TargetAuthorization {
-    #[cfg(test)]
-    pub(crate) fn for_test(
+    pub fn new(
         user_info: AuthStateUserInfo,
         target: Target,
         protocol: Protocol,
-    ) -> Self {
-        Self {
-            user_info,
-            target: SpecificTarget::any(target),
-            protocol,
-            ticket_id: None,
-        }
-    }
-
-    pub fn for_ticket_session(
-        user_info: AuthStateUserInfo,
-        target: Target,
         ticket_id: Option<Uuid>,
-        protocol: Protocol,
     ) -> Self {
         Self {
             user_info,
-            target: SpecificTarget::any(target),
+            target: SpecificTarget::new(target),
             protocol,
             ticket_id,
         }
@@ -292,6 +290,17 @@ impl<O> ApprovedTarget<O> {
     }
 }
 
+impl<O: FromTargetOptions> ApprovedTarget<O> {
+    /// See [`TargetOptions::for_connection`]
+    pub(crate) fn for_connection(
+        mut self,
+        policy: &PostQuantumPolicy,
+    ) -> Result<Self, WarpgateError> {
+        self.0.target = self.0.target.for_connection(policy)?;
+        Ok(self)
+    }
+}
+
 impl<O> Deref for ApprovedTarget<O> {
     type Target = TargetAuthorization<O>;
 
@@ -313,11 +322,8 @@ pub async fn authorize_for_target<C: ConfigProvider + ?Sized>(
     Ok(config_provider
         .authorize_target_by_id(identity.user_info.id, target.id)
         .await?
-        .then(|| TargetAuthorization {
-            user_info: identity.user_info.clone(),
-            target: SpecificTarget::any(target),
-            protocol: identity.protocol,
-            ticket_id: None,
+        .then(|| {
+            TargetAuthorization::new(identity.user_info.clone(), target, identity.protocol, None)
         }))
 }
 
@@ -341,8 +347,9 @@ pub async fn authorize_and_spend_ticket(
     secret: &Secret<String>,
     remote_ip: Option<IpAddr>,
     protocol: Protocol,
+    policy: &PostQuantumPolicy,
 ) -> Result<Option<TargetAuthorization>, WarpgateError> {
-    match validate_ticket(db, login_protection, secret, remote_ip, protocol).await? {
+    match validate_ticket(db, login_protection, secret, remote_ip, protocol, policy).await? {
         Some(ticket) => ticket.spend(db).await,
         None => Ok(None),
     }
@@ -396,6 +403,7 @@ pub async fn validate_ticket(
     secret: &Secret<String>,
     remote_ip: Option<IpAddr>,
     protocol: Protocol,
+    policy: &PostQuantumPolicy,
 ) -> Result<Option<ValidatedTicket>, WarpgateError> {
     // Spending a ticket is a login, so a blocked IP can't do it either. Checked ahead of the
     // lookup so a blocked caller can't use this as a ticket-existence oracle.
@@ -443,7 +451,7 @@ pub async fn validate_ticket(
             return Ok(None);
         };
 
-        let target = Target::try_from(ticket_target)?;
+        let target = connectable_target(ticket_target, policy)?;
 
         if target.options.protocol() != protocol {
             warn!(
@@ -469,12 +477,12 @@ pub async fn validate_ticket(
 
         Ok(Some(ValidatedTicket {
             id: ticket.id,
-            authorization: TargetAuthorization {
-                user_info: (&user).into(),
-                target: SpecificTarget::any(target),
+            authorization: TargetAuthorization::new(
+                (&user).into(),
+                target,
                 protocol,
-                ticket_id: Some(ticket.id),
-            },
+                Some(ticket.id),
+            ),
         }))
     } else {
         warn!("Ticket not found");
@@ -520,15 +528,16 @@ mod tests {
             username: "alice".into(),
         };
 
-        let narrowed = TargetAuthorization::for_test(user.clone(), http_target(), Protocol::Http)
+        let narrowed = TargetAuthorization::new(user.clone(), http_target(), Protocol::Http, None)
             .narrow::<TargetHTTPOptions>();
         assert!(narrowed.is_ok_and(|a| a.options().url == "http://target"));
 
-        let wrong_kind = TargetAuthorization::for_test(user.clone(), http_target(), Protocol::Http)
-            .narrow::<TargetSSHOptions>();
+        let wrong_kind =
+            TargetAuthorization::new(user.clone(), http_target(), Protocol::Http, None)
+                .narrow::<TargetSSHOptions>();
         assert!(wrong_kind.is_err());
 
-        let wrong_protocol = TargetAuthorization::for_test(user, http_target(), Protocol::Ssh)
+        let wrong_protocol = TargetAuthorization::new(user, http_target(), Protocol::Ssh, None)
             .narrow::<TargetHTTPOptions>();
         assert!(wrong_protocol.is_err());
     }
@@ -626,19 +635,32 @@ mod tests {
         let (db, login_protection, _target, _ticket_id, secret) =
             ticket_fixture(true, Some(0)).await;
 
-        let authorization =
-            authorize_and_spend_ticket(&db, &login_protection, &secret, None, Protocol::Http)
-                .await
-                .unwrap();
+        let authorization = authorize_and_spend_ticket(
+            &db,
+            &login_protection,
+            &secret,
+            None,
+            Protocol::Http,
+            &PostQuantumPolicy::default(),
+        )
+        .await
+        .unwrap();
         assert!(authorization.is_none());
 
         let (db, login_protection, _target, ticket_id, secret) =
             ticket_fixture(true, Some(1)).await;
         assert!(
-            authorize_and_spend_ticket(&db, &login_protection, &secret, None, Protocol::Http)
-                .await
-                .unwrap()
-                .is_some()
+            authorize_and_spend_ticket(
+                &db,
+                &login_protection,
+                &secret,
+                None,
+                Protocol::Http,
+                &PostQuantumPolicy::default()
+            )
+            .await
+            .unwrap()
+            .is_some()
         );
         assert_eq!(
             e::Ticket::Entity::find_by_id(ticket_id)
@@ -659,14 +681,28 @@ mod tests {
         let (db, login_protection, target, ticket_id, secret) =
             ticket_fixture(false, Some(1)).await;
 
-        let first = validate_ticket(&db, &login_protection, &secret, None, Protocol::Http)
-            .await
-            .unwrap()
-            .unwrap();
-        let second = validate_ticket(&db, &login_protection, &secret, None, Protocol::Http)
-            .await
-            .unwrap()
-            .unwrap();
+        let first = validate_ticket(
+            &db,
+            &login_protection,
+            &secret,
+            None,
+            Protocol::Http,
+            &PostQuantumPolicy::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let second = validate_ticket(
+            &db,
+            &login_protection,
+            &secret,
+            None,
+            Protocol::Http,
+            &PostQuantumPolicy::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let (first, second) = tokio::join!(first.spend(&db), second.spend(&db));
         let authorizations: Vec<_> = [first.unwrap(), second.unwrap()]
             .into_iter()
@@ -682,10 +718,16 @@ mod tests {
                     && authorization.ticket_id() == Some(ticket_id))
         );
 
-        let second =
-            authorize_and_spend_ticket(&db, &login_protection, &secret, None, Protocol::Http)
-                .await
-                .unwrap();
+        let second = authorize_and_spend_ticket(
+            &db,
+            &login_protection,
+            &secret,
+            None,
+            Protocol::Http,
+            &PostQuantumPolicy::default(),
+        )
+        .await
+        .unwrap();
         assert!(second.is_none());
 
         assert_eq!(
@@ -709,7 +751,17 @@ mod tests {
         use warpgate_common::RoleId;
 
         let (db, login_protection, target, ticket_id, secret) = ticket_fixture(false, None).await;
-        let validate = || validate_ticket(&db, &login_protection, &secret, None, Protocol::Http);
+        let policy = PostQuantumPolicy::default();
+        let validate = || {
+            validate_ticket(
+                &db,
+                &login_protection,
+                &secret,
+                None,
+                Protocol::Http,
+                &policy,
+            )
+        };
         let user_id = e::Ticket::Entity::find_by_id(ticket_id)
             .one(&db)
             .await
@@ -796,6 +848,7 @@ mod tests {
             String::new(),
             Box::new(FixedPolicy(satisfied)),
             tx,
+            None,
         )
     }
 

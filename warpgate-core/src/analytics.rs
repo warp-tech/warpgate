@@ -4,9 +4,11 @@ use anyhow::{Context, Result};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
 use serde_json::{Map, Value, json};
 use tracing::{debug, warn};
+use warpgate_common::PostQuantumService;
 use warpgate_db_entities::Parameters::AnalyticsConsent;
 use warpgate_db_entities::Target::TargetKind;
 use warpgate_db_entities::{Parameters, Target, User};
+use warpgate_tls::{UnencryptedHttp, http_client_builder};
 
 const DEFAULT_ENDPOINT: &str = "https://api.openpanel.dev";
 const DEFAULT_CLIENT_ID: &str = "33492e68-494c-4ad1-a8fe-8353afb66d53";
@@ -123,12 +125,15 @@ pub async fn preview(db: &DatabaseConnection, normal: bool) -> Result<(String, V
 }
 
 async fn maybe_report_once(db: &DatabaseConnection) -> Result<()> {
-    let (consent, normal, instance_id) = {
+    let (consent, normal, instance_id, crypto_level) = {
         let params = Parameters::Entity::get(db).await?;
         (
             params.analytics_consent,
             params.analytics_normal,
-            params.analytics_instance_id,
+            params.analytics_instance_id.clone(),
+            params
+                .post_quantum_policy()
+                .service_level(PostQuantumService::Analytics),
         )
     };
     if consent != AnalyticsConsent::On {
@@ -137,7 +142,7 @@ async fn maybe_report_once(db: &DatabaseConnection) -> Result<()> {
 
     let properties = build_properties(db, normal).await?;
 
-    let client = reqwest::Client::new();
+    let client = http_client_builder(false, crypto_level, UnencryptedHttp::Refuse)?.build()?;
     let url = track_url();
 
     let identify = json!({

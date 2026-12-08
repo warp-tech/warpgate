@@ -6,7 +6,7 @@ use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
-use warpgate_common::WarpgateError;
+use warpgate_common::{PostQuantumService, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_sso::{SsoClient, SsoLoginRequest, SsoReturnUrlDomainPreference};
@@ -118,7 +118,12 @@ impl Api {
             .origin()
             .ascii_serialization();
 
-        let client = SsoClient::new(provider_config.provider.clone())?;
+        let client = SsoClient::new(
+            provider_config.provider.clone(),
+            ctx.services()
+                .service_crypto_level(PostQuantumService::Sso)
+                .await?,
+        )?;
 
         let sso_req = client.start_login(return_url.to_string()).await?;
 

@@ -38,7 +38,6 @@ pub(super) async fn run_hold_screen(
         services,
         interactive.state_id,
         crate::PROTOCOL_NAME,
-        &interactive.username,
         interactive.remote_ip,
         &mut hold.input,
         &mut hold.painter,

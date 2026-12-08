@@ -16,7 +16,7 @@ use warpgate_database_protocols::mysql::protocol::connect::{
     AuthSwitchRequest, AuthSwitchResponse, Handshake, HandshakeResponse, SslRequest,
 };
 use warpgate_database_protocols::mysql::protocol::response::ErrPacket;
-use warpgate_tls::{ClientTlsStream, TlsMode, configure_tls_connector};
+use warpgate_tls::{ClientTlsStream, TlsCryptoLevel, TlsMode, configure_tls_connector};
 
 use crate::common::{compute_auth_challenge_response, compute_sha2_auth_challenge_response};
 use crate::error::MySqlError;
@@ -42,10 +42,11 @@ impl MySqlClient {
         approved: AdmittedTarget<TargetMySqlOptions>,
         options: ConnectionOptions,
         secrets: &dyn SecretResolver,
+        aws_crypto_level: TlsCryptoLevel,
     ) -> Result<Self, MySqlError> {
         tokio::time::timeout(
             DATABASE_TARGET_CONNECT_TIMEOUT,
-            Self::connect_unbounded(approved, options, secrets),
+            Self::connect_unbounded(approved, options, secrets, aws_crypto_level),
         )
         .await
         .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
@@ -55,6 +56,7 @@ impl MySqlClient {
         approved: AdmittedTarget<TargetMySqlOptions>,
         mut options: ConnectionOptions,
         secrets: &dyn SecretResolver,
+        aws_crypto_level: TlsCryptoLevel,
     ) -> Result<Self, MySqlError> {
         let target = approved.specific_target().options().clone();
         let stream = TcpStream::connect((target.host.clone(), target.port)).await?;
@@ -84,10 +86,12 @@ impl MySqlClient {
         {
             let accept_invalid_certs = !target.tls.verify;
             let accept_invalid_hostname = false; // ca + hostname verification
-            let client_config = Arc::new(
-                configure_tls_connector(accept_invalid_certs, accept_invalid_hostname, None)
-                    .await?,
-            );
+            let client_config = Arc::new(configure_tls_connector(
+                accept_invalid_certs,
+                accept_invalid_hostname,
+                None,
+                target.tls.crypto_level,
+            )?);
             let req = SslRequest {
                 collation: options.collation,
                 max_packet_size: options.max_packet_size,
@@ -116,9 +120,14 @@ impl MySqlClient {
                 .expose_secret()
                 .clone(),
             warpgate_common::DatabaseTargetAuth::IamRole(_) => {
-                warpgate_aws::generate_rds_auth_token(&target.host, target.port, &target.username)
-                    .await
-                    .map_err(|e| WarpgateError::Aws(e.into()))?
+                warpgate_aws::generate_rds_auth_token(
+                    &target.host,
+                    target.port,
+                    &target.username,
+                    aws_crypto_level,
+                )
+                .await
+                .map_err(|e| WarpgateError::Aws(e.into()))?
             }
         };
 

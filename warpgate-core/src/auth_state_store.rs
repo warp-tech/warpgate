@@ -8,11 +8,12 @@ use tokio::sync::{Mutex, broadcast};
 use tracing::error;
 use warpgate_common::auth::{AuthResult, AuthState, CredentialKind, CredentialPolicy};
 use warpgate_common::helpers::ipnet::WarpgateIpNet;
+use warpgate_common::helpers::net::PreAuth;
 use warpgate_common::helpers::username::username_eq_ci;
 use warpgate_common::{Protocol, User, UserSessionId, WarpgateError};
 
 use crate::cluster::{Cluster, ClusterNotification};
-use crate::login_protection::{FailedAttemptInfo, LoginProtectionService};
+use crate::login_protection::LoginProtectionService;
 use crate::{ConfigProvider, ConfigProviderEnum};
 
 #[allow(clippy::unwrap_used)]
@@ -111,13 +112,8 @@ async fn record_unknown_user_attempt(
     let (Some(remote_ip), Some(credential_type)) = (remote_ip, credential_type) else {
         return;
     };
-    let _ = login_protection
-        .record_failed_attempt(FailedAttemptInfo {
-            username: username.to_string(),
-            remote_ip,
-            protocol,
-            credential_type: credential_type.to_string(),
-        })
+    login_protection
+        .note_failed_login(remote_ip, username, protocol, credential_type)
         .await;
 }
 
@@ -223,6 +219,12 @@ impl AuthStateStore {
         remote_ip: Option<IpAddr>,
         rate_limit_credential_type: Option<&str>,
     ) -> Result<(User, Box<dyn CredentialPolicy + Sync + Send>), WarpgateError> {
+        // Runs before the lookup. A refused caller must learn nothing about the
+        // account
+        login_protection
+            .ensure_login_allowed(remote_ip, username)
+            .await?;
+
         let Some(user) = config_provider
             .list_users()
             .await?
@@ -272,6 +274,7 @@ impl AuthStateStore {
     /// the previous one. Anything already waiting on the old state holds its
     /// `Arc` and still observes its outcome; it just stops being reachable by
     /// session id.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn create(
         &mut self,
         session_id: &UserSessionId,
@@ -280,6 +283,7 @@ impl AuthStateStore {
         target_name: &str,
         policy: Box<dyn CredentialPolicy + Sync + Send>,
         remote_ip: Option<IpAddr>,
+        pre_auth: Option<PreAuth>,
     ) -> Arc<Mutex<AuthState>> {
         // The auth state is identified by its session id, so a cross-node web
         // approval can resolve the owning node straight from the `user_sessions`
@@ -298,6 +302,7 @@ impl AuthStateStore {
             target_name.to_string(),
             policy,
             state_change_tx,
+            pre_auth,
         );
         let state_arc = Arc::new(Mutex::new(state));
         self.store.insert(id, (state_arc.clone(), Instant::now()));
@@ -418,6 +423,7 @@ mod tests {
             "target".into(),
             Box::new(RequireWebApproval),
             broadcast::channel(8).0,
+            None,
         )))
     }
 
@@ -444,6 +450,7 @@ mod tests {
             Protocol::Ssh,
             "target",
             Box::new(RequireWebApproval),
+            None,
             None,
         )
     }

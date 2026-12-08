@@ -26,7 +26,9 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use warpgate_common::auth::RememberApprovalBy;
-use warpgate_common::{Protocol, UserFacingReason, UserId, UserSessionId, WarpgateError};
+use warpgate_common::{
+    FromTargetOptions, Protocol, UserFacingReason, UserId, UserSessionId, WarpgateError,
+};
 use warpgate_common_http::auth::FullUserAuthorization;
 use warpgate_core::approvals::{Admission, GatedConnection, admit_target_session};
 use warpgate_core::{
@@ -332,7 +334,7 @@ pub async fn run_web_client_lifecycle<S, M, O, E, Fut>(
 ) where
     S: ManagedSession + Deref<Target = WebSession<M>>,
     M: Sheddable + From<SessionPhase>,
-    O: Send + Sync,
+    O: FromTargetOptions + Send + Sync,
     E: Display + UserFacingReason,
     Fut: Future<Output = Result<(), E>>,
 {
@@ -373,7 +375,7 @@ async fn admit<M, O>(
 ) -> Result<Admission<O>, WarpgateError>
 where
     M: Sheddable + From<SessionPhase>,
-    O: Send + Sync,
+    O: FromTargetOptions + Send + Sync,
 {
     admit_target_session(
         services,

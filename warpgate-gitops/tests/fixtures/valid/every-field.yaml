@@ -58,6 +58,7 @@ spec:
       port: 22
       username: deploy
       allow_insecure_algos: false
+      crypto_level: post_quantum_only
       jump_host: ssh-iam
       auth:
         kind: password
@@ -114,6 +115,7 @@ spec:
       tls:
         mode: required
         verify: true
+        crypto_level: post_quantum_only
 ---
 apiVersion: warpgate/v1
 kind: Target
@@ -243,6 +245,7 @@ spec:
       compression: graphics_pipeline
       interactive_logon: false
       tls_security: tls_1_2
+      crypto_level: post_quantum_only
       auth:
         kind: password
         password: secret://vault/kv/rdp#password

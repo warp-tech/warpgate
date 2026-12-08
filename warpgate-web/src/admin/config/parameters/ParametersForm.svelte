@@ -18,6 +18,11 @@
         title: string
         /** Bind to keep script-level access to the loaded parameters. */
         parameters?: ParameterValues
+        /**
+         * The parameters that this page edits. Nothing else is saved: the
+         * page's copy of the rest may be stale.
+         */
+        fields: (keyof ParameterValues)[]
         onsaved?: () => Promise<void> | void
         /** Sections; call `refreshValidity` after programmatic value changes. */
         children: Snippet<
@@ -25,7 +30,13 @@
         >
     }
 
-    let { title, parameters = $bindable(), onsaved, children }: Props = $props()
+    let {
+        title,
+        parameters = $bindable(),
+        fields,
+        onsaved,
+        children,
+    }: Props = $props()
 
     let updateError: string | undefined = $state()
     let formEl: HTMLFormElement | undefined = $state()
@@ -53,32 +64,13 @@
         if (!parameters) return
         updateError = undefined
         try {
-            // Cleared nullable fields must be sent as explicit null: undefined
-            // is dropped by JSON.stringify, so the server keeps the old value.
-            const parameterUpdate = {
-                ...parameters,
-                // These are edited on the GitOps settings page. This page's
-                // copy may be stale, and writing it back would also drop the
-                // Git token.
-                gitopsSource: undefined,
-                gitopsSyncIntervalSeconds: undefined,
-                gitopsSyncOnStartup: undefined,
-                gitopsPrune: undefined,
-                rateLimitBytesPerSecond:
-                    parameters.rateLimitBytesPerSecond ?? null,
-                ticketMaxDurationSeconds:
-                    parameters.ticketMaxDurationSeconds ?? null,
-                ticketMaxUses: parameters.ticketMaxUses ?? null,
-                maxApiTokenDurationSeconds:
-                    parameters.maxApiTokenDurationSeconds ?? null,
-                webAuthMaxAgeSeconds: parameters.webAuthMaxAgeSeconds ?? null,
-                webApprovalGracePeriodSeconds:
-                    parameters.webApprovalGracePeriodSeconds ?? null,
-                adminApprovalTimeoutSeconds:
-                    parameters.adminApprovalTimeoutSeconds ?? null,
-                adminApprovalGracePeriodSeconds:
-                    parameters.adminApprovalGracePeriodSeconds ?? null,
-            } as unknown as ParameterUpdate
+            const loaded = parameters
+            // A cleared nullable field is sent as an explicit null. undefined
+            // is dropped by JSON.stringify, and the server would keep the
+            // old value
+            const parameterUpdate = Object.fromEntries(
+                fields.map(field => [field, loaded[field] ?? null]),
+            ) as unknown as ParameterUpdate
             await api.updateParameters({ parameterUpdate })
             await onsaved?.()
             await reloadServerInfo()

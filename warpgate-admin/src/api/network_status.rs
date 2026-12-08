@@ -4,6 +4,7 @@ use poem_openapi::{ApiResponse, Object, OpenApi};
 use warpgate_common::http_headers::X_FORWARDED_FOR;
 use warpgate_common::{AdminPermission, WarpgateError};
 use warpgate_common_http::logging::{get_client_ip, raw_remote_ip};
+use warpgate_common_http::tls_connection_info;
 use warpgate_core::ListenerStatus;
 
 use super::AdminContext;
@@ -30,6 +31,21 @@ struct IpEchoInfo {
 enum GetIpEchoResponse {
     #[oai(status = 200)]
     Ok(Json<IpEchoInfo>),
+}
+
+#[derive(Object)]
+struct ConnectionSecurity {
+    tls_version: String,
+    key_exchange: Option<String>,
+    post_quantum: bool,
+}
+
+#[derive(ApiResponse)]
+enum GetConnectionSecurityResponse {
+    #[oai(status = 200)]
+    Ok(Json<ConnectionSecurity>),
+    #[oai(status = 404)]
+    Unknown,
 }
 
 #[OpenApi]
@@ -79,5 +95,29 @@ impl Api {
             trust_x_forwarded_headers,
             client_ip: get_client_ip(req, admin.services()).await,
         })))
+    }
+
+    /// TLS params of this request's connection
+    #[oai(
+        path = "/network/connection-security",
+        method = "get",
+        operation_id = "get_connection_security"
+    )]
+    #[allow(clippy::unused_async)]
+    async fn api_get_connection_security(
+        &self,
+        admin: AdminContext,
+        req: &Request,
+    ) -> Result<GetConnectionSecurityResponse, WarpgateError> {
+        admin.require(AdminPermission::ConfigEdit)?;
+
+        Ok(match tls_connection_info(req) {
+            Some(info) => GetConnectionSecurityResponse::Ok(Json(ConnectionSecurity {
+                tls_version: info.version.clone(),
+                key_exchange: info.key_exchange.clone(),
+                post_quantum: info.post_quantum,
+            })),
+            None => GetConnectionSecurityResponse::Unknown,
+        })
     }
 }

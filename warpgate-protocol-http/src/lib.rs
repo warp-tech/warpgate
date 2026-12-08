@@ -29,10 +29,10 @@ use poem_openapi::OpenApiService;
 use tokio::sync::Mutex;
 use tracing::{Instrument, warn};
 use warpgate_admin::admin_api_app;
-use warpgate_common::ListenEndpoint;
 use warpgate_common::version::warpgate_version;
+use warpgate_common::{ListenEndpoint, Protocol};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
-use warpgate_common_http::cluster_tls::{ClusterTlsConfigs, cluster_aware_tls_acceptor};
+use warpgate_common_http::cluster_tls::{ClusterAwareTlsConfigs, cluster_aware_tls_acceptor};
 use warpgate_common_http::errors::render_errors;
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_common_http::logging::{
@@ -40,7 +40,7 @@ use warpgate_common_http::logging::{
 };
 use warpgate_common_http::{
     HTTP2_MAX_CONCURRENT_STREAMS_PER_CONN, WARPGATE_PLAYGROUND_CSP, cluster_peer_extension,
-    warpgate_csp_with_connect_src,
+    tls_connection_info_extension, warpgate_csp_with_connect_src,
 };
 use warpgate_core::{ProtocolServer, Services};
 use warpgate_db_entities::Parameters::RecordingsStorageConfig;
@@ -79,12 +79,11 @@ impl HTTPProtocolServer {
 /// recordings are on disk (or the config can't be read). Read live so a storage
 /// config change takes effect on the next admin page load.
 async fn recordings_storage_browser_origin(ctx: &UnauthenticatedRequestContext) -> Option<String> {
-    match ctx
-        .parameters()
-        .await
-        .ok()?
+    let parameters = ctx.parameters().await.ok()?;
+    match parameters
         .recordings_storage_config()
         .ok()?
+        .for_connection(&parameters.post_quantum_policy())
     {
         // Streaming through Warpgate keeps the fetch same-origin, so storage
         // only needs allow-listing when the browser is redirected to it.
@@ -108,8 +107,13 @@ impl ProtocolServer for HTTPProtocolServer {
         }
         // Public certificates by SNI; the cluster identity (with mandatory
         // client auth) under its own SNI name
-        let tls_configs = ClusterTlsConfigs::new(tls, &self.services.cluster.tls_identity)
-            .context("rustls setup")?;
+        let tls_configs = ClusterAwareTlsConfigs::new(
+            tls,
+            &self.services.cluster.tls_identity,
+            self.services
+                .post_quantum_required_for_clients(Protocol::Http),
+        )
+        .context("rustls setup")?;
 
         let session_storage = SharedSessionStorage::new(self.services.db.clone());
         let session_store = SessionStore::new();
@@ -330,6 +334,7 @@ impl ProtocolServer for HTTPProtocolServer {
             ))
             .with(CookieHostMiddleware::new(base_cookie_domain))
             .with(cluster_peer_extension())
+            .with(tls_connection_info_extension())
             .data(UnauthenticatedRequestContext::new(self.services.clone()).await)
             .data(http_client_cache.clone())
             .data(session_store.clone())

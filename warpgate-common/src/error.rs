@@ -10,6 +10,15 @@ use warpgate_tls::RustlsSetupError;
 
 use crate::{AdminPermission, SecretError};
 
+/// The reason that login protection refused a login
+#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginRefusal {
+    #[error("the address is blocked")]
+    IpBlocked,
+    #[error("the account is locked")]
+    UserLocked,
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum WarpgateError {
     #[error("database error: {0}")]
@@ -88,6 +97,8 @@ pub enum WarpgateError {
     Aws(Box<dyn Error + Send + Sync>),
     #[error("IP address {0} is not in the allowed range for user {1}")]
     IpAddrNotAllowed(String, String),
+    #[error("login refused: {0}")]
+    LoginRefused(LoginRefusal),
     #[error("could not parse IP network address: {0}")]
     InvalidNetworkAddress(String),
     #[error("session limit reached")]
@@ -136,6 +147,7 @@ impl UserFacingReason for WarpgateError {
             | Self::NoAdminPermission(_)
             | Self::TargetUserOutranksAdmin
             | Self::IpAddrNotAllowed(..)
+            | Self::LoginRefused(_)
             | Self::InvalidNetworkAddress(_)
             | Self::SessionLimitReached
             | Self::RateLimiterInvalidQuota(_)
@@ -195,7 +207,7 @@ impl UserFacingReason for SsoError {
             | Self::Signing(_)
             | Self::Jwt(_)
             | Self::SignatureVerification(_) => "SSO token verification failed".into(),
-            Self::Reqwest(_) | Self::Io(_) => "SSO provider request failed".into(),
+            Self::Reqwest(_) | Self::Io(_) | Self::Tls(_) => "SSO provider request failed".into(),
             Self::GoogleDirectory(_) => "Google Directory API error".into(),
         }
     }
@@ -224,7 +236,8 @@ impl ResponseError for WarpgateError {
             Self::InvalidTicket(_)
             | Self::UserNotFound(_)
             | Self::RoleNotFound(_)
-            | Self::IpAddrNotAllowed(..) => poem::http::StatusCode::UNAUTHORIZED,
+            | Self::IpAddrNotAllowed(..)
+            | Self::LoginRefused(_) => poem::http::StatusCode::UNAUTHORIZED,
             Self::NameTaken => poem::http::StatusCode::CONFLICT,
             Self::InvalidRequest(_) => poem::http::StatusCode::BAD_REQUEST,
             Self::RequestBodyTooLarge => poem::http::StatusCode::PAYLOAD_TOO_LARGE,

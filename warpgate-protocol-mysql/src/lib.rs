@@ -6,18 +6,15 @@ mod session;
 mod session_handle;
 mod stream;
 use std::fmt::Debug;
-use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use rustls::ServerConfig;
-use rustls::server::NoClientAuth;
 use tracing::{Instrument, error, info, warn};
-use warpgate_common::ListenEndpoint;
 use warpgate_common::helpers::net::accept_loop;
+use warpgate_common::{ListenEndpoint, Protocol};
 use warpgate_core::{ProtocolServer, Services, State, UserSessionStateInit};
-use warpgate_tls::{ResolveServerCert, TlsCertificateAndPrivateKey};
+use warpgate_tls::{PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey};
 
 use crate::session::MySqlSession;
 use crate::session_handle::MySqlSessionHandle;
@@ -46,14 +43,11 @@ impl ProtocolServer for MySQLProtocolServer {
             .next()
             .context("MySQL requires a TLS certificate and key")?;
 
-        let tls_config = ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_client_cert_verifier(Arc::new(NoClientAuth))
-        .with_cert_resolver(Arc::new(ResolveServerCert(Arc::new(
-            certificate_and_key.into(),
-        ))));
+        let tls_config = PostQuantumPreferringServerConfig::with_single_certificate(
+            certificate_and_key,
+            self.services
+                .post_quantum_required_for_clients(Protocol::MySql),
+        )?;
 
         let listener = address.tcp_accept_stream().await?;
 
@@ -63,7 +57,8 @@ impl ProtocolServer for MySQLProtocolServer {
                 "MySQL connection",
                 listener,
                 proxy_protocol,
-                move |stream, remote_address| {
+                services.login_protection.clone(),
+                move |stream, remote_address, pre_auth| {
                     let tls_config = tls_config.clone();
                     let services = services.clone();
                     async move {
@@ -78,6 +73,7 @@ impl ProtocolServer for MySQLProtocolServer {
                                     handle: Box::new(session_handle),
                                 },
                                 stream,
+                                pre_auth,
                             )
                             .await
                             .context("registering session")?;
