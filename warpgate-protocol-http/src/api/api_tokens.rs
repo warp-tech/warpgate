@@ -56,6 +56,8 @@ struct TokenAndSecret {
 enum CreateApiTokenResponse {
     #[oai(status = 201)]
     Created(Json<TokenAndSecret>),
+    #[oai(status = 403)]
+    Forbidden,
     #[oai(status = 400)]
     BadRequest(Json<String>),
 }
@@ -103,6 +105,9 @@ impl Api {
         let user_model = &ctx.user;
 
         let parameters = ctx.parameters().await?;
+        if !parameters.allow_user_api_tokens {
+            return Ok(CreateApiTokenResponse::Forbidden);
+        }
         if let Some(max_seconds) = parameters.max_api_token_duration_seconds {
             let max_expiry = OffsetDateTime::now_utc() + Duration::seconds(max_seconds);
             if body.expiry > max_expiry {

@@ -911,6 +911,9 @@
               }
             }
           },
+          "403": {
+            "description": ""
+          },
           "400": {
             "description": "",
             "content": {
@@ -2105,6 +2108,7 @@
           "ticket_request_show_all_targets",
           "target_click_action",
           "open_targets_in_new_tab",
+          "allow_user_api_tokens",
           "web_clients_enabled",
           "has_ldap",
           "needs_mfa_setup",
@@ -2172,6 +2176,9 @@
           },
           "open_targets_in_new_tab": {
             "$ref": "#/components/schemas/OpenTargetsInNewTabMode"
+          },
+          "allow_user_api_tokens": {
+            "type": "boolean"
           },
           "max_api_token_duration_seconds": {
             "type": "integer",

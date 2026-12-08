@@ -286,6 +286,18 @@
         </Section>
 
         <Section id="api-tokens" title="API tokens">
+            <label
+                for="allowUserApiTokens"
+                class="d-flex align-items-center mb-3"
+            >
+                <Input
+                    id="allowUserApiTokens"
+                    class="mb-0 me-2"
+                    type="switch"
+                    bind:checked={parameters.allowUserApiTokens}
+                />
+                <div>Allow users to create and use API tokens</div>
+            </label>
             <DurationInput
                 label="Maximum API token duration (blank = unlimited)"
                 seconds={parameters.maxApiTokenDurationSeconds}
