@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { faLock } from '@fortawesome/free-solid-svg-icons'
+    import { faEllipsisV, faLock } from '@fortawesome/free-solid-svg-icons'
     import {
         Alert,
         Dropdown,
@@ -29,10 +29,33 @@
     import Fa from 'svelte-fa'
     import { link } from 'svelte-spa-router'
     import { adminPermissions } from '../../lib/store'
+    import CloneTargetModal from './CloneTargetModal.svelte'
 
     let error: string | undefined = $state()
     let groups: TargetGroup[] = $state([])
     let selectedGroup: TargetGroup | undefined = $state()
+    let cloneSource: Target | undefined = $state()
+    // Credentials are redacted without targetsEdit, so a clone would lose them
+    const canClone = $derived(
+        $adminPermissions.targetsCreate && $adminPermissions.targetsEdit,
+    )
+    // Bumped to reload the list after a deletion
+    let listVersion = $state(0)
+
+    function canDelete(target: Target) {
+        return $adminPermissions.targetsDelete && !target.provider
+    }
+
+    async function remove(target: Target) {
+        if (!confirm(`Delete target ${target.name}?`)) return
+        error = undefined
+        try {
+            await api.deleteTarget(target)
+            listVersion++
+        } catch (err) {
+            error = await stringifyError(err)
+        }
+    }
 
     const groupsPromise = api
         .listTargetGroups()
@@ -77,6 +100,7 @@
             cell: kindCell,
             class: 'text-muted small text-end',
         },
+        { id: 'menu', cell: menuCell, class: 'ps-0' },
     ]
 
     function getTargets(
@@ -130,6 +154,49 @@
 
 {#snippet kindCell(target: Target)}
     {TARGET_KIND_LABELS[target.options.kind]}
+{/snippet}
+
+{#snippet menuCell(target: Target)}
+    {#if canClone || canDelete(target)}
+        <Dropdown>
+            <DropdownToggle
+                color="link"
+                size="sm"
+                aria-label={`More actions for ${target.name}`}
+                onclick={e => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                }}
+            >
+                <Fa icon={faEllipsisV} fw />
+            </DropdownToggle>
+            <DropdownMenu end>
+                {#if canClone}
+                    <DropdownItem
+                        onclick={e => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            cloneSource = target
+                        }}
+                    >
+                        Clone
+                    </DropdownItem>
+                {/if}
+                {#if canDelete(target)}
+                    <DropdownItem
+                        class="text-danger"
+                        onclick={e => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            remove(target)
+                        }}
+                    >
+                        Delete
+                    </DropdownItem>
+                {/if}
+            </DropdownMenu>
+        </Dropdown>
+    {/if}
 {/snippet}
 
 {#snippet requiresApprovalCell(target: Target)}
@@ -188,7 +255,12 @@
         <Alert color="danger">{error}</Alert>
     {/if}
 
-    {#key selectedGroup}
+    <CloneTargetModal
+        source={cloneSource}
+        onClose={() => (cloneSource = undefined)}
+    />
+
+    {#key `${selectedGroup?.id}:${listVersion}`}
         <ItemList
             load={getTargets}
             {columns}
@@ -211,10 +283,10 @@
                 <CollapsibleGroupHeader {group} {state} />
             {/snippet}
             {#snippet item(target, cells)}
+                <!-- Plain hash link: use:link would navigate on clicks in the row menu -->
                 <a
                     class="list-group-item list-group-item-action"
-                    href="/manage/targets/{target.id}"
-                    use:link
+                    href="#/manage/targets/{target.id}"
                 >
                     {@render cells(target)}
                 </a>
