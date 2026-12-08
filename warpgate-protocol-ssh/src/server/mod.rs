@@ -1,5 +1,6 @@
+mod auth;
 mod channel_registry;
-mod channel_writer;
+mod client_link;
 mod event_intake;
 mod exec_recording;
 mod russh_handler;
@@ -7,6 +8,7 @@ mod service_output;
 mod session;
 mod session_handle;
 mod target_menu;
+mod target_phase;
 use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::sync::Arc;
