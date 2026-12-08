@@ -12,7 +12,7 @@ use warpgate_common::{
     Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, StoredSecret,
     VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth, VaultTokenAuth,
 };
-use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder};
+use warpgate_tls::{ServerVerification, TlsCryptoLevel, UnencryptedHttp, http_client_builder};
 
 type SecretDataMap = std::collections::HashMap<String, serde_json::Value>;
 
@@ -78,7 +78,7 @@ impl VaultBackend {
             .map_err(|e| SecretError::Backend(format!("create Vault client: {e}")))?;
         // vaultrs has no TLS setting beyond certificate checking
         client.http.http = http_client_builder(
-            config.tls_skip_verify,
+            ServerVerification::system_roots_if(!config.tls_skip_verify),
             crypto_level,
             UnencryptedHttp::Refuse,
         )

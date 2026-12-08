@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Scope, SearchEntry};
 use tracing::{debug, info, warn};
-use warpgate_tls::{TlsMode, configure_tls_connector};
+use warpgate_tls::{ServerVerification, TlsMode, configure_tls_connector};
 
 use crate::error::{LdapError, Result};
 use crate::types::LdapConfig;
@@ -13,9 +13,7 @@ pub async fn connect(config: &LdapConfig) -> Result<Ldap> {
     debug!("Connecting to LDAP server: {}", url);
 
     let connector = Arc::new(configure_tls_connector(
-        !config.tls_verify,
-        false,
-        None,
+        ServerVerification::system_roots_if(config.tls_verify),
         config.tls.crypto_level(),
     )?);
 

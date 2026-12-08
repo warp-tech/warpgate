@@ -4,9 +4,13 @@ use std::collections::HashMap;
 use poem_openapi::registry::{MetaSchemaRef, Registry};
 use poem_openapi::types::{IsObjectType, ParseError, ParseFromJSON, ParseResult, ToJSON, Type};
 use poem_openapi::{Enum, Object, Union};
+use rustls::{ClientConfig, RootCertStore};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use warpgate_tls::{TlsCryptoLevel, TlsMode};
+use warpgate_tls::{
+    RustlsSetupError, ServerVerification, TlsCryptoLevel, TlsMode, add_pem_certificates,
+    configure_tls_connector,
+};
 
 use super::defaults::{
     _default_empty_string, _default_empty_vec, _default_mysql_port,
@@ -272,6 +276,10 @@ pub struct Tls {
     pub mode: TlsMode,
     pub verify: bool,
     pub crypto_level: TlsCryptoLevel,
+    /// PEM certificates trusted in addition to the system roots when `verify`
+    /// is on
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ca: Option<String>,
 }
 
 // The API form of `Tls`. A request may omit `crypto_level`. The field is an `Option` and not
@@ -283,6 +291,10 @@ struct ApiTls {
     verify: bool,
     // To be required in 0.32.
     crypto_level: Option<TlsCryptoLevel>,
+    /// PEM certificates trusted in addition to the system roots when `verify`
+    /// is on
+    #[oai(validator(max_length = 262144))]
+    ca: Option<String>,
 }
 
 impl From<ApiTls> for Tls {
@@ -291,6 +303,7 @@ impl From<ApiTls> for Tls {
             mode: tls.mode,
             verify: tls.verify,
             crypto_level: tls.crypto_level.unwrap_or_default(),
+            ca: tls.ca,
         }
     }
 }
@@ -301,6 +314,7 @@ impl From<Tls> for ApiTls {
             mode: tls.mode,
             verify: tls.verify,
             crypto_level: Some(tls.crypto_level),
+            ca: tls.ca,
         }
     }
 }
@@ -315,7 +329,33 @@ impl Default for Tls {
             // asking for it to be off.
             verify: true,
             crypto_level: TlsCryptoLevel::default(),
+            ca: None,
         }
+    }
+}
+
+impl Tls {
+    pub fn verification(&self) -> ServerVerification<'_> {
+        if self.verify {
+            ServerVerification::Roots {
+                extra_roots: self.ca.as_deref().map(str::as_bytes),
+            }
+        } else {
+            ServerVerification::Skip
+        }
+    }
+
+    /// Fails if `ca` is set but holds no valid certificate
+    pub fn check_ca(&self) -> Result<(), RustlsSetupError> {
+        match &self.ca {
+            Some(pem) => add_pem_certificates(&mut RootCertStore::empty(), pem.as_bytes()),
+            None => Ok(()),
+        }
+    }
+
+    /// Client config for a TLS connection to the target
+    pub fn client_config(&self) -> Result<ClientConfig, RustlsSetupError> {
+        configure_tls_connector(self.verification(), self.crypto_level)
     }
 }
 
@@ -667,6 +707,16 @@ pub enum TargetOptions {
 }
 
 impl TargetOptions {
+    pub const fn tls(&self) -> Option<&Tls> {
+        match self {
+            Self::Http(TargetHTTPOptions { tls, .. })
+            | Self::Kubernetes(TargetKubernetesOptions { tls, .. })
+            | Self::MySql(TargetMySqlOptions { tls, .. })
+            | Self::Postgres(TargetPostgresOptions { tls, .. }) => Some(tls),
+            Self::Ssh(_) | Self::Rdp(_) | Self::Vnc(_) => None,
+        }
+    }
+
     /// Resolve global policy overrides before using these options for a real connection.
     #[must_use]
     pub fn for_connection(mut self, policy: &PostQuantumPolicy) -> Self {
@@ -1097,6 +1147,18 @@ mod tests {
             parse(json!({"mode": "Required", "verify": true, "crypto_level": "PostQuantumOnly"})),
             TlsCryptoLevel::PostQuantumOnly
         );
+    }
+
+    #[test]
+    fn tls_ca_survives_the_api_form() {
+        use poem_openapi::types::{ParseFromJSON, ToJSON};
+
+        let pem = "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n";
+        let tls =
+            Tls::parse_from_json(Some(json!({"mode": "Required", "verify": true, "ca": pem})))
+                .unwrap();
+        assert_eq!(tls.ca.as_deref(), Some(pem));
+        assert_eq!(tls.to_json().unwrap()["ca"], pem);
     }
 
     fn default_options(protocol: Protocol) -> TargetOptions {

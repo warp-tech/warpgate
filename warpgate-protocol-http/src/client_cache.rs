@@ -17,7 +17,7 @@ pub type HttpClientCache = Cache<String, TargetHTTPOptions, reqwest::Client>;
 pub fn build_client(options: &TargetHTTPOptions) -> Result<reqwest::Client> {
     let tls_mode = options.tls.mode;
     let mut client = http_client_builder(
-        !options.tls.verify,
+        options.tls.verification(),
         options.tls.crypto_level,
         UnencryptedHttp::Refuse,
     )

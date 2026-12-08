@@ -11,7 +11,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream as RustlsTlsStream;
 use warpgate_common::RdpTlsSecurity;
-use warpgate_tls::{TlsCryptoLevel, configure_tls_connector};
+use warpgate_tls::{ServerVerification, TlsCryptoLevel, configure_tls_connector};
 
 #[allow(clippy::large_enum_variant)]
 pub enum TargetTlsStream {
@@ -82,7 +82,8 @@ pub async fn upgrade(
         RdpTlsSecurity::Tls12 => {
             // RDP servers commonly use self-signed certs, so verification is off by default;
             // CredSSP/NLA still channel-binds to the server's public key.
-            let config = configure_tls_connector(!verify, false, None, crypto_level)?;
+            let config =
+                configure_tls_connector(ServerVerification::system_roots_if(verify), crypto_level)?;
             upgrade_rustls_with_config(stream, server_name, config).await
         }
         RdpTlsSecurity::Tls12WithLegacyCiphers => {

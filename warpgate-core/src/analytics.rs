@@ -8,7 +8,7 @@ use warpgate_common::PostQuantumService;
 use warpgate_db_entities::Parameters::AnalyticsConsent;
 use warpgate_db_entities::Target::TargetKind;
 use warpgate_db_entities::{Parameters, Target, User};
-use warpgate_tls::{UnencryptedHttp, http_client_builder};
+use warpgate_tls::{ServerVerification, UnencryptedHttp, http_client_builder};
 
 const DEFAULT_ENDPOINT: &str = "https://api.openpanel.dev";
 const DEFAULT_CLIENT_ID: &str = "33492e68-494c-4ad1-a8fe-8353afb66d53";
@@ -142,7 +142,12 @@ async fn maybe_report_once(db: &DatabaseConnection) -> Result<()> {
 
     let properties = build_properties(db, normal).await?;
 
-    let client = http_client_builder(false, crypto_level, UnencryptedHttp::Refuse)?.build()?;
+    let client = http_client_builder(
+        ServerVerification::SYSTEM_ROOTS,
+        crypto_level,
+        UnencryptedHttp::Refuse,
+    )?
+    .build()?;
     let url = track_url();
 
     let identify = json!({

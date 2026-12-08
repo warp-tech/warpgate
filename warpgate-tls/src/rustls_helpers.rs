@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -12,7 +11,7 @@ use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureScheme,
+    ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore, SignatureScheme,
     SupportedProtocolVersion,
 };
 use rustls_pki_types::pem::PemObject;
@@ -339,39 +338,61 @@ impl PostQuantumPreferringServerConfig {
     }
 }
 
+/// Adds every certificate in a PEM bundle as a trust anchor. A bundle without
+/// any certificate is an error: text that is not PEM would otherwise add
+/// nothing and go unnoticed until a handshake fails
+pub fn add_pem_certificates(store: &mut RootCertStore, pem: &[u8]) -> Result<(), RustlsSetupError> {
+    let mut added = false;
+    for cert in CertificateDer::pem_slice_iter(pem) {
+        store.add(cert?)?;
+        added = true;
+    }
+    if !added {
+        return Err(RustlsSetupError::NoCertificates);
+    }
+    Ok(())
+}
+
+/// How a client checks the server's certificate
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerVerification<'a> {
+    /// Chain and hostname, against the system roots and the PEM
+    /// certificates in `extra_roots`
+    Roots { extra_roots: Option<&'a [u8]> },
+    /// Any certificate is accepted
+    Skip,
+}
+
+impl ServerVerification<'_> {
+    pub const SYSTEM_ROOTS: Self = Self::Roots { extra_roots: None };
+
+    /// [`Self::SYSTEM_ROOTS`], or no check when `verify` is off
+    pub const fn system_roots_if(verify: bool) -> Self {
+        if verify {
+            Self::SYSTEM_ROOTS
+        } else {
+            Self::Skip
+        }
+    }
+}
+
 pub fn configure_tls_connector(
-    accept_invalid_certs: bool,
-    accept_invalid_hostnames: bool,
-    root_cert: Option<&[u8]>,
+    verification: ServerVerification<'_>,
     crypto_level: TlsCryptoLevel,
 ) -> Result<ClientConfig, RustlsSetupError> {
     let config = ClientConfig::builder_with_provider(crypto_level.crypto_provider())
         .with_protocol_versions(crypto_level.protocol_versions())?;
 
-    let config = if accept_invalid_certs {
-        config
+    let config = match verification {
+        ServerVerification::Skip => config
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(DummyTlsVerifier))
-            .with_no_client_auth()
-    } else {
-        let mut cert_store = ROOT_CERT_STORE.clone();
-
-        if let Some(data) = root_cert {
-            let mut cursor = Cursor::new(data);
-
-            for cert in CertificateDer::pem_reader_iter(&mut cursor) {
-                cert_store.add(cert?)?;
+            .with_no_client_auth(),
+        ServerVerification::Roots { extra_roots } => {
+            let mut cert_store = ROOT_CERT_STORE.clone();
+            if let Some(pem) = extra_roots {
+                add_pem_certificates(&mut cert_store, pem)?;
             }
-        }
-
-        if accept_invalid_hostnames {
-            let verifier = WebPkiServerVerifier::builder(Arc::new(cert_store)).build()?;
-
-            config
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(NoHostnameTlsVerifier { verifier }))
-                .with_no_client_auth()
-        } else {
             config
                 .with_root_certificates(cert_store)
                 .with_no_client_auth()
@@ -384,11 +405,11 @@ pub fn configure_tls_connector(
 /// A finished config for an HTTP client library. The library's default setup
 /// picks a different trust store and key exchange groups
 pub fn configure_http_tls_connector(
-    accept_invalid_certs: bool,
+    verification: ServerVerification<'_>,
     crypto_level: TlsCryptoLevel,
     http1_only: bool,
 ) -> Result<ClientConfig, RustlsSetupError> {
-    let mut config = configure_tls_connector(accept_invalid_certs, false, None, crypto_level)?;
+    let mut config = configure_tls_connector(verification, crypto_level)?;
     config.alpn_protocols = if http1_only {
         vec![b"http/1.1".to_vec()]
     } else {
@@ -465,57 +486,6 @@ impl ServerCertVerifier for DummyTlsVerifier {
     }
 }
 
-#[derive(Debug)]
-pub struct NoHostnameTlsVerifier {
-    verifier: Arc<WebPkiServerVerifier>,
-}
-
-impl ServerCertVerifier for NoHostnameTlsVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        match self.verifier.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        ) {
-            Err(TlsError::InvalidCertificate(CertificateError::NotValidForName)) => {
-                Ok(ServerCertVerified::assertion())
-            }
-            res => res,
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, TlsError> {
-        self.verifier.verify_tls12_signature(message, cert, dss)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, TlsError> {
-        self.verifier.verify_tls13_signature(message, cert, dss)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.verifier.supported_verify_schemes()
-    }
-}
-
 /// TLS verifier used for cluster peer to peer connections
 /// Verifies that a cert is issued by the own warpgate-ca
 /// and SPKI matches the pinned value
@@ -530,10 +500,8 @@ impl ClusterPeerVerifier {
         ca_certificate_pem: &[u8],
         expected_spki_sha256_hex: String,
     ) -> Result<Self, RustlsSetupError> {
-        let mut cert_store = rustls::RootCertStore::empty();
-        for cert in CertificateDer::pem_reader_iter(&mut Cursor::new(ca_certificate_pem)) {
-            cert_store.add(cert?)?;
-        }
+        let mut cert_store = RootCertStore::empty();
+        add_pem_certificates(&mut cert_store, ca_certificate_pem)?;
         Ok(Self {
             verifier: WebPkiServerVerifier::builder(Arc::new(cert_store)).build()?,
             expected_spki_sha256_hex,
@@ -718,7 +686,15 @@ mod tests {
     ) -> ServerConnection {
         let (ca_cert, ca_key) = warpgate_ca::issue_ca_root_certificate().unwrap();
         let identity = ClusterTlsIdentity::issue(&ca_cert, &ca_key).unwrap();
-        let (certs, key) = cluster_identity_certified_key(&identity).unwrap();
+        server_presenting(&identity, provider, versions)
+    }
+
+    fn server_presenting(
+        identity: &ClusterTlsIdentity,
+        provider: Arc<CryptoProvider>,
+        versions: &[&'static SupportedProtocolVersion],
+    ) -> ServerConnection {
+        let (certs, key) = cluster_identity_certified_key(identity).unwrap();
         let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(versions)
             .unwrap()
@@ -729,8 +705,50 @@ mod tests {
     }
 
     fn client_at(level: TlsCryptoLevel) -> ClientConnection {
-        let config = configure_tls_connector(true, false, None, level).unwrap();
+        let config = configure_tls_connector(ServerVerification::Skip, level).unwrap();
         ClientConnection::new(Arc::new(config), ServerName::try_from("target").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_configured_ca_verifies_a_privately_issued_certificate() {
+        let (ca_cert, ca_key) = warpgate_ca::issue_ca_root_certificate().unwrap();
+        let (other_ca_cert, _) = warpgate_ca::issue_ca_root_certificate().unwrap();
+        let identity = ClusterTlsIdentity::issue(&ca_cert, &ca_key).unwrap();
+        let connect = |root_cert: Option<&str>| {
+            let level = TlsCryptoLevel::Normal;
+            let verification = ServerVerification::Roots {
+                extra_roots: root_cert.map(str::as_bytes),
+            };
+            let config = configure_tls_connector(verification, level)?;
+            let mut client = ClientConnection::new(
+                Arc::new(config),
+                ServerName::try_from(warpgate_ca::CLUSTER_TLS_SNI_NAME).unwrap(),
+            )
+            .unwrap();
+            let mut server = server_presenting(
+                &identity,
+                level.crypto_provider(),
+                level.protocol_versions(),
+            );
+            handshake(&mut client, &mut server).map_err(RustlsSetupError::from)
+        };
+
+        assert!(connect(None).is_err());
+        assert!(connect(Some(&other_ca_cert)).is_err());
+        connect(Some(&ca_cert)).unwrap();
+        connect(Some(&format!("{other_ca_cert}{ca_cert}"))).unwrap();
+    }
+
+    #[test]
+    fn a_ca_bundle_without_a_valid_certificate_is_rejected() {
+        for pem in [
+            "",
+            "/etc/ssl/ca.pem",
+            "-----BEGIN CERTIFICATE-----\naGVsbG8=\n-----END CERTIFICATE-----\n",
+        ] {
+            let result = add_pem_certificates(&mut RootCertStore::empty(), pem.as_bytes());
+            assert!(result.is_err(), "{pem}");
+        }
     }
 
     #[test]

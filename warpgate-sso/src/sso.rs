@@ -18,7 +18,7 @@ use openidconnect::{
 };
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
-use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder};
+use warpgate_tls::{ServerVerification, TlsCryptoLevel, UnencryptedHttp, http_client_builder};
 
 use crate::config::SsoInternalProviderConfig;
 use crate::request::SsoLoginRequest;
@@ -240,9 +240,13 @@ impl SsoClient {
     ) -> Result<Self, SsoError> {
         // Discovery validated the endpoints, and a redirect goes to another
         // one. A 307 would resend the client secret there
-        let http_client = http_client_builder(false, crypto_level, UnencryptedHttp::Refuse)?
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let http_client = http_client_builder(
+            ServerVerification::SYSTEM_ROOTS,
+            crypto_level,
+            UnencryptedHttp::Refuse,
+        )?
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
         Ok(Self {
             config,
             http_client: HttpClient::new(http_client),

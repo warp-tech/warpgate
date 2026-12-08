@@ -44,6 +44,9 @@ fn set_data(
     model: &mut Target::ActiveModel,
     data: &TargetDataRequest,
 ) -> Result<(), ResourceError> {
+    if let Some(tls) = data.options.tls() {
+        tls.check_ca().map_err(ResourceError::InvalidTlsCa)?;
+    }
     model.name = Set(data.name.clone());
     model.description = Set(data.description.clone().unwrap_or_default());
     model.options = Set(serialize_options_for_storage(data.options.clone())?);

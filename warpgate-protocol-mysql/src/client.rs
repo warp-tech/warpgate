@@ -16,7 +16,7 @@ use warpgate_database_protocols::mysql::protocol::connect::{
     AuthSwitchRequest, AuthSwitchResponse, Handshake, HandshakeResponse, SslRequest,
 };
 use warpgate_database_protocols::mysql::protocol::response::ErrPacket;
-use warpgate_tls::{ClientTlsStream, TlsCryptoLevel, TlsMode, configure_tls_connector};
+use warpgate_tls::{ClientTlsStream, TlsCryptoLevel, TlsMode};
 
 use crate::common::{compute_auth_challenge_response, compute_sha2_auth_challenge_response};
 use crate::error::MySqlError;
@@ -84,14 +84,7 @@ impl MySqlClient {
 
         if options.capabilities.contains(Capabilities::SSL) && target.tls.mode != TlsMode::Disabled
         {
-            let accept_invalid_certs = !target.tls.verify;
-            let accept_invalid_hostname = false; // ca + hostname verification
-            let client_config = Arc::new(configure_tls_connector(
-                accept_invalid_certs,
-                accept_invalid_hostname,
-                None,
-                target.tls.crypto_level,
-            )?);
+            let client_config = Arc::new(target.tls.client_config()?);
             let req = SslRequest {
                 collation: options.collation,
                 max_packet_size: options.max_packet_size,

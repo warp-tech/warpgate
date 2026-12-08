@@ -27,7 +27,9 @@ use tokio::sync::RwLock;
 use tracing::error;
 use warpgate_common::StoredSecret;
 use warpgate_common::helpers::object_key;
-use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder, refuses_plain_text};
+use warpgate_tls::{
+    ServerVerification, TlsCryptoLevel, UnencryptedHttp, http_client_builder, refuses_plain_text,
+};
 
 use crate::AzureError;
 
@@ -249,14 +251,18 @@ impl HttpClient for ReqwestHttpClient {
 fn http_client(crypto_level: TlsCryptoLevel) -> Result<ReqwestHttpClient, AzureError> {
     // The timeouts and redirect policy of the SDK's default client. A proxy
     // from the environment would receive the plain HTTP credential requests
-    let client = http_client_builder(false, crypto_level, UnencryptedHttp::Allow)
-        .map_err(|e| AzureError::Config(format!("TLS setup: {e}")))?
-        .connect_timeout(Duration::from_secs(20))
-        .read_timeout(Duration::from_secs(60))
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .build()
-        .map_err(|e| AzureError::Config(format!("HTTP client: {e}")))?;
+    let client = http_client_builder(
+        ServerVerification::SYSTEM_ROOTS,
+        crypto_level,
+        UnencryptedHttp::Allow,
+    )
+    .map_err(|e| AzureError::Config(format!("TLS setup: {e}")))?
+    .connect_timeout(Duration::from_secs(20))
+    .read_timeout(Duration::from_secs(60))
+    .redirect(reqwest::redirect::Policy::none())
+    .no_proxy()
+    .build()
+    .map_err(|e| AzureError::Config(format!("HTTP client: {e}")))?;
     Ok(ReqwestHttpClient {
         crypto_level,
         client,

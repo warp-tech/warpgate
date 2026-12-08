@@ -9,7 +9,9 @@ use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
 use aws_smithy_runtime_api::client::result::ConnectorError;
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponents;
 use aws_smithy_types::body::SdkBody;
-use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder, refuses_plain_text};
+use warpgate_tls::{
+    ServerVerification, TlsCryptoLevel, UnencryptedHttp, http_client_builder, refuses_plain_text,
+};
 
 /// An SDK HTTP client restricted to `crypto_level`
 pub fn http_client(crypto_level: TlsCryptoLevel) -> SharedHttpClient {
@@ -63,9 +65,13 @@ fn build_client(
     crypto_level: TlsCryptoLevel,
     (connect_timeout, read_timeout): Timeouts,
 ) -> Result<reqwest::Client, Box<dyn std::error::Error>> {
-    let mut builder = http_client_builder(false, crypto_level, UnencryptedHttp::Allow)?
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy();
+    let mut builder = http_client_builder(
+        ServerVerification::SYSTEM_ROOTS,
+        crypto_level,
+        UnencryptedHttp::Allow,
+    )?
+    .redirect(reqwest::redirect::Policy::none())
+    .no_proxy();
     if let Some(timeout) = connect_timeout {
         builder = builder.connect_timeout(timeout);
     }
