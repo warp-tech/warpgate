@@ -1,7 +1,7 @@
 mod config;
 mod error;
-mod http_client;
 pub(crate) mod google_groups;
+mod http_client;
 mod logout_token;
 mod metadata;
 mod request;

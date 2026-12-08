@@ -10,8 +10,8 @@ use openidconnect::{AsyncHttpClient, HttpRequest, IssuerUrl, ProviderMetadataWit
 use tokio::sync::Mutex;
 use warpgate_common_cache::Cache;
 
-use crate::{HttpClient, SsoError};
 use crate::config::SsoInternalProviderConfig;
+use crate::{HttpClient, SsoError};
 
 const METADATA_CACHE_TTL: Duration = Duration::from_secs(300);
 

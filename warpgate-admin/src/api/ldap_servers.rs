@@ -209,7 +209,10 @@ impl From<LdapServer::Model> for LdapServerResponse {
 struct CreateLdapServerRequest {
     name: String,
     host: String,
-    #[oai(default = "default_port", validator(minimum(value = "1"), maximum(value = "65535")))]
+    #[oai(
+        default = "default_port",
+        validator(minimum(value = "1"), maximum(value = "65535"))
+    )]
     port: i32,
     bind_dn: String,
     bind_password: Secret<String>,
