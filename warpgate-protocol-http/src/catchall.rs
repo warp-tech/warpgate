@@ -103,7 +103,7 @@ pub async fn catchall_endpoint(
         .map(|keepalive| keepalive.guard());
 
     // `session` field is UserSession, not this
-    let span = info_span!("", target_session=%admitted.id(), target=%admitted.target().name);
+    let span = info_span!("", target_session=%admitted.id(), target_name=%admitted.target().name);
 
     Ok(match ws {
         Some(ws) => proxy_websocket_request(req, ws, &ctx, admitted, close_rx)
@@ -198,7 +198,7 @@ async fn get_target_for_request(
             _ => None,
         };
         if !target_belongs_on_host(&target, request_host.as_deref(), host_owner.as_ref()) {
-            debug!(target=%target.name, host=?request_host, "Ticket target refused on this host");
+            debug!(target_name=%target.name, host=?request_host, "Ticket target refused on this host");
             return Ok(None);
         }
 
@@ -278,7 +278,7 @@ async fn get_target_for_request(
             let belongs =
                 target_belongs_on_host(target, request_host.as_deref(), host_owner.as_ref());
             if !belongs {
-                warn!(target=%target.name, host=?request_host, "Target refused on this host");
+                warn!(target_name=%target.name, host=?request_host, "Target refused on this host");
             }
             belongs
         });

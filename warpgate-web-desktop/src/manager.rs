@@ -89,7 +89,7 @@ impl WebDesktopClientManager {
             .instrument(info_span!("web-desktop", session=%session_id)),
         );
 
-        debug!(session=%session_id, user=%username, target=%target_name, "Web-desktop session created");
+        debug!(session=%session_id, user=%username, target_name=%target_name, "Web-desktop session created");
 
         Ok(session_id)
     }

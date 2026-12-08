@@ -152,7 +152,7 @@ class Test:
                 entry.values or {}
                 for entry in api.get_logs(sdk.GetLogsRequest(limit=500))
                 if (entry.values or {}).get("_type") == "SessionApprovalResolved1"
-                and (entry.values or {}).get("target") == target.name
+                and (entry.values or {}).get("target_name") == target.name
             ]
         assert resolved, "the decision must be audited"
         assert resolved[0]["resolved_by"] == admin.username
