@@ -1995,7 +1995,7 @@ mod tests {
         model.expires_at = Set(Some(OffsetDateTime::UNIX_EPOCH));
         model.update(&db).await.unwrap();
 
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
         // TeamB is the user's, but it grants access to another target only.
         assert_eq!(
             provider
