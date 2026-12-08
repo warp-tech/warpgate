@@ -409,9 +409,10 @@ pub enum KubernetesImpersonation {
     #[serde(rename = "warpgate_username")]
     WarpgateUsername,
     /// `Impersonate-User` is set to the Warpgate username and one
-    /// `Impersonate-Group` to each of the user's active access roles, which
-    /// with SSO role sync are their identity provider groups. Client-supplied
-    /// impersonation headers are dropped.
+    /// `Impersonate-Group` to each of the user's active access roles that also
+    /// grant access to this target. With SSO role sync the roles are the user's
+    /// identity provider groups. Client-supplied impersonation headers are
+    /// dropped.
     #[serde(rename = "warpgate_username_and_roles")]
     WarpgateUsernameAndRoles,
 }

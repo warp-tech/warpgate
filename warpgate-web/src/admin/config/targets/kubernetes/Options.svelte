@@ -106,9 +106,10 @@
         KubernetesImpersonation.WarpgateUsernameAndRoles}
         <InfoBox>
             Sets Impersonate-User to the user's username and one
-            Impersonate-Group per access role, which with SSO role sync are
-            their identity provider groups. Cluster RBAC on those groups decides
-            what the user may do, so the target credential needs the impersonate
+            Impersonate-Group per role that both grants access to this target
+            and the user holds. With SSO role sync those roles are their
+            identity provider groups. Cluster RBAC on those groups decides what
+            the user may do, so the target credential needs the impersonate
             verb on users and groups.
         </InfoBox>
     {/if}
