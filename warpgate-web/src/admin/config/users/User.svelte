@@ -107,6 +107,9 @@
         if (preset?.ms) {
             const newDate = new Date(Date.now() + preset.ms)
             expiryDate = toLocalISO(newDate)
+        } else if (presetValue === 'custom' && expiryDate === null) {
+            // The date field only renders once a date exists; start from an hour ahead
+            expiryDate = toLocalISO(new Date(Date.now() + 60 * 60 * 1000))
         }
     }
 
