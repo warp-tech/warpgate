@@ -81,6 +81,12 @@ pub struct Model {
     pub resolved_at: Option<OffsetDateTime>,
     /// when the session has acknowledged the decision
     pub consumed_at: Option<OffsetDateTime>,
+    /// Verified ID-token projection supplied by the approving browser SSO
+    /// session. These are null for every non-SSO approval.
+    pub oidc_issuer: Option<String>,
+    pub oidc_subject: Option<String>,
+    pub oidc_groups: Option<Json>,
+    pub oidc_expires_at: Option<OffsetDateTime>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -109,6 +115,11 @@ impl StatusTransition {
 
     fn set(mut self, column: Column, value: impl Into<SimpleExpr>) -> Self {
         self.columns.push((column, value.into()));
+        self
+    }
+
+    fn owned_by(mut self, user_id: UserId) -> Self {
+        self.from = self.from.add(Column::UserId.eq(user_id));
         self
     }
 
@@ -194,6 +205,10 @@ impl From<NewRequest> for ActiveModel {
             resolved_by_user_id: Set(None),
             resolved_at: Set(None),
             consumed_at: Set(None),
+            oidc_issuer: Set(None),
+            oidc_subject: Set(None),
+            oidc_groups: Set(None),
+            oidc_expires_at: Set(None),
         }
     }
 }
@@ -231,11 +246,13 @@ impl Deref for Key {
 pub async fn find_user_approval(
     db: &DatabaseConnection,
     username: &str,
+    user_id: UserId,
     session_id: UserSessionId,
 ) -> Result<Option<Model>, WarpgateError> {
     let row = Entity::find()
         .filter(Column::SessionId.eq(session_id))
         .filter(Column::Kind.eq(ApprovalKind::User))
+        .filter(Column::UserId.eq(user_id))
         .filter(Column::Status.eq(ApprovalRequestStatus::Pending))
         .one(db)
         .await?;
@@ -444,6 +461,58 @@ pub async fn settle_request(
             .set(Column::Scope, scope)
             .set(Column::ResolvedByUsername, resolved_by.username.clone())
             .set(Column::ResolvedByUserId, resolved_by.user_id),
+    )
+    .await
+}
+
+/// Settles a self-approval only while the request still belongs to the
+/// authenticated immutable user ID. Ownership and transition are one update.
+pub async fn settle_request_as_owner(
+    db: &DatabaseConnection,
+    row: &Model,
+    status: ApprovalRequestStatus,
+    scope: Option<ApprovalScope>,
+    resolved_by: &ApprovalActor,
+    expected_user_id: UserId,
+) -> Result<bool, WarpgateError> {
+    settle_request_internal(
+        db,
+        row,
+        StatusTransition::from_pending(status)
+            .owned_by(expected_user_id)
+            .set(Column::Scope, scope)
+            .set(Column::ResolvedByUsername, resolved_by.username.clone())
+            .set(Column::ResolvedByUserId, resolved_by.user_id),
+    )
+    .await
+}
+
+/// Atomically records a decision and its already-verified OIDC projection.
+/// Keeping this on the exact approval row makes the binding cluster-safe.
+pub async fn settle_request_with_oidc_claims(
+    db: &DatabaseConnection,
+    row: &Model,
+    status: ApprovalRequestStatus,
+    scope: Option<ApprovalScope>,
+    resolved_by: &ApprovalActor,
+    issuer: String,
+    subject: String,
+    groups: Vec<String>,
+    expires_at: OffsetDateTime,
+    expected_user_id: UserId,
+) -> Result<bool, WarpgateError> {
+    settle_request_internal(
+        db,
+        row,
+        StatusTransition::from_pending(status)
+            .owned_by(expected_user_id)
+            .set(Column::Scope, scope)
+            .set(Column::ResolvedByUsername, resolved_by.username.clone())
+            .set(Column::ResolvedByUserId, resolved_by.user_id)
+            .set(Column::OidcIssuer, issuer)
+            .set(Column::OidcSubject, subject)
+            .set(Column::OidcGroups, Json::from(groups))
+            .set(Column::OidcExpiresAt, expires_at),
     )
     .await
 }

@@ -18,7 +18,7 @@ use tracing::Instrument;
 use uuid::Uuid;
 use warpgate_common::auth::{AuthResult, AuthState, AuthStateUserInfo, CredentialKind};
 use warpgate_common::helpers::username::username_eq_ci;
-use warpgate_common::{Protocol, UserSessionId, WarpgateError};
+use warpgate_common::{Protocol, UserId, UserSessionId, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 pub use warpgate_common_http::auth::is_localhost_host;
 use warpgate_common_http::ext::{construct_external_url, is_navigation_request};
@@ -177,6 +177,17 @@ pub struct SsoLoginState {
     pub subject: Option<String>,
     #[serde(default)]
     pub sid: Option<String>,
+    /// Projection created only by the verified OIDC callback. Older sessions
+    /// and non-SSO sessions deliberately have no such claims.
+    #[serde(default)]
+    pub verified_oidc_claims: Option<warpgate_sso::VerifiedOidcClaims>,
+    /// The local user and browser authentication session for which the
+    /// projection was verified. Unbound projections from older sessions are
+    /// deliberately unusable.
+    #[serde(default)]
+    pub claims_user_id: Option<UserId>,
+    #[serde(default)]
+    pub claims_auth_session_id: Option<UserSessionId>,
 }
 
 impl SsoLoginState {
@@ -188,6 +199,34 @@ impl SsoLoginState {
     pub fn from_session_entries(entries: &BTreeMap<String, serde_json::Value>) -> Option<Self> {
         Self::parse(entries.get(AUTH_SSO_LOGIN_STATE)?.as_str()?)
     }
+
+    pub fn claims_for(
+        &self,
+        user_id: UserId,
+        auth_session_id: UserSessionId,
+    ) -> Option<&warpgate_sso::VerifiedOidcClaims> {
+        self.is_bound_to(user_id, auth_session_id)
+            .then_some(self.verified_oidc_claims.as_ref())
+            .flatten()
+    }
+
+    fn is_bound_to(&self, user_id: UserId, auth_session_id: UserSessionId) -> bool {
+        claims_binding_matches(
+            self.claims_user_id,
+            self.claims_auth_session_id,
+            user_id,
+            auth_session_id,
+        )
+    }
+}
+
+fn claims_binding_matches(
+    claims_user_id: Option<UserId>,
+    claims_auth_session_id: Option<UserSessionId>,
+    user_id: UserId,
+    auth_session_id: UserSessionId,
+) -> bool {
+    claims_user_id == Some(user_id) && claims_auth_session_id == Some(auth_session_id)
 }
 
 pub trait SessionExt {
@@ -202,6 +241,7 @@ pub trait SessionExt {
 
     fn get_sso_login_state(&self) -> Option<SsoLoginState>;
     fn set_sso_login_state(&self, token: SsoLoginState);
+    fn clear_sso_login_state(&self);
 }
 
 impl SessionExt for Session {
@@ -233,6 +273,10 @@ impl SessionExt for Session {
         if let Ok(json) = serde_json::to_string(&state) {
             self.set(AUTH_SSO_LOGIN_STATE, json);
         }
+    }
+
+    fn clear_sso_login_state(&self) {
+        self.remove(AUTH_SSO_LOGIN_STATE);
     }
 }
 
@@ -323,6 +367,13 @@ pub async fn get_or_create_auth_state_for_request(
         }
     }
 
+    // A fresh attempt must never inherit an identity projection from the
+    // rejected/replaced attempt that happened to use this browser cookie.
+    let session = <&Session>::from_request_without_body(req)
+        .await
+        .context("Session not in request")?;
+    session.clear_sso_login_state();
+
     // Pass the browser session id so the auth state is keyed by it: a web
     // approval landing on another node resolves the owner from the session's
     // `node_id` in the DB (see `api::auth::auth_state_owner`).
@@ -408,6 +459,15 @@ pub async fn authorize_session(
         .await
         .context("resolving session handle")?;
 
+    let auth_session_id = server_handle.lock().await.user_session_id();
+    let pending_sso_state = session
+        .get_sso_login_state()
+        .filter(|state| state.claims_for(user_info.id, auth_session_id).is_some());
+    // Keep verified SSO provenance only in this stack frame while attribution,
+    // replacement, and cookie rotation complete. Password authentication and
+    // rejected/mismatched transitions therefore leave no projection behind.
+    session.clear_sso_login_state();
+
     // session user cannot be switched, so a second attempt should kill
     // thi session and init a new one
     let attributed = server_handle
@@ -454,6 +514,12 @@ pub async fn authorize_session(
         username: user_info.username,
     });
     warpgate_common_http::auth::stamp_session_auth_time(session);
+
+    if let Some(mut state) = pending_sso_state {
+        state.claims_user_id = Some(user_info.id);
+        state.claims_auth_session_id = Some(server_handle.lock().await.user_session_id());
+        session.set_sso_login_state(state);
+    }
 
     Ok(())
 }
@@ -672,9 +738,73 @@ pub async fn inject_request_authorization<E: Endpoint + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{StatusCode, gateway_redirect, host_is_subdomain_of_or_equal};
+    use poem::session::Session;
+    use uuid::Uuid;
+    use warpgate_common::{UserId, UserSessionId};
+
+    use super::{
+        AUTH_SSO_LOGIN_STATE, SessionExt, SsoLoginState, StatusCode, claims_binding_matches,
+        gateway_redirect, host_is_subdomain_of_or_equal,
+    };
 
     const BROWSER_ACCEPT: &str = "text/html,application/xhtml+xml,*/*;q=0.8";
+
+    #[test]
+    fn projected_claim_binding_requires_the_exact_user_and_auth_session() {
+        let user_id = UserId(Uuid::new_v4());
+        let auth_session_id = UserSessionId(Uuid::new_v4());
+        assert!(claims_binding_matches(
+            Some(user_id),
+            Some(auth_session_id),
+            user_id,
+            auth_session_id,
+        ));
+        assert!(!claims_binding_matches(
+            Some(UserId(Uuid::new_v4())),
+            Some(auth_session_id),
+            user_id,
+            auth_session_id,
+        ));
+        assert!(!claims_binding_matches(
+            Some(user_id),
+            Some(UserSessionId(Uuid::new_v4())),
+            user_id,
+            auth_session_id,
+        ));
+        assert!(!claims_binding_matches(
+            None,
+            None,
+            user_id,
+            auth_session_id,
+        ));
+    }
+
+    #[test]
+    fn old_sso_login_state_without_verified_claims_or_binding_still_deserializes() {
+        // A structurally valid legacy ID token. The signature is inert test data and is
+        // intentionally not verified while restoring serialized session state.
+        let json = r#"{
+            "token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsInN1YiI6ImFsaWNlIiwiYXVkIjoid2FycGdhdGUiLCJleHAiOjE4OTM0NTYwMDAsImlhdCI6MTg5MzQ1MjQwMH0.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "provider": "example-oidc",
+            "supports_single_logout": true,
+            "subject": "alice",
+            "sid": "oidc-session-123"
+        }"#;
+
+        let state = SsoLoginState::parse(json).expect("old SSO login state should deserialize");
+
+        assert!(state.verified_oidc_claims.is_none());
+        assert!(state.claims_user_id.is_none());
+        assert!(state.claims_auth_session_id.is_none());
+    }
+
+    #[test]
+    fn clearing_sso_login_state_removes_projected_claims() {
+        let session = Session::default();
+        session.set(AUTH_SSO_LOGIN_STATE, "stale claims");
+        session.clear_sso_login_state();
+        assert_eq!(session.get::<String>(AUTH_SSO_LOGIN_STATE), None);
+    }
 
     #[test]
     fn gateway_redirect_navigation_redirects_to_login() {

@@ -10502,6 +10502,7 @@ dependencies = [
  "warpgate-db-migrations",
  "warpgate-ldap",
  "warpgate-protocol-ssh",
+ "warpgate-sso",
  "warpgate-tls",
 ]
 
