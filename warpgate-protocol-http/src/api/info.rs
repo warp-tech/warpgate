@@ -169,6 +169,7 @@ pub struct Info {
     /// For admins, while a GitOps source is configured or files are pushed
     /// through the API
     gitops_sync: Option<GitopsSyncInfo>,
+    custom_logout_url: Option<String>,
 }
 
 #[derive(ApiResponse)]
@@ -436,6 +437,7 @@ impl Api {
             show_session_menu: parameters.show_session_menu,
             config_warnings: can_edit_config.then(warnings),
             gitops_sync,
+            custom_logout_url: config.store.custom_logout_url.clone(),
         })))
     }
 
