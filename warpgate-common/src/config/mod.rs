@@ -955,6 +955,71 @@ impl Default for LogConfig {
     }
 }
 
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Default, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorizationMode {
+    #[default]
+    Local,
+    Hybrid,
+}
+
+fn _default_authzen_action() -> String {
+    "connect".to_owned()
+}
+
+fn _default_authzen_resource_type() -> String {
+    "target".to_owned()
+}
+
+const fn _default_authzen_native_approval_ttl_secs() -> u64 {
+    600
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, JsonSchema)]
+pub struct AuthzenYamlConfig {
+    pub evaluation_endpoint: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_search_endpoint: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_token_env: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub bearer_token: Option<Secret<String>>,
+
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+
+    #[serde(default = "_default_authzen_action")]
+    pub action: String,
+
+    #[serde(default = "_default_authzen_resource_type")]
+    pub resource_type: String,
+
+    #[serde(default = "_default_authzen_native_approval_ttl_secs")]
+    pub native_approval_ttl_seconds: u64,
+
+    #[serde(default)]
+    pub deny_uncovered_protocols: bool,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id_header: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Default, JsonSchema)]
+pub struct AuthorizationConfig {
+    #[serde(default)]
+    pub mode: AuthorizationMode,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authzen: Option<AuthzenYamlConfig>,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 pub struct WarpgateConfigStore {
     #[serde(default)]
@@ -997,6 +1062,9 @@ pub struct WarpgateConfigStore {
 
     #[serde(default)]
     pub log: LogConfig,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<AuthorizationConfig>,
 }
 
 impl Default for WarpgateConfigStore {
@@ -1014,6 +1082,7 @@ impl Default for WarpgateConfigStore {
             vnc: <_>::default(),
             rdp: <_>::default(),
             log: <_>::default(),
+            authorization: None,
         }
     }
 }
