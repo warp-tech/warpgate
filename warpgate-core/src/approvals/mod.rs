@@ -16,6 +16,7 @@ use std::time::Duration;
 use sea_orm::sea_query::{Condition, ExprTrait};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use time::OffsetDateTime;
+use warpgate_common::authzen::AuthzenSubject;
 use warpgate_common::{Protocol, UserId, UserSessionId, WarpgateError};
 pub use warpgate_common::auth::ApprovalScope;
 use warpgate_common::auth::{WebApprovalMatchKey, WebApprovalScopeKey};
@@ -24,22 +25,17 @@ use warpgate_db_entities::{Parameters, SessionApprovalRequest};
 use crate::auth_state_store::TIMEOUT;
 use crate::helpers::i64_seconds_to_duration;
 
+pub mod authzen;
 mod gate;
 mod self_approval;
 mod subject;
 mod wait;
 
+pub use authzen::{ProtocolAuthzenOutcome, evaluate_protocol_authzen, protocol_authzen_active};
 pub use gate::*;
 pub(crate) use self_approval::*;
 use subject::*;
 pub use wait::*;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OidcSubjectSnapshot {
-    pub issuer: String,
-    pub sub: String,
-    pub groups: Vec<String>,
-}
 
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) mod tests;
@@ -98,7 +94,7 @@ pub async fn fresh_ssh_authzen_subject(
     session_id: UserSessionId,
     target: &str,
     expected_user_id: UserId,
-) -> Result<Option<OidcSubjectSnapshot>, WarpgateError> {
+) -> Result<Option<AuthzenSubject>, WarpgateError> {
     fresh_protocol_authzen_subject(db, session_id, target, Protocol::Ssh, expected_user_id).await
 }
 
@@ -112,7 +108,7 @@ pub async fn fresh_protocol_authzen_subject(
     target: &str,
     protocol: Protocol,
     expected_user_id: UserId,
-) -> Result<Option<OidcSubjectSnapshot>, WarpgateError> {
+) -> Result<Option<AuthzenSubject>, WarpgateError> {
     fresh_protocol_authzen_subject_with_ttl(db, session_id, target, protocol, expected_user_id, None)
         .await
 }
@@ -129,7 +125,7 @@ pub async fn fresh_protocol_authzen_subject_with_ttl(
     protocol: Protocol,
     expected_user_id: UserId,
     approval_ttl: Option<Duration>,
-) -> Result<Option<OidcSubjectSnapshot>, WarpgateError> {
+) -> Result<Option<AuthzenSubject>, WarpgateError> {
     use SessionApprovalRequest::{ApprovalRequestStatus, Column};
 
     if let Some(row) = SessionApprovalRequest::Entity::find()
@@ -179,7 +175,7 @@ pub async fn fresh_protocol_authzen_subject_with_ttl(
     Ok(None)
 }
 
-fn extract_unexpired_subject(row: SessionApprovalRequest::Model) -> Option<OidcSubjectSnapshot> {
+fn extract_unexpired_subject(row: SessionApprovalRequest::Model) -> Option<AuthzenSubject> {
     let (Some(issuer), Some(sub), Some(groups), Some(expires_at)) = (
         row.oidc_issuer,
         row.oidc_subject,
@@ -192,7 +188,7 @@ fn extract_unexpired_subject(row: SessionApprovalRequest::Model) -> Option<OidcS
         return None;
     }
     let groups = serde_json::from_value::<Vec<String>>(groups).ok()?;
-    Some(OidcSubjectSnapshot {
+    Some(AuthzenSubject {
         issuer,
         sub,
         groups,
@@ -207,7 +203,7 @@ pub async fn fresh_untargeted_ssh_session_subject(
     db: &DatabaseConnection,
     session_id: UserSessionId,
     expected_user_id: UserId,
-) -> Result<Option<OidcSubjectSnapshot>, WarpgateError> {
+) -> Result<Option<AuthzenSubject>, WarpgateError> {
     use SessionApprovalRequest::{ApprovalRequestStatus, Column};
 
     let Some(row) = SessionApprovalRequest::Entity::find()
@@ -240,7 +236,7 @@ pub async fn fresh_untargeted_ssh_session_subject(
         return Ok(None);
     };
 
-    Ok(Some(OidcSubjectSnapshot {
+    Ok(Some(AuthzenSubject {
         issuer,
         sub,
         groups,

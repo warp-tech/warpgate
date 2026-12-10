@@ -43,4 +43,5 @@ zeroize = { version = "^1.5", default-features = false }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+serde_json.workspace = true
 warpgate-db-migrations = { path = "../warpgate-db-migrations", features = ["sqlite"] }

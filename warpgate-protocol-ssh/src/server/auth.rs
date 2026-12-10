@@ -437,12 +437,21 @@ impl Authenticator {
             self.services
                 .apply_recorded_user_decision(&self.session_id)
                 .await?;
-            self.services.try_web_approval_bypass(&state_arc).await?;
+            if crate::authzen_admission::allows_remembered_web_approval() {
+                self.services.try_web_approval_bypass(&state_arc).await?;
+            }
             state = state_arc.lock().await;
         }
 
         match state.verify() {
             AuthResult::Accepted { user_info } => {
+                if target_name.is_empty() && !crate::authzen_admission::allows_untargeted_login() {
+                    warn!(
+                        username = %username,
+                        "Untargeted SSH login denied while AuthZEN admission is enabled"
+                    );
+                    return Ok(Evaluation::Rejected);
+                }
                 // Successful auth clears the failed-attempt counters.
                 let _ = self
                     .services
@@ -487,6 +496,13 @@ impl Authenticator {
     }
 
     async fn spend_ticket(&self, secret: &Secret<String>) -> Result<Evaluation> {
+        // AuthZEN requires a fresh target-bound browser approval, which
+        // a ticket cannot provide. Reject before the consuming helper:
+        // a denied attempt must not spend one of the ticket's uses.
+        if !crate::authzen_admission::allows_ticket_login() {
+            warn!("SSH ticket login denied while AuthZEN admission is enabled");
+            return Ok(Evaluation::Rejected);
+        }
         let Some(authorization) = authorize_and_spend_ticket(
             &self.services.db,
             &self.services.login_protection,
@@ -640,6 +656,7 @@ impl Authenticator {
                 &self.supported_credential_kinds(),
                 Some(self.remote_ip),
                 rate_limit_credential_type,
+                crate::authzen_admission::allows_remembered_web_approval(),
             )
             .await?;
         self.auth_state = Some((state.clone(), target_name.to_string()));

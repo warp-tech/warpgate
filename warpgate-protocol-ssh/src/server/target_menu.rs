@@ -716,4 +716,46 @@ mod tests {
         let result = menu.handle_input(b"\r");
         assert!(matches!(result, Some(MenuInputResult::Selected(2))));
     }
+
+    #[test]
+    fn search_excluded_target_cannot_be_selected_from_the_menu() {
+        const LISTED_TARGET_ID: &str = "11111111-1111-1111-1111-111111111111";
+        const EXCLUDED_TARGET_ID: &str = "22222222-2222-2222-2222-222222222222";
+        const EXCLUDED_TARGET_NAME: &str = "search-excluded-target";
+
+        let mut menu = TargetMenu::new(
+            vec![MenuEntry {
+                label: "listed-target".into(),
+                description: LISTED_TARGET_ID.into(),
+                value: LISTED_TARGET_ID,
+            }],
+            "user".into(),
+            120,
+            40,
+        )
+        .expect("menu creation should succeed");
+
+        for excluded_filter in [EXCLUDED_TARGET_NAME, EXCLUDED_TARGET_ID] {
+            assert!(matches!(
+                menu.handle_input(excluded_filter.as_bytes()),
+                Some(MenuInputResult::Redraw)
+            ));
+            assert!(
+                menu.handle_input(b"\r").is_none(),
+                "a no-match filter must not select a target"
+            );
+
+            for _ in excluded_filter.chars() {
+                assert!(matches!(
+                    menu.handle_input(b"\x7f"),
+                    Some(MenuInputResult::Redraw)
+                ));
+            }
+        }
+
+        assert!(matches!(
+            menu.handle_input(b"\r"),
+            Some(MenuInputResult::Selected(LISTED_TARGET_ID))
+        ));
+    }
 }

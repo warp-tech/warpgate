@@ -32,6 +32,9 @@ use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::approvals::{GatedConnection, admit_target_session};
 use warpgate_core::auth::{submit_credential, unless_refused};
 use warpgate_core::recordings::{DesktopRecorder, DesktopRecordingMetadata};
+use warpgate_core::approvals::{
+    ProtocolAuthzenOutcome, evaluate_protocol_authzen, protocol_authzen_active,
+};
 use warpgate_core::{
     AdmittedTarget, AuthorizedIdentity, Services, TargetAuthorization, WarpgateServerHandle,
     authorize_and_spend_ticket, authorize_for_target_by_name,
@@ -74,6 +77,14 @@ pub async fn authenticate<O: TargetOptionsVariant>(
     password: String,
     remote_address: SocketAddr,
 ) -> Result<DesktopAuthOutcome<O>> {
+    if warpgate_common::authzen::deny_uncovered_protocols() && !protocol_authzen_active() {
+        warn!(
+            protocol = %O::PROTOCOL,
+            "Desktop target denied: AuthZEN uncovered-protocol guard is active"
+        );
+        return Ok(DesktopAuthOutcome::Failed);
+    }
+
     let selector: AuthSelector = selector.into();
 
     match selector {
@@ -98,6 +109,7 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                     ],
                     Some(remote_address.ip()),
                     Some("password"),
+                    true,
                 )
                 .await;
             let Some(state_arc) = unless_refused(state_arc)? else {
@@ -164,6 +176,13 @@ pub async fn authenticate<O: TargetOptionsVariant>(
             }
         }
         AuthSelector::Ticket { secret } => {
+            if protocol_authzen_active() {
+                warn!(
+                    protocol = %O::PROTOCOL,
+                    "Desktop ticket denied before spending: AuthZEN requires browser OIDC claims"
+                );
+                return Ok(DesktopAuthOutcome::Failed);
+            }
             match authorize_and_spend_ticket(
                 &services.db,
                 &services.login_protection,
@@ -196,6 +215,13 @@ pub async fn finalize_user_auth<O: TargetOptionsVariant>(
     identity: &AuthorizedIdentity,
     target_name: &str,
 ) -> Result<TargetAuthorization<O>> {
+    if warpgate_common::authzen::deny_uncovered_protocols() && !protocol_authzen_active() {
+        bail!(
+            "Target {target_name} denied: {} is not covered by AuthZEN",
+            O::PROTOCOL
+        );
+    }
+
     let Some(authorization) =
         authorize_for_target_by_name(services.config_provider.as_ref(), identity, target_name)
             .await?
@@ -242,7 +268,12 @@ pub async fn admit_desktop_session<O: FromTargetOptions + Send + Sync>(
         None => RememberApprovalBy::Nothing,
     };
 
-    Box::pin(admit_target_session(
+    let target_name = authorization.target().name.clone();
+    let target_id = authorization.target().id;
+    let user_id = authorization.user_info().id;
+    let protocol = authorization.target().options.protocol();
+
+    let admitted = Box::pin(admit_target_session(
         services,
         server_handle,
         authorization,
@@ -256,7 +287,23 @@ pub async fn admit_desktop_session<O: FromTargetOptions + Send + Sync>(
         },
     ))
     .await?
-    .admitted()
+    .admitted()?;
+
+    match evaluate_protocol_authzen(
+        &services.db,
+        session_id,
+        &target_name,
+        target_id,
+        protocol,
+        user_id,
+    )
+    .await
+    {
+        ProtocolAuthzenOutcome::Disabled | ProtocolAuthzenOutcome::Allowed => Ok(admitted),
+        ProtocolAuthzenOutcome::Denied => Err(WarpgateError::Other(
+            anyhow::anyhow!("Target {target_name} denied by AuthZEN").into(),
+        )),
+    }
 }
 
 /// Build the browser web-approval URL for the current auth state, or `None` if the external

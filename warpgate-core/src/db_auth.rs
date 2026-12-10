@@ -15,7 +15,10 @@ use warpgate_common::auth::{
 };
 use warpgate_common::{Protocol, Secret, UserSessionId, WarpgateError};
 
-use crate::approvals::{GateOutcome, GatedConnection};
+use crate::approvals::{
+    GateOutcome, GatedConnection, ProtocolAuthzenOutcome, evaluate_protocol_authzen,
+    protocol_authzen_active,
+};
 use crate::auth::{submit_credential, unless_refused};
 use crate::auth_state_store::TIMEOUT;
 use crate::{
@@ -115,6 +118,14 @@ pub async fn run_db_authorization<T: DbAuthTransport>(
     selector: AuthSelector,
     remote_ip: IpAddr,
 ) -> Result<Option<ApprovedTarget>, T::Error> {
+    if warpgate_common::authzen::deny_uncovered_protocols() && !protocol_authzen_active() {
+        warn!(
+            protocol = %T::PROTOCOL,
+            "Database target denied: AuthZEN uncovered-protocol guard is active"
+        );
+        transport.send_denied().await?;
+        return Ok(None);
+    }
     match selector {
         AuthSelector::User {
             username,
@@ -132,6 +143,14 @@ pub async fn run_db_authorization<T: DbAuthTransport>(
             .await
         }
         AuthSelector::Ticket { secret } => {
+            if protocol_authzen_active() {
+                warn!(
+                    protocol = %T::PROTOCOL,
+                    "Database ticket denied before spending: AuthZEN requires browser OIDC claims"
+                );
+                transport.send_denied().await?;
+                return Ok(None);
+            }
             let Some(authorization) = authorize_and_spend_ticket(
                 &services.db,
                 &services.login_protection,
@@ -198,6 +217,7 @@ async fn authorize_user<T: DbAuthTransport>(
             supported_credential_kinds(T::SUPPORTS_WEB_APPROVAL),
             Some(remote_ip),
             Some("password"),
+            true,
         )
         .await;
     let Some(state_arc) = unless_refused(state_arc)? else {
@@ -259,6 +279,29 @@ async fn authorize_user<T: DbAuthTransport>(
                     transport.send_denied().await?;
                     return Ok(None);
                 };
+
+                let target_id = approved.target().id;
+                match evaluate_protocol_authzen(
+                    &services.db,
+                    session_id,
+                    target_name,
+                    target_id,
+                    T::PROTOCOL,
+                    user_info.id,
+                )
+                .await
+                {
+                    ProtocolAuthzenOutcome::Disabled | ProtocolAuthzenOutcome::Allowed => {}
+                    ProtocolAuthzenOutcome::Denied => {
+                        warn!(
+                            target = %target_name,
+                            protocol = %T::PROTOCOL,
+                            "Database target denied by AuthZEN"
+                        );
+                        transport.send_denied().await?;
+                        return Ok(None);
+                    }
+                }
 
                 if let Some(permit) = auth_ok.take() {
                     transport.send_auth_ok(permit).await?;

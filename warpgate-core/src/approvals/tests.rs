@@ -2049,6 +2049,7 @@ mod delivery {
             Box::new(RequireWebApproval),
             None,
             None,
+            true,
         );
 
         assert!(decide(&db, session_id, "alpha").await);
@@ -2123,6 +2124,7 @@ mod delivery {
             Box::new(RequireWebApproval),
             None,
             None,
+            true,
         );
 
         assert!(decide(&db, session_id, "a-target").await);
@@ -2202,6 +2204,7 @@ mod delivery {
             Box::new(RequireWebApproval),
             remembered_ip(),
             None,
+            true,
         );
         remember_approval_for(&db, &state_arc).await;
 
@@ -2241,6 +2244,7 @@ mod delivery {
             Box::new(RequireWebApproval),
             remembered_ip(),
             None,
+            true,
         );
         remember_approval_for(&db, &earlier).await;
 
@@ -2257,6 +2261,7 @@ mod delivery {
             Box::new(RequireWebApproval),
             remembered_ip(),
             None,
+            true,
         );
 
         let outcome =
