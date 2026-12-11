@@ -73,6 +73,16 @@ fn load_config() -> Result<Option<AuthzenEnvConfig>, AuthzenEnvConfigError> {
     AuthzenEnvConfig::from_runtime_or_env(&ENV_KEYS, false)
 }
 
+/// Resolves the configured native approval TTL (`warpgate.yaml` first, then
+/// `WARPGATE_AUTHZEN_APPROVAL_TTL_SECS`, defaulting to 600s). Returns an
+/// error on malformed env config so callers fail closed.
+pub fn resolve_approval_ttl() -> Result<Duration, &'static str> {
+    if let Some(ttl) = runtime_native_approval_ttl() {
+        return Ok(ttl);
+    }
+    parse_approval_ttl(|name| std::env::var_os(name)).map_err(|_| "invalid AuthZEN approval TTL")
+}
+
 /// Returns `true` when shared protocol AuthZEN (`WARPGATE_AUTHZEN_*`) is
 /// enabled, required, or misconfigured (fail-closed).
 pub fn protocol_authzen_active() -> bool {
@@ -541,6 +551,21 @@ mod tests {
         )
         .await;
         assert!(
+            evaluate_with_service(
+                &db,
+                second_session,
+                "ssh-prod",
+                target_id,
+                Protocol::Ssh,
+                user_id,
+                &pdp_allow,
+                vocab.clone(),
+                Duration::from_secs(600),
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
             !evaluate_with_service(
                 &db,
                 second_session,
@@ -548,7 +573,7 @@ mod tests {
                 target_id,
                 Protocol::Ssh,
                 user_id,
-                &pdp_uncalled,
+                &pdp_deny,
                 vocab.clone(),
                 Duration::from_secs(600),
             )

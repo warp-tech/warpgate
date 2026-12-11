@@ -9,7 +9,9 @@ use warpgate_common::authzen::{
 };
 use warpgate_common::helpers::logging::format_related_ids;
 use warpgate_common::{Protocol, TargetId, UserId, UserSessionId};
-use warpgate_core::approvals::{fresh_ssh_authzen_subject, fresh_untargeted_ssh_session_subject};
+use warpgate_core::approvals::{
+    fresh_protocol_authzen_subject_with_ttl, fresh_untargeted_ssh_session_subject,
+};
 
 const ENDPOINT_ENV: &str = "WARPGATE_SSH_AUTHZEN_ENDPOINT";
 const BEARER_ENV: &str = "WARPGATE_SSH_AUTHZEN_BEARER_TOKEN";
@@ -254,11 +256,12 @@ pub fn allows_browser_clients() -> bool {
     unsupported_path_allowed(load_config())
 }
 
-/// Remembered approvals cannot provide the fresh, per-session OIDC projection
-/// required for SSH AuthZEN evaluation. Malformed configuration is treated as
-/// enabled here so it fails closed instead of falling back to the cache.
+/// Allow Warpgate's short web-approval grace period so repeated SSH
+/// connections within `native_approval_ttl_seconds` can reuse the verified
+/// OIDC claim snapshot while still re-evaluating the PDP on every dial.
+/// Malformed or incomplete configurations fail closed (`false`).
 pub fn allows_remembered_web_approval() -> bool {
-    matches!(load_config(), Ok(None))
+    !matches!(load_config(), Err(_))
 }
 
 fn unsupported_path_allowed(config: Result<Option<AuthzenEnvConfig>, ConfigError>) -> bool {
@@ -277,12 +280,22 @@ async fn evaluate_with_config(
         Ok(client) => client,
         Err(_) => return Err("invalid client configuration"),
     };
-    let subject =
-        match fresh_ssh_authzen_subject(db, session_id, target_name, expected_user_id).await {
-            Ok(Some(subject)) => subject,
-            Ok(None) => return Ok(false),
-            Err(_) => return Err("approval snapshot lookup failed"),
-        };
+    let approval_ttl = warpgate_core::approvals::authzen::resolve_approval_ttl()
+        .map_err(|_| "invalid AuthZEN approval TTL")?;
+    let subject = match fresh_protocol_authzen_subject_with_ttl(
+        db,
+        session_id,
+        target_name,
+        Protocol::Ssh,
+        expected_user_id,
+        Some(approval_ttl),
+    )
+    .await
+    {
+        Ok(Some(subject)) => subject,
+        Ok(None) => return Ok(false),
+        Err(_) => return Err("approval snapshot lookup failed"),
+    };
     let allowed = client
         .evaluate(&AuthzenDecisionRequest::target_with_vocabulary(
             subject.clone(),
@@ -296,9 +309,18 @@ async fn evaluate_with_config(
         return Ok(false);
     }
 
-    // The verified token may expire while the PDP request is in flight. Read
+    // The approval TTL may expire while the PDP request is in flight. Read
     // the same immutable approval projection again at the actual allow point.
-    match fresh_ssh_authzen_subject(db, session_id, target_name, expected_user_id).await {
+    match fresh_protocol_authzen_subject_with_ttl(
+        db,
+        session_id,
+        target_name,
+        Protocol::Ssh,
+        expected_user_id,
+        Some(approval_ttl),
+    )
+    .await
+    {
         Ok(Some(fresh_subject)) => Ok(fresh_subject == subject),
         Ok(None) => Ok(false),
         Err(_) => Err("approval snapshot recheck failed"),
@@ -715,8 +737,9 @@ mod tests {
         assert_eq!(body["subject"]["id"], "issuer-user-42");
         assert_eq!(body["resource"]["id"], target_id.to_string());
 
-        // A remembered/cached approval has no exact consumed row for the new
-        // session, and an untargeted approval cannot be reused for `prod`.
+        // A second session for the same user/target within TTL reuses the
+        // recent approval's OIDC claims and still re-evaluates the PDP
+        // (failing closed when the PDP is unreachable).
         let unreachable = AuthzenEnvConfig {
             endpoint: Url::parse("http://127.0.0.1:1/evaluation").unwrap(),
             search_endpoint: None,
@@ -724,8 +747,8 @@ mod tests {
             model: None,
             vocabulary: AuthzenTargetVocabulary::new("connect", "target").unwrap(),
         };
-        assert!(
-            !evaluate_with_config(
+        assert_eq!(
+            evaluate_with_config(
                 &db,
                 UserSessionId(Uuid::new_v4()),
                 target_id,
@@ -733,8 +756,8 @@ mod tests {
                 user_id,
                 unreachable,
             )
-            .await
-            .unwrap()
+            .await,
+            Err("policy evaluation failed")
         );
         let unreachable = AuthzenEnvConfig {
             endpoint: Url::parse("http://127.0.0.1:1/evaluation").unwrap(),

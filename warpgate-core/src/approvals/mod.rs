@@ -120,11 +120,9 @@ pub async fn fresh_protocol_authzen_subject(
     .await
 }
 
-/// Like [`fresh_protocol_authzen_subject`], but for non-SSH native protocols
-/// (`MySql`, `Postgres`, `Kubernetes`, `Rdp`, `Vnc`) optionally allows reusing a
+/// Like [`fresh_protocol_authzen_subject`], but optionally allows reusing a
 /// recently consumed user approval for the exact `(user_id, target, protocol)`
 /// within `approval_ttl` as long as its verified OIDC claims have not expired.
-/// SSH always remains strict one-shot on `session_id`.
 pub async fn fresh_protocol_authzen_subject_with_ttl(
     db: &DatabaseConnection,
     session_id: UserSessionId,
@@ -150,9 +148,6 @@ pub async fn fresh_protocol_authzen_subject_with_ttl(
         return Ok(extract_unexpired_subject(row));
     }
 
-    if protocol == Protocol::Ssh {
-        return Ok(None);
-    }
     let Some(ttl) = approval_ttl else {
         return Ok(None);
     };
