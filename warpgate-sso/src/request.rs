@@ -158,16 +158,17 @@ pub async fn map_sso_result(client: &SsoClient, result: SsoResult) -> SsoLoginRe
 }
 
 /// Read groups only from claims covered by the verified ID token signature.
-/// Missing or malformed claims remain distinguishable from a verified empty
-/// claim so authorization consumers can fail closed.
+/// Identity providers commonly omit the groups claim when a user belongs to no
+/// groups, so an absent claim maps to an empty list `Some(vec![])` (allowing
+/// direct user-to-target PDP grants while never matching group conditions).
+/// A present but malformed claim still returns `None` so callers fail closed.
 fn extract_id_token_groups(result: &SsoResult, claim: &str) -> Option<Vec<String>> {
-    result
-        .claims
-        .additional_claims()
-        .0
-        .get(claim)
-        .and_then(|raw| serde_json::from_value::<GroupClaim>(raw.clone()).ok())
-        .map(flatten_group_claim)
+    match result.claims.additional_claims().0.get(claim) {
+        None => Some(Vec::new()),
+        Some(raw) => serde_json::from_value::<GroupClaim>(raw.clone())
+            .ok()
+            .map(flatten_group_claim),
+    }
 }
 
 /// `None` leaves the user's roles as they are.
@@ -268,7 +269,7 @@ mod tests {
             "https://idp.example.com"
         );
         assert_eq!(response.verified_oidc_claims.subject(), "alice");
-        assert!(response.verified_oidc_claims.groups().is_none());
+        assert_eq!(response.verified_oidc_claims.groups(), Some(&[][..]));
         assert_eq!(response.verified_oidc_claims.expires_at(), 2);
     }
 
