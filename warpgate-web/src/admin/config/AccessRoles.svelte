@@ -1,4 +1,5 @@
 <script lang="ts">
+    import AuthorizationModeBanner from 'admin/lib/AuthorizationModeBanner.svelte'
     import { api, type Role } from 'admin/lib/api'
     import ManagedIcon from 'admin/lib/ManagedIcon.svelte'
     import ItemList, {
@@ -48,6 +49,8 @@
             Add a role
         </a>
     </div>
+
+    <AuthorizationModeBanner />
 
     <ItemList load={getRoles} showSearch={true}>
         {#snippet item(role)}

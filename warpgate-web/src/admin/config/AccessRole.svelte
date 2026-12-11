@@ -1,5 +1,6 @@
 <script lang="ts">
     import { Alert, FormGroup, Input } from '@sveltestrap/sveltestrap'
+    import AuthorizationModeBanner from 'admin/lib/AuthorizationModeBanner.svelte'
     import { api, type Role, type Target, type User } from 'admin/lib/api'
     import ManagedObjectStatus from 'admin/lib/ManagedObjectStatus.svelte'
     import AsyncButton from 'common/AsyncButton.svelte'
@@ -97,6 +98,8 @@
                     <ManagedObjectStatus provider={role.provider} {release} />
                 </div>
             </div>
+
+            <AuthorizationModeBanner />
 
             <fieldset disabled={!!role.provider}>
                 <FormGroup floating label="Name">
