@@ -93,9 +93,21 @@ impl Api {
         // lists). Once any governed target is eligible, search failure fails
         // the complete request before anything is exposed.
         if has_governed_target(&targets) {
-            let authzen_ids = crate::authzen_admission::authorized_target_ids(session, &ctx)
-                .await
-                .map_err(|error| WarpgateError::Other(Box::new(error)))?;
+            let candidates: Vec<warpgate_common::authzen::AuthzenTargetResource> = targets
+                .iter()
+                .filter_map(|target| {
+                    target_protocol(target).map(|protocol| {
+                        warpgate_common::authzen::AuthzenTargetResource {
+                            target_id: target.id.0,
+                            protocol,
+                        }
+                    })
+                })
+                .collect();
+            let authzen_ids =
+                crate::authzen_admission::authorized_target_ids(session, &ctx, &candidates)
+                    .await
+                    .map_err(|error| WarpgateError::Other(Box::new(error)))?;
             if let Some(authzen_ids) = authzen_ids {
                 targets.retain(|target| {
                     !is_governed_target(target) || authzen_ids.contains(&target.id)
@@ -145,17 +157,20 @@ impl Api {
     }
 }
 
+fn target_protocol(target: &TargetConfig) -> Option<warpgate_common::Protocol> {
+    match &target.options {
+        TargetOptions::Http(_) => Some(warpgate_common::Protocol::Http),
+        TargetOptions::Ssh(_) => Some(warpgate_common::Protocol::Ssh),
+        TargetOptions::MySql(_) => Some(warpgate_common::Protocol::MySql),
+        TargetOptions::Postgres(_) => Some(warpgate_common::Protocol::Postgres),
+        TargetOptions::Kubernetes(_) => Some(warpgate_common::Protocol::Kubernetes),
+        TargetOptions::Vnc(_) => Some(warpgate_common::Protocol::Vnc),
+        TargetOptions::Rdp(_) => Some(warpgate_common::Protocol::Rdp),
+    }
+}
+
 fn is_governed_target(target: &TargetConfig) -> bool {
-    matches!(
-        &target.options,
-        TargetOptions::Http(_)
-            | TargetOptions::Ssh(_)
-            | TargetOptions::MySql(_)
-            | TargetOptions::Postgres(_)
-            | TargetOptions::Kubernetes(_)
-            | TargetOptions::Vnc(_)
-            | TargetOptions::Rdp(_)
-    )
+    target_protocol(target).is_some()
 }
 
 fn has_governed_target(targets: &[&TargetConfig]) -> bool {

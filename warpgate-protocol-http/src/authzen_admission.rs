@@ -4,8 +4,9 @@ use poem::session::Session;
 use time::OffsetDateTime;
 use tracing::info;
 use warpgate_common::authzen::{
-    AuthorizationDecisionService, AuthzenDecisionRequest, AuthzenEnvConfig, AuthzenEnvConfigError,
-    AuthzenEnvKeys, AuthzenResourceSearchRequest, AuthzenSubject, AuthzenTargetVocabulary,
+    AuthorizationDecisionService, AuthzenBatchEvaluationsRequest, AuthzenDecisionRequest,
+    AuthzenEnvConfig, AuthzenEnvConfigError, AuthzenEnvKeys, AuthzenResourceSearchRequest,
+    AuthzenSubject, AuthzenTargetResource, AuthzenTargetVocabulary,
 };
 use warpgate_common::helpers::logging::format_related_ids;
 use warpgate_common::{Protocol, Target, TargetId, UserId, UserSessionId};
@@ -165,6 +166,7 @@ async fn evaluate<S: AuthorizationDecisionService>(
 pub(crate) async fn authorized_target_ids(
     session: &Session,
     ctx: &AuthenticatedRequestContext,
+    candidates: &[AuthzenTargetResource],
 ) -> Result<Option<HashSet<TargetId>>, ConfigError> {
     let config = match load_config() {
         Ok(None) => return Ok(None),
@@ -174,7 +176,7 @@ pub(crate) async fn authorized_target_ids(
             return Err(error);
         }
     };
-    let result = search_target_ids(session, ctx, &config).await;
+    let result = search_target_ids(session, ctx, &config, candidates).await;
     if let Err(error) = &result {
         audit_list_operational(ctx, session, &error.to_string());
     }
@@ -185,34 +187,48 @@ async fn search_target_ids(
     session: &Session,
     ctx: &AuthenticatedRequestContext,
     config: &AuthzenEnvConfig,
+    candidates: &[AuthzenTargetResource],
 ) -> Result<HashSet<TargetId>, ConfigError> {
-    let endpoint = config
-        .search_endpoint
-        .clone()
-        .ok_or(ConfigError::MissingSearchEndpoint)?;
     let binding = fresh_subject(session, ctx).ok_or(ConfigError::MissingIdentity)?;
-    let ids = config
-        .client()?
-        .search_resources(&AuthzenResourceSearchRequest {
-            endpoint,
-            subject: binding.2.clone(),
-            vocabulary: config.vocabulary.clone(),
-            page_limit: SEARCH_PAGE_LIMIT,
-            max_pages: SEARCH_MAX_PAGES,
-            max_results: SEARCH_MAX_RESULTS,
-        })
-        .await
-        .map_err(|_| ConfigError::SearchFailed)?;
+    let parsed_ids: HashSet<TargetId> = if let Some(endpoint) = config.search_endpoint.clone() {
+        let ids = config
+            .client()?
+            .search_resources(&AuthzenResourceSearchRequest {
+                endpoint,
+                subject: binding.2.clone(),
+                vocabulary: config.vocabulary.clone(),
+                page_limit: SEARCH_PAGE_LIMIT,
+                max_pages: SEARCH_MAX_PAGES,
+                max_results: SEARCH_MAX_RESULTS,
+            })
+            .await
+            .map_err(|_| ConfigError::SearchFailed)?;
+        ids.into_iter()
+            .map(|id| {
+                id.parse::<uuid::Uuid>()
+                    .map(TargetId)
+                    .map_err(|_| ConfigError::InvalidSearchTargetId)
+            })
+            .collect::<Result<HashSet<_>, _>>()?
+    } else if let Some(endpoint) = config.evaluations_endpoint.clone() {
+        let ids = config
+            .client()?
+            .evaluate_batch(&AuthzenBatchEvaluationsRequest {
+                endpoint,
+                subject: binding.2.clone(),
+                vocabulary: config.vocabulary.clone(),
+                resources: candidates.to_vec(),
+            })
+            .await
+            .map_err(|_| ConfigError::SearchFailed)?;
+        ids.into_iter().map(TargetId).collect()
+    } else {
+        return Err(ConfigError::MissingSearchEndpoint);
+    };
     if fresh_subject(session, ctx).as_ref() != Some(&binding) {
         return Err(ConfigError::ChangedIdentity);
     }
-    ids.into_iter()
-        .map(|id| {
-            id.parse::<uuid::Uuid>()
-                .map(TargetId)
-                .map_err(|_| ConfigError::InvalidSearchTargetId)
-        })
-        .collect()
+    Ok(parsed_ids)
 }
 
 fn fresh_subject(
