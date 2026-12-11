@@ -618,43 +618,53 @@ impl AuthzenClient {
         batch: &AuthzenBatchEvaluationsRequest,
     ) -> Result<Vec<Uuid>, AuthzenClientError> {
         const CHUNK_SIZE: usize = 100;
+        const MAX_BATCH_RESOURCES: usize = 1_000;
 
         validate_resource_search_endpoint(&self.endpoint, &batch.endpoint)?;
         if batch.resources.is_empty() {
             return Ok(Vec::new());
         }
+        if batch.resources.len() > MAX_BATCH_RESOURCES {
+            return Err(AuthzenClientError::ResultLimitExceeded(MAX_BATCH_RESOURCES));
+        }
 
-        let mut allowed_ids = Vec::new();
-        for chunk in batch.resources.chunks(CHUNK_SIZE) {
-            let wire = BatchEvaluationsRequest::new(batch, chunk);
-            let mut request = self
-                .http
-                .post(batch.endpoint.clone())
-                .header(AUTHORIZATION, self.bearer.header.clone());
-            if let Some((name, value)) = &self.model_id_header {
-                request = request.header(name.clone(), value.clone());
-            }
-            let response = request
-                .json(&wire)
-                .send()
-                .await
-                .map_err(classify_request_error)?;
-            let body = checked_json_body(response).await?;
-            let parsed: BatchEvaluationsResponse =
-                serde_json::from_slice(&body).map_err(AuthzenClientError::InvalidBatchResponse)?;
-            if parsed.evaluations.len() != chunk.len() {
-                return Err(AuthzenClientError::BatchCountMismatch {
-                    expected: chunk.len(),
-                    actual: parsed.evaluations.len(),
-                });
-            }
-            for (resource, decision) in chunk.iter().zip(parsed.evaluations) {
-                if decision.decision {
-                    allowed_ids.push(resource.target_id);
+        let work = async {
+            let mut allowed_ids = Vec::new();
+            for chunk in batch.resources.chunks(CHUNK_SIZE) {
+                let wire = BatchEvaluationsRequest::new(batch, chunk);
+                let mut request = self
+                    .http
+                    .post(batch.endpoint.clone())
+                    .header(AUTHORIZATION, self.bearer.header.clone());
+                if let Some((name, value)) = &self.model_id_header {
+                    request = request.header(name.clone(), value.clone());
+                }
+                let response = request
+                    .json(&wire)
+                    .send()
+                    .await
+                    .map_err(classify_request_error)?;
+                let body = checked_json_body(response).await?;
+                let parsed: BatchEvaluationsResponse = serde_json::from_slice(&body)
+                    .map_err(AuthzenClientError::InvalidBatchResponse)?;
+                if parsed.evaluations.len() != chunk.len() {
+                    return Err(AuthzenClientError::BatchCountMismatch {
+                        expected: chunk.len(),
+                        actual: parsed.evaluations.len(),
+                    });
+                }
+                for (resource, decision) in chunk.iter().zip(parsed.evaluations) {
+                    if decision.decision {
+                        allowed_ids.push(resource.target_id);
+                    }
                 }
             }
-        }
-        Ok(allowed_ids)
+            Ok(allowed_ids)
+        };
+
+        tokio::time::timeout(self.timeouts.request, work)
+            .await
+            .map_err(|_| AuthzenClientError::Timeout)?
     }
 }
 
@@ -1122,7 +1132,7 @@ impl BearerToken {
         }
         let prefix = match scheme {
             crate::config::AuthzenAuthScheme::Bearer => "Bearer",
-            crate::config::AuthzenAuthScheme::Basic => "basic",
+            crate::config::AuthzenAuthScheme::Basic => "Basic",
         };
         let mut header = HeaderValue::from_str(&format!("{prefix} {token}"))
             .map_err(|_| AuthzenClientError::InvalidBearerToken)?;
@@ -2478,8 +2488,38 @@ mod tests {
         assert!(
             raw_req
                 .lines()
-                .any(|line| line.eq_ignore_ascii_case("authorization: basic topaz-api-key")),
-            "expected basic auth header, got:\n{raw_req}"
+                .any(|line| line.to_ascii_lowercase().starts_with("authorization:")
+                    && line.ends_with("Basic topaz-api-key")),
+            "expected RFC 7617 Basic auth header, got:\n{raw_req}"
         );
+    }
+
+    #[tokio::test]
+    async fn evaluate_batch_rejects_oversized_resource_list() {
+        let endpoint = Url::parse("http://127.0.0.1:9999/access/v1/evaluation").unwrap();
+        let batch_endpoint = Url::parse("http://127.0.0.1:9999/access/v1/evaluations").unwrap();
+        let client = AuthzenClient::new(endpoint, "token", timeouts()).unwrap();
+        let resources = (0..1_001)
+            .map(|_| AuthzenTargetResource {
+                target_id: Uuid::new_v4(),
+                protocol: Protocol::Http,
+            })
+            .collect();
+        let req = AuthzenBatchEvaluationsRequest {
+            endpoint: batch_endpoint,
+            subject: AuthzenSubject {
+                issuer: "https://idp.example".to_owned(),
+                sub: "alice-sub".to_owned(),
+                groups: vec!["ops".to_owned()],
+                extra_claims: Default::default(),
+            },
+            vocabulary: AuthzenTargetVocabulary::protocol_default(Protocol::Http),
+            resources,
+        };
+        let err = client.evaluate_batch(&req).await;
+        assert!(matches!(
+            err,
+            Err(AuthzenClientError::ResultLimitExceeded(1_000))
+        ));
     }
 }
