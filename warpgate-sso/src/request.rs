@@ -56,7 +56,7 @@ impl SsoLoginRequest {
 
 /// Map verified OIDC claims (+ optional userinfo claims) into a SsoLoginResponse.
 /// Shared by the interactive code flow and the bearer-token (kubectl) flow.
-pub async fn map_sso_result(client: &SsoClient, result: SsoResult) -> SsoLoginResponse {
+pub(crate) async fn map_sso_result(client: &SsoClient, result: SsoResult) -> SsoLoginResponse {
     let config = client.config();
     debug!("OIDC claims: {:?}", result.claims);
     debug!("OIDC userinfo claims: {:?}", result.userinfo_claims);
@@ -235,7 +235,9 @@ fn extract_id_token_extra_claims(
         if !is_allowed_extra_claim_value(value) {
             continue;
         }
-        let encoded_len = serde_json::to_vec(value).map(|v| v.len()).unwrap_or(usize::MAX);
+        let encoded_len = serde_json::to_vec(value)
+            .map(|v| v.len())
+            .unwrap_or(usize::MAX);
         if encoded_len > MAX_CAPTURED_CLAIM_BYTES {
             continue;
         }
