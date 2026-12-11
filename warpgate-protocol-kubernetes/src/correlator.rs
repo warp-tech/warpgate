@@ -583,7 +583,15 @@ async fn join_admitted(
             KubernetesIdentity::User { user, .. } => {
                 authorize_kubernetes_join(&user, target, services).await?
             }
-            KubernetesIdentity::Ticket(ticket) => ticket.join().narrow()?,
+            KubernetesIdentity::Ticket(ticket) => {
+                if warpgate_core::approvals::protocol_authzen_active()
+                    || warpgate_common::authzen::deny_uncovered_protocols()
+                {
+                    warn!("Kubernetes ticket join refused while AuthZEN is active");
+                    return Err(unauthorized());
+                }
+                ticket.join().narrow()?
+            }
         };
         let started = handle.lock().await.start_target_session(resolved).await;
         match started {
@@ -633,6 +641,8 @@ async fn open_session(
     } = local;
     let session_id = handle.lock().await.user_session_id();
 
+    let user_id = identity.user_info().id;
+    let target_for_recheck = target.clone();
     let resolved = match identity {
         // Closing the session cancels a pending web approval.
         KubernetesIdentity::User { user, .. } => closed
@@ -642,12 +652,21 @@ async fn open_session(
             .await
             .unwrap_or_else(|| Err(unauthorized())),
         // Doesn't block, so closing is only checked around admission below.
-        KubernetesIdentity::Ticket(ticket) => ticket
-            .spend(&services.db)
-            .await
-            .map_err(poem::Error::from)
-            .and_then(|authorization| authorization.ok_or_else(unauthorized))
-            .and_then(|authorization| authorization.narrow().map_err(Into::into)),
+        KubernetesIdentity::Ticket(ticket) => {
+            if warpgate_core::approvals::protocol_authzen_active()
+                || warpgate_common::authzen::deny_uncovered_protocols()
+            {
+                warn!("Kubernetes ticket open_session refused while AuthZEN is active");
+                Err(unauthorized())
+            } else {
+                ticket
+                    .spend(&services.db)
+                    .await
+                    .map_err(poem::Error::from)
+                    .and_then(|authorization| authorization.ok_or_else(unauthorized))
+                    .and_then(|authorization| authorization.narrow().map_err(Into::into))
+            }
+        }
     };
     match resolved {
         Ok(resolved) => {
@@ -659,9 +678,35 @@ async fn open_session(
             };
             let admission = match admission {
                 Ok(Admission::Admitted(admitted)) => {
-                    KubernetesSession::admit(&services.db, db_key, session_id, admitted.id())
-                        .await
-                        .map(|()| admitted)
+                    // Re-evaluate AuthZEN after admin-approval resolution so a
+                    // delayed approval cannot admit a target whose PDP decision
+                    // has since been revoked.
+                    match warpgate_core::approvals::evaluate_protocol_authzen(
+                        &services.db,
+                        session_id,
+                        &target_for_recheck.name,
+                        target_for_recheck.id,
+                        warpgate_common::Protocol::Kubernetes,
+                        user_id,
+                    )
+                    .await
+                    {
+                        warpgate_core::approvals::ProtocolAuthzenOutcome::Allowed
+                        | warpgate_core::approvals::ProtocolAuthzenOutcome::Disabled => {
+                            KubernetesSession::admit(&services.db, db_key, session_id, admitted.id())
+                                .await
+                                .map(|()| admitted)
+                        }
+                        warpgate_core::approvals::ProtocolAuthzenOutcome::Denied => {
+                            handle.lock().await.confirm();
+                            correlator
+                                .lock()
+                                .await
+                                .refusals
+                                .insert(key.clone(), Instant::now());
+                            Err(WarpgateError::SessionNotApproved)
+                        }
+                    }
                 }
                 Ok(Admission::Refused) => {
                     // End the session instead of discarding it: waiters on other

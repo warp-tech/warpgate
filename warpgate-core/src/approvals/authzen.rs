@@ -84,9 +84,12 @@ pub fn resolve_approval_ttl() -> Result<Duration, &'static str> {
     parse_approval_ttl(|name| std::env::var_os(name)).map_err(|_| "invalid AuthZEN approval TTL")
 }
 
-/// Returns `true` when shared protocol AuthZEN (`WARPGATE_AUTHZEN_*`) is
-/// enabled, required, or misconfigured (fail-closed).
+/// Returns `true` when shared protocol AuthZEN (`warpgate.yaml` or
+/// `WARPGATE_AUTHZEN_*`) is enabled, required, or misconfigured (fail-closed).
 pub fn protocol_authzen_active() -> bool {
+    if let Some(authz) = warpgate_common::authzen::runtime_authorization_config() {
+        return authz.mode != warpgate_common::AuthorizationMode::Local;
+    }
     !matches!(load_config(), Ok(None)) || parse_approval_ttl(|name| std::env::var_os(name)).is_err()
 }
 

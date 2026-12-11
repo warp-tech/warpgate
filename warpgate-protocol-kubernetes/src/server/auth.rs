@@ -140,6 +140,15 @@ pub async fn authenticate_kubernetes_user(
 
     let ticket_secret = authorization_token(req, "Bearer").and_then(|v| v.strip_prefix("ticket-"));
     let identity = if let Some(secret) = ticket_secret {
+        // Tickets cannot carry a fresh, verified OIDC identity projection.
+        // Fail closed before spending the ticket whenever protocol AuthZEN is
+        // active or uncovered protocols are denied.
+        if warpgate_core::approvals::protocol_authzen_active()
+            || warpgate_common::authzen::deny_uncovered_protocols()
+        {
+            warn!("Kubernetes ticket authentication refused while AuthZEN is active");
+            return Err(unauthorized());
+        }
         validate_ticket(
             &services.db,
             &services.login_protection,
