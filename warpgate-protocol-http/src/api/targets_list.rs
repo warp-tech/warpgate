@@ -91,10 +91,9 @@ impl Api {
         // lists). Once any governed target is eligible, search failure fails
         // the complete request before anything is exposed.
         if has_governed_target(&targets) {
-            let authzen_ids =
-                crate::authzen_admission::authorized_target_ids(session, &ctx)
-                    .await
-                    .map_err(|error| WarpgateError::Other(Box::new(error)))?;
+            let authzen_ids = crate::authzen_admission::authorized_target_ids(session, &ctx)
+                .await
+                .map_err(|error| WarpgateError::Other(Box::new(error)))?;
             if let Some(authzen_ids) = authzen_ids {
                 targets.retain(|target| {
                     !is_governed_target(target) || authzen_ids.contains(&target.id)
@@ -203,8 +202,7 @@ mod tests {
             serde_json::from_str::<TargetSSHOptions>(r#"{"host":"ssh.example"}"#).unwrap(),
         ));
         let http = target(TargetOptions::Http(
-            serde_json::from_str::<TargetHTTPOptions>(r#"{"url":"https://http.example"}"#)
-                .unwrap(),
+            serde_json::from_str::<TargetHTTPOptions>(r#"{"url":"https://http.example"}"#).unwrap(),
         ));
 
         assert!(!has_governed_target(&[]));
