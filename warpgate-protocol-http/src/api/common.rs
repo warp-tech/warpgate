@@ -112,15 +112,6 @@ pub async fn authorize_web_client_target(
         return Ok(WebClientTargetAccess::NotFound);
     };
 
-    // Browser SSH does not traverse native SSH's target dial gate and cannot
-    // carry its exact consumed approval proof. When SSH AuthZEN is active, keep
-    // refusing browser SSH; otherwise evaluate through HTTP AuthZEN if configured.
-    if ssh_authzen_guards_browser_protocol(protocol)
-        && !warpgate_web_ssh::ssh_authzen_allows_browser_clients()
-    {
-        return Ok(WebClientTargetAccess::Forbidden);
-    }
-
     let identity = full.identity(protocol);
     let Some(authorization) = authorize_for_target(config_provider, &identity, target).await?
     else {
@@ -142,7 +133,13 @@ pub async fn authorize_web_client_target(
             Ok(WebClientTargetAccess::Forbidden)
         }
         crate::authzen_admission::WebClientAuthzenOutcome::Disabled => {
-            if warpgate_common::authzen::deny_uncovered_protocols() {
+            // If HTTP AuthZEN is not active, keep failing closed for browser SSH
+            // whenever legacy SSH-only AuthZEN env vars are enabled, or when
+            // uncovered protocols are denied.
+            if warpgate_common::authzen::deny_uncovered_protocols()
+                || (ssh_authzen_guards_browser_protocol(protocol)
+                    && !warpgate_web_ssh::ssh_authzen_allows_browser_clients())
+            {
                 Ok(WebClientTargetAccess::Forbidden)
             } else {
                 Ok(WebClientTargetAccess::Authorized(authorization))
