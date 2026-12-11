@@ -188,7 +188,11 @@ fn decode_oidc_groups_payload(
     match value {
         serde_json::Value::Array(_) => {
             let groups = serde_json::from_value::<Vec<String>>(value).ok()?;
-            Some((groups, std::collections::BTreeMap::new()))
+            let extra_claims = warpgate_common::authzen::filter_forwarded_claims(
+                &std::collections::BTreeMap::new(),
+                &warpgate_common::authzen::runtime_forward_claims(),
+            );
+            Some((groups, extra_claims))
         }
         serde_json::Value::Object(mut map) => {
             let groups = serde_json::from_value::<Vec<String>>(map.remove("groups")?).ok()?;
