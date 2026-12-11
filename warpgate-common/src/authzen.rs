@@ -106,7 +106,7 @@ pub const MAX_FORWARDED_CLAIMS: usize = 16;
 
 /// Returns the configured `authorization.authzen.forward_claims` allowlist from
 /// runtime `warpgate.yaml` (empty when unset or in `local` mode).
-pub fn runtime_forward_claims() -> Vec<String> {
+pub fn runtime_forward_claims() -> Vec<crate::config::AuthzenForwardClaim> {
     let Some(authz) = runtime_authorization_config() else {
         return Vec::new();
     };
@@ -120,19 +120,22 @@ pub fn runtime_forward_claims() -> Vec<String> {
 }
 
 /// Filter verified extra OIDC claims through an explicit allowlist, dropping
-/// reserved keys and capping the number of forwarded attributes.
+/// reserved keys, applying optional per-claim defaults when absent, and capping
+/// the number of forwarded attributes.
 pub fn filter_forwarded_claims(
     claims: &std::collections::BTreeMap<String, serde_json::Value>,
-    allowlist: &[String],
+    allowlist: &[crate::config::AuthzenForwardClaim],
 ) -> std::collections::BTreeMap<String, serde_json::Value> {
     let mut out = std::collections::BTreeMap::new();
-    for name in allowlist.iter().take(MAX_FORWARDED_CLAIMS) {
-        let name = name.trim();
+    for entry in allowlist.iter().take(MAX_FORWARDED_CLAIMS) {
+        let name = entry.name().trim();
         if name.is_empty() || RESERVED_AUTHZEN_SUBJECT_CLAIMS.contains(&name) {
             continue;
         }
         if let Some(value) = claims.get(name) {
             out.insert(name.to_owned(), value.clone());
+        } else if let Some(default) = entry.default_value() {
+            out.insert(name.to_owned(), default.clone());
         }
     }
     out
@@ -1520,6 +1523,8 @@ mod tests {
 
     #[test]
     fn filter_forwarded_claims_respects_allowlist_and_blocks_reserved_keys() {
+        use crate::config::AuthzenForwardClaim;
+
         let mut raw = std::collections::BTreeMap::new();
         raw.insert("roles".into(), serde_json::json!(["admin", "dba"]));
         raw.insert("department".into(), serde_json::json!("infra"));
@@ -1530,16 +1535,23 @@ mod tests {
         raw.insert("nonce".into(), serde_json::json!("n-1"));
 
         let allowlist = vec![
-            "roles".into(),
-            "department".into(),
-            "acr".into(),
-            "groups".into(),
-            "issuer".into(),
-            "nonce".into(),
-            "missing".into(),
+            AuthzenForwardClaim::WithDefault {
+                name: "roles".into(),
+                default: Some(serde_json::json!([])),
+            },
+            AuthzenForwardClaim::Name("department".into()),
+            AuthzenForwardClaim::Name("acr".into()),
+            AuthzenForwardClaim::WithDefault {
+                name: "role".into(),
+                default: Some(serde_json::json!("")),
+            },
+            AuthzenForwardClaim::Name("groups".into()),
+            AuthzenForwardClaim::Name("issuer".into()),
+            AuthzenForwardClaim::Name("nonce".into()),
+            AuthzenForwardClaim::Name("missing_without_default".into()),
         ];
         let filtered = filter_forwarded_claims(&raw, &allowlist);
-        assert_eq!(filtered.len(), 3);
+        assert_eq!(filtered.len(), 4);
         assert_eq!(
             filtered.get("roles"),
             Some(&serde_json::json!(["admin", "dba"]))
@@ -1549,10 +1561,12 @@ mod tests {
             Some(&serde_json::json!("infra"))
         );
         assert_eq!(filtered.get("acr"), Some(&serde_json::json!("mfa")));
+        assert_eq!(filtered.get("role"), Some(&serde_json::json!("")));
         assert!(!filtered.contains_key("groups"));
         assert!(!filtered.contains_key("issuer"));
         assert!(!filtered.contains_key("nonce"));
         assert!(!filtered.contains_key("secret_unlisted"));
+        assert!(!filtered.contains_key("missing_without_default"));
     }
 
     #[test]
