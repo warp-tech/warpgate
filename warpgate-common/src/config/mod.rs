@@ -961,6 +961,7 @@ pub enum AuthorizationMode {
     #[default]
     Local,
     Hybrid,
+    External,
 }
 
 fn _default_authzen_action() -> String {
