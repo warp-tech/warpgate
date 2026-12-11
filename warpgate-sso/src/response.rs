@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::WarpgateIdToken;
 
 /// Security-sensitive OIDC identity claims projected from a verified ID token.
@@ -16,6 +18,11 @@ pub struct VerifiedOidcClaims {
     /// in the verified ID token.  It is distinct from a present, empty claim.
     groups: Option<Vec<String>>,
     expires_at: i64,
+    /// Additional compact verified ID-token claims (excluding reserved OIDC
+    /// protocol/security claims) available for explicit allowlisted forwarding
+    /// to external authorization PDPs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    extra_claims: BTreeMap<String, serde_json::Value>,
 }
 
 impl VerifiedOidcClaims {
@@ -24,12 +31,14 @@ impl VerifiedOidcClaims {
         subject: String,
         groups: Option<Vec<String>>,
         expires_at: i64,
+        extra_claims: BTreeMap<String, serde_json::Value>,
     ) -> Self {
         Self {
             issuer,
             subject,
             groups,
             expires_at,
+            extra_claims,
         }
     }
 
@@ -48,6 +57,10 @@ impl VerifiedOidcClaims {
     /// Unix timestamp copied from the verified ID token's `exp` claim.
     pub fn expires_at(&self) -> i64 {
         self.expires_at
+    }
+
+    pub fn extra_claims(&self) -> &BTreeMap<String, serde_json::Value> {
+        &self.extra_claims
     }
 }
 

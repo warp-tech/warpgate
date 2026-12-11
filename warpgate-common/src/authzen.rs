@@ -74,6 +74,68 @@ pub struct AuthzenSubject {
     pub issuer: String,
     pub sub: String,
     pub groups: Vec<String>,
+    /// Additional allowlisted verified ID-token claims flattened into
+    /// `subject.properties` (never overriding `issuer` or `groups`).
+    pub extra_claims: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// Reserved claim names that cannot be forwarded via `forward_claims`.
+pub const RESERVED_AUTHZEN_SUBJECT_CLAIMS: &[&str] = &[
+    "issuer",
+    "groups",
+    "id",
+    "type",
+    "iss",
+    "sub",
+    "aud",
+    "exp",
+    "iat",
+    "nbf",
+    "nonce",
+    "at_hash",
+    "c_hash",
+    "s_hash",
+    "jti",
+    "sid",
+    "auth_time",
+    "azp",
+];
+
+/// Maximum number of additional claims allowed in `authorization.authzen.forward_claims`.
+pub const MAX_FORWARDED_CLAIMS: usize = 16;
+
+/// Returns the configured `authorization.authzen.forward_claims` allowlist from
+/// runtime `warpgate.yaml` (empty when unset or in `local` mode).
+pub fn runtime_forward_claims() -> Vec<String> {
+    let Some(authz) = runtime_authorization_config() else {
+        return Vec::new();
+    };
+    if authz.mode == crate::config::AuthorizationMode::Local {
+        return Vec::new();
+    }
+    authz
+        .authzen
+        .map(|cfg| cfg.forward_claims)
+        .unwrap_or_default()
+}
+
+/// Filter verified extra OIDC claims through an explicit allowlist, dropping
+/// reserved keys and capping the number of forwarded attributes.
+pub fn filter_forwarded_claims(
+    claims: &std::collections::BTreeMap<String, serde_json::Value>,
+    allowlist: &[String],
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let mut out = std::collections::BTreeMap::new();
+    for name in allowlist.iter().take(MAX_FORWARDED_CLAIMS) {
+        let name = name.trim();
+        if name.is_empty() || RESERVED_AUTHZEN_SUBJECT_CLAIMS.contains(&name) {
+            continue;
+        }
+        if let Some(value) = claims.get(name) {
+            out.insert(name.to_owned(), value.clone());
+        }
+    }
+    out
 }
 
 /// Configured AuthZEN action vocabulary.
@@ -1097,6 +1159,7 @@ impl<'a> From<&'a AuthzenDecisionRequest> for EvaluationRequest<'a> {
                 properties: SubjectProperties {
                     issuer: &subject.issuer,
                     groups: &subject.groups,
+                    extra_claims: &subject.extra_claims,
                 },
             },
             action: Action {
@@ -1137,6 +1200,8 @@ struct Subject<'a> {
 struct SubjectProperties<'a> {
     issuer: &'a str,
     groups: &'a [String],
+    #[serde(flatten)]
+    extra_claims: &'a std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -1174,6 +1239,7 @@ impl<'a> ResourceSearchRequest<'a> {
                 properties: SubjectProperties {
                     issuer: &search.subject.issuer,
                     groups: &search.subject.groups,
+                    extra_claims: &search.subject.extra_claims,
                 },
             },
             action: SearchAction {
@@ -1272,6 +1338,7 @@ impl<'a> BatchEvaluationsRequest<'a> {
                 properties: SubjectProperties {
                     issuer: &subject.issuer,
                     groups: &subject.groups,
+                    extra_claims: &subject.extra_claims,
                 },
             },
             action: Action {
@@ -1451,11 +1518,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn filter_forwarded_claims_respects_allowlist_and_blocks_reserved_keys() {
+        let mut raw = std::collections::BTreeMap::new();
+        raw.insert("roles".into(), serde_json::json!(["admin", "dba"]));
+        raw.insert("department".into(), serde_json::json!("infra"));
+        raw.insert("acr".into(), serde_json::json!("mfa"));
+        raw.insert("secret_unlisted".into(), serde_json::json!("nope"));
+        raw.insert("groups".into(), serde_json::json!(["spoofed"]));
+        raw.insert("issuer".into(), serde_json::json!("https://evil.example"));
+        raw.insert("nonce".into(), serde_json::json!("n-1"));
+
+        let allowlist = vec![
+            "roles".into(),
+            "department".into(),
+            "acr".into(),
+            "groups".into(),
+            "issuer".into(),
+            "nonce".into(),
+            "missing".into(),
+        ];
+        let filtered = filter_forwarded_claims(&raw, &allowlist);
+        assert_eq!(filtered.len(), 3);
+        assert_eq!(filtered.get("roles"), Some(&serde_json::json!(["admin", "dba"])));
+        assert_eq!(filtered.get("department"), Some(&serde_json::json!("infra")));
+        assert_eq!(filtered.get("acr"), Some(&serde_json::json!("mfa")));
+        assert!(!filtered.contains_key("groups"));
+        assert!(!filtered.contains_key("issuer"));
+        assert!(!filtered.contains_key("nonce"));
+        assert!(!filtered.contains_key("secret_unlisted"));
+    }
+
+    #[test]
+    fn extra_claims_are_flattened_into_subject_properties_in_wire_requests() {
+        let mut extra_claims = std::collections::BTreeMap::new();
+        extra_claims.insert("roles".into(), serde_json::json!(["admin"]));
+        extra_claims.insert("department".into(), serde_json::json!("infra"));
+        let subject = AuthzenSubject {
+            issuer: "https://issuer.example".into(),
+            sub: "user-42".into(),
+            groups: vec!["ops".into()],
+            extra_claims,
+        };
+        let target_id = Uuid::new_v4();
+        let eval = AuthzenDecisionRequest::target(subject, target_id, Protocol::Ssh);
+        let wire = serde_json::to_value(EvaluationRequest::from(&eval)).unwrap();
+        assert_eq!(wire["subject"]["properties"]["issuer"], "https://issuer.example");
+        assert_eq!(wire["subject"]["properties"]["groups"], serde_json::json!(["ops"]));
+        assert_eq!(wire["subject"]["properties"]["roles"], serde_json::json!(["admin"]));
+        assert_eq!(wire["subject"]["properties"]["department"], "infra");
+    }
+
     fn subject() -> AuthzenSubject {
         AuthzenSubject {
             issuer: "https://issuer.example".to_string(),
             sub: "verified-user-42".to_string(),
             groups: vec!["ops".to_string(), "ssh-users".to_string()],
+            extra_claims: Default::default(),
         }
     }
 
@@ -2250,6 +2369,7 @@ mod tests {
                 issuer: "https://idp.example".to_owned(),
                 sub: "alice-sub".to_owned(),
                 groups: vec!["ops".to_owned()],
+                extra_claims: Default::default(),
             },
             vocabulary: AuthzenTargetVocabulary::new("connect", "target").unwrap(),
             resources: vec![
@@ -2319,6 +2439,7 @@ mod tests {
                 issuer: "https://idp.example".to_owned(),
                 sub: "alice-sub".to_owned(),
                 groups: vec!["ops".to_owned()],
+                extra_claims: Default::default(),
             },
             Uuid::new_v4(),
             Protocol::Http,

@@ -1024,6 +1024,12 @@ pub struct AuthzenYamlConfig {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+
+    /// Explicit allowlist of additional verified OIDC ID-token claim names
+    /// (e.g. `["roles", "department", "acr"]`) to project into
+    /// `subject.properties` alongside `issuer` and `groups`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forward_claims: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Default, JsonSchema)]
