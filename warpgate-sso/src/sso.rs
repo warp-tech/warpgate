@@ -323,7 +323,7 @@ impl SsoClient {
         })
     }
 
-    pub async fn finish_login(
+    pub(crate) async fn finish_login(
         &self,
         pkce_verifier: Option<PkceCodeVerifier>,
         redirect_url: RedirectUrl,

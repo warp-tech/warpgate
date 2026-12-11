@@ -1540,8 +1540,14 @@ mod tests {
         ];
         let filtered = filter_forwarded_claims(&raw, &allowlist);
         assert_eq!(filtered.len(), 3);
-        assert_eq!(filtered.get("roles"), Some(&serde_json::json!(["admin", "dba"])));
-        assert_eq!(filtered.get("department"), Some(&serde_json::json!("infra")));
+        assert_eq!(
+            filtered.get("roles"),
+            Some(&serde_json::json!(["admin", "dba"]))
+        );
+        assert_eq!(
+            filtered.get("department"),
+            Some(&serde_json::json!("infra"))
+        );
         assert_eq!(filtered.get("acr"), Some(&serde_json::json!("mfa")));
         assert!(!filtered.contains_key("groups"));
         assert!(!filtered.contains_key("issuer"));
@@ -1563,9 +1569,18 @@ mod tests {
         let target_id = Uuid::new_v4();
         let eval = AuthzenDecisionRequest::target(subject, target_id, Protocol::Ssh);
         let wire = serde_json::to_value(EvaluationRequest::from(&eval)).unwrap();
-        assert_eq!(wire["subject"]["properties"]["issuer"], "https://issuer.example");
-        assert_eq!(wire["subject"]["properties"]["groups"], serde_json::json!(["ops"]));
-        assert_eq!(wire["subject"]["properties"]["roles"], serde_json::json!(["admin"]));
+        assert_eq!(
+            wire["subject"]["properties"]["issuer"],
+            "https://issuer.example"
+        );
+        assert_eq!(
+            wire["subject"]["properties"]["groups"],
+            serde_json::json!(["ops"])
+        );
+        assert_eq!(
+            wire["subject"]["properties"]["roles"],
+            serde_json::json!(["admin"])
+        );
         assert_eq!(wire["subject"]["properties"]["department"], "infra");
     }
 
