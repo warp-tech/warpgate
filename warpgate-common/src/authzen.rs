@@ -152,6 +152,19 @@ fn validate_vocabulary_value(value: &str, field: &'static str) -> Result<(), Aut
     Ok(())
 }
 
+/// AuthZEN vocabulary and candidate resources for one Access Evaluations Batch
+/// operation (`POST /access/v1/evaluations`).
+///
+/// Used as an explicit alternative to Resource Search for stateless ABAC PDPs
+/// (such as Cerbos or OPA adapters) that do not store a resource inventory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuthzenBatchEvaluationsRequest {
+    pub endpoint: Url,
+    pub subject: AuthzenSubject,
+    pub vocabulary: AuthzenTargetVocabulary,
+    pub resources: Vec<AuthzenTargetResource>,
+}
+
 /// AuthZEN vocabulary and safety limits for one Resource Search operation.
 ///
 /// `vocabulary` is deployment terminology, not a policy-engine concept. The
@@ -277,6 +290,10 @@ pub enum AuthzenClientError {
     PageLimitExceeded(usize),
     #[error("AuthZEN Resource Search exceeded the {0}-result limit")]
     ResultLimitExceeded(usize),
+    #[error("AuthZEN server returned an invalid batch evaluations response: {0}")]
+    InvalidBatchResponse(serde_json::Error),
+    #[error("AuthZEN batch evaluations returned {actual} decisions, expected {expected}")]
+    BatchCountMismatch { expected: usize, actual: usize },
 }
 
 /// AuthZEN implementation of the protocol-neutral target decision service.
@@ -311,9 +328,23 @@ impl AuthzenClient {
         bearer_token: impl AsRef<str>,
         timeouts: AuthzenTimeouts,
     ) -> Result<Self, AuthzenClientError> {
+        Self::new_with_scheme(
+            endpoint,
+            bearer_token,
+            crate::config::AuthzenAuthScheme::Bearer,
+            timeouts,
+        )
+    }
+
+    pub fn new_with_scheme(
+        endpoint: Url,
+        token: impl AsRef<str>,
+        scheme: crate::config::AuthzenAuthScheme,
+        timeouts: AuthzenTimeouts,
+    ) -> Result<Self, AuthzenClientError> {
         #[cfg(test)]
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let bearer = BearerToken::new(bearer_token.as_ref())?;
+        let bearer = BearerToken::with_scheme(token.as_ref(), scheme)?;
         let unencrypted = if endpoint.scheme() == "https" {
             warpgate_tls::UnencryptedHttp::Refuse
         } else {
@@ -513,6 +544,53 @@ impl AuthzenClient {
 
         Err(AuthzenClientError::PageLimitExceeded(search.max_pages))
     }
+
+    /// Evaluate a bounded set of candidate target resources in one or more
+    /// AuthZEN Access Evaluations Batch requests (`POST /access/v1/evaluations`),
+    /// returning the target UUIDs explicitly allowed by the PDP.
+    pub async fn evaluate_batch(
+        &self,
+        batch: &AuthzenBatchEvaluationsRequest,
+    ) -> Result<Vec<Uuid>, AuthzenClientError> {
+        const CHUNK_SIZE: usize = 100;
+
+        validate_resource_search_endpoint(&self.endpoint, &batch.endpoint)?;
+        if batch.resources.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut allowed_ids = Vec::new();
+        for chunk in batch.resources.chunks(CHUNK_SIZE) {
+            let wire = BatchEvaluationsRequest::new(batch, chunk);
+            let mut request = self
+                .http
+                .post(batch.endpoint.clone())
+                .header(AUTHORIZATION, self.bearer.header.clone());
+            if let Some((name, value)) = &self.model_id_header {
+                request = request.header(name.clone(), value.clone());
+            }
+            let response = request
+                .json(&wire)
+                .send()
+                .await
+                .map_err(classify_request_error)?;
+            let body = checked_json_body(response).await?;
+            let parsed: BatchEvaluationsResponse =
+                serde_json::from_slice(&body).map_err(AuthzenClientError::InvalidBatchResponse)?;
+            if parsed.evaluations.len() != chunk.len() {
+                return Err(AuthzenClientError::BatchCountMismatch {
+                    expected: chunk.len(),
+                    actual: parsed.evaluations.len(),
+                });
+            }
+            for (resource, decision) in chunk.iter().zip(parsed.evaluations) {
+                if decision.decision {
+                    allowed_ids.push(resource.target_id);
+                }
+            }
+        }
+        Ok(allowed_ids)
+    }
 }
 
 fn validate_search(
@@ -612,6 +690,8 @@ pub enum AuthzenEnvConfigError {
 pub struct AuthzenEnvConfig {
     pub endpoint: Url,
     pub search_endpoint: Option<Url>,
+    pub evaluations_endpoint: Option<Url>,
+    pub auth_scheme: crate::config::AuthzenAuthScheme,
     pub bearer: String,
     pub model: Option<(String, String)>,
     pub vocabulary: AuthzenTargetVocabulary,
@@ -620,6 +700,7 @@ pub struct AuthzenEnvConfig {
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct ClientPoolKey {
     endpoint: String,
+    auth_scheme: crate::config::AuthzenAuthScheme,
     bearer: String,
     model: Option<(String, String)>,
 }
@@ -786,6 +867,8 @@ impl AuthzenEnvConfig {
         Ok(Some(Self {
             endpoint,
             search_endpoint,
+            evaluations_endpoint: None,
+            auth_scheme: crate::config::AuthzenAuthScheme::Bearer,
             bearer,
             model,
             vocabulary,
@@ -795,6 +878,7 @@ impl AuthzenEnvConfig {
     pub fn client(&self) -> Result<Arc<AuthzenClient>, AuthzenEnvConfigError> {
         let key = ClientPoolKey {
             endpoint: self.endpoint.as_str().to_owned(),
+            auth_scheme: self.auth_scheme,
             bearer: self.bearer.clone(),
             model: self.model.clone(),
         };
@@ -805,9 +889,10 @@ impl AuthzenEnvConfig {
             return Ok(Arc::clone(cached));
         }
 
-        let client = AuthzenClient::new(
+        let client = AuthzenClient::new_with_scheme(
             self.endpoint.clone(),
             &self.bearer,
+            self.auth_scheme,
             AuthzenTimeouts {
                 request: Duration::from_secs(5),
                 connect: Duration::from_secs(2),
@@ -884,6 +969,19 @@ impl AuthzenEnvConfig {
             validate_resource_search_endpoint(&endpoint, search_endpoint)
                 .map_err(|_| AuthzenEnvConfigError::InvalidSearchEndpoint)?;
         }
+        let evaluations_endpoint = cfg
+            .evaluations_endpoint
+            .as_deref()
+            .map(|value| {
+                value
+                    .parse::<Url>()
+                    .map_err(|_| AuthzenEnvConfigError::InvalidSearchEndpoint)
+            })
+            .transpose()?;
+        if let Some(evaluations_endpoint) = &evaluations_endpoint {
+            validate_resource_search_endpoint(&endpoint, evaluations_endpoint)
+                .map_err(|_| AuthzenEnvConfigError::InvalidSearchEndpoint)?;
+        }
         if !(60..=3600).contains(&cfg.native_approval_ttl_seconds) {
             return Err(AuthzenEnvConfigError::InvalidEnvironment);
         }
@@ -894,6 +992,8 @@ impl AuthzenEnvConfig {
         Ok(Some(Self {
             endpoint,
             search_endpoint,
+            evaluations_endpoint,
+            auth_scheme: cfg.auth_scheme,
             bearer,
             model,
             vocabulary,
@@ -948,11 +1048,18 @@ struct BearerToken {
 }
 
 impl BearerToken {
-    fn new(token: &str) -> Result<Self, AuthzenClientError> {
+    fn with_scheme(
+        token: &str,
+        scheme: crate::config::AuthzenAuthScheme,
+    ) -> Result<Self, AuthzenClientError> {
         if token.is_empty() {
             return Err(AuthzenClientError::InvalidBearerToken);
         }
-        let mut header = HeaderValue::from_str(&format!("Bearer {token}"))
+        let prefix = match scheme {
+            crate::config::AuthzenAuthScheme::Bearer => "Bearer",
+            crate::config::AuthzenAuthScheme::Basic => "basic",
+        };
+        let mut header = HeaderValue::from_str(&format!("{prefix} {token}"))
             .map_err(|_| AuthzenClientError::InvalidBearerToken)?;
         header.set_sensitive(true);
         Ok(Self { header })
@@ -1140,6 +1247,55 @@ where
 #[derive(Deserialize)]
 struct EvaluationResponse {
     decision: bool,
+}
+
+#[derive(Serialize)]
+struct BatchEvaluationsRequest<'a> {
+    subject: Subject<'a>,
+    action: Action<'a>,
+    evaluations: Vec<BatchEvaluationItem<'a>>,
+}
+
+#[derive(Serialize)]
+struct BatchEvaluationItem<'a> {
+    resource: Resource<'a>,
+}
+
+impl<'a> BatchEvaluationsRequest<'a> {
+    fn new(batch: &'a AuthzenBatchEvaluationsRequest, chunk: &[AuthzenTargetResource]) -> Self {
+        let subject = &batch.subject;
+        let resource_type = batch.vocabulary.resource_type().as_str();
+        Self {
+            subject: Subject {
+                id: &subject.sub,
+                kind: "user",
+                properties: SubjectProperties {
+                    issuer: &subject.issuer,
+                    groups: &subject.groups,
+                },
+            },
+            action: Action {
+                name: batch.vocabulary.action().as_str(),
+            },
+            evaluations: chunk
+                .iter()
+                .map(|r| BatchEvaluationItem {
+                    resource: Resource {
+                        id: r.target_id,
+                        kind: resource_type,
+                        properties: ResourceProperties {
+                            protocol: protocol_name(r.protocol),
+                        },
+                    },
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct BatchEvaluationsResponse {
+    evaluations: Vec<EvaluationResponse>,
 }
 
 #[cfg(test)]
@@ -2052,5 +2208,128 @@ mod tests {
             ),
             Err(AuthzenEnvConfigError::InvalidEndpoint)
         ));
+
+        let batch_yaml: AuthorizationConfig = serde_json::from_value(json!({
+            "mode": "hybrid",
+            "authzen": {
+                "evaluation_endpoint": "https://pdp.example/access/v1/evaluation",
+                "evaluations_endpoint": "https://pdp.example/access/v1/evaluations",
+                "auth_scheme": "basic",
+                "bearer_token_env": "MY_PDP_TOKEN"
+            }
+        }))
+        .unwrap();
+        let parsed_batch = AuthzenEnvConfig::from_authorization_config(&batch_yaml, |name| {
+            (name == "MY_PDP_TOKEN").then(|| OsString::from("secret-token"))
+        })
+        .unwrap()
+        .unwrap();
+        assert!(parsed_batch.search_endpoint.is_none());
+        assert_eq!(
+            parsed_batch.auth_scheme,
+            crate::config::AuthzenAuthScheme::Basic
+        );
+        assert_eq!(
+            parsed_batch.evaluations_endpoint.as_ref().map(Url::as_str),
+            Some("https://pdp.example/access/v1/evaluations")
+        );
+    }
+
+    #[tokio::test]
+    async fn evaluate_batch_filters_targets_and_checks_length() {
+        let allowed_id = Uuid::new_v4();
+        let denied_id = Uuid::new_v4();
+        let (endpoint, captured) = server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"evaluations\":[{\"decision\":true},{\"decision\":false}]}",
+        )
+        .await;
+        let client = AuthzenClient::new(endpoint.clone(), TOKEN, timeouts()).unwrap();
+        let batch_req = AuthzenBatchEvaluationsRequest {
+            endpoint: endpoint.clone(),
+            subject: AuthzenSubject {
+                issuer: "https://idp.example".to_owned(),
+                sub: "alice-sub".to_owned(),
+                groups: vec!["ops".to_owned()],
+            },
+            vocabulary: AuthzenTargetVocabulary::new("connect", "target").unwrap(),
+            resources: vec![
+                AuthzenTargetResource {
+                    target_id: allowed_id,
+                    protocol: Protocol::Http,
+                },
+                AuthzenTargetResource {
+                    target_id: denied_id,
+                    protocol: Protocol::Postgres,
+                },
+            ],
+        };
+        let ids = client.evaluate_batch(&batch_req).await.unwrap();
+        assert_eq!(ids, vec![allowed_id]);
+
+        let raw_req = captured.await.unwrap();
+        let body = raw_req.split("\r\n\r\n").nth(1).unwrap();
+        let sent: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            sent,
+            json!({
+                "subject": {
+                    "id": "alice-sub",
+                    "type": "user",
+                    "properties": { "issuer": "https://idp.example", "groups": ["ops"] }
+                },
+                "action": { "name": "connect" },
+                "evaluations": [
+                    { "resource": { "id": allowed_id, "type": "target", "properties": { "protocol": "http" } } },
+                    { "resource": { "id": denied_id, "type": "target", "properties": { "protocol": "postgres" } } }
+                ]
+            })
+        );
+
+        let (mismatch_endpoint, _task) = server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"evaluations\":[{\"decision\":true}]}",
+        )
+        .await;
+        let mismatch_client =
+            AuthzenClient::new(mismatch_endpoint.clone(), TOKEN, timeouts()).unwrap();
+        let mut mismatch_req = batch_req;
+        mismatch_req.endpoint = mismatch_endpoint;
+        assert!(matches!(
+            mismatch_client.evaluate_batch(&mismatch_req).await,
+            Err(AuthzenClientError::BatchCountMismatch {
+                expected: 2,
+                actual: 1
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn basic_auth_scheme_sends_basic_authorization_header() {
+        let (endpoint, captured) =
+            server("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"decision\":true}")
+                .await;
+        let client = AuthzenClient::new_with_scheme(
+            endpoint,
+            "topaz-api-key",
+            crate::config::AuthzenAuthScheme::Basic,
+            timeouts(),
+        )
+        .unwrap();
+        let req = AuthzenDecisionRequest::target(
+            AuthzenSubject {
+                issuer: "https://idp.example".to_owned(),
+                sub: "alice-sub".to_owned(),
+                groups: vec!["ops".to_owned()],
+            },
+            Uuid::new_v4(),
+            Protocol::Http,
+        );
+        assert!(client.evaluate(&req).await.unwrap());
+        let raw_req = captured.await.unwrap();
+        assert!(
+            raw_req
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case("authorization: basic topaz-api-key")),
+            "expected basic auth header, got:\n{raw_req}"
+        );
     }
 }
