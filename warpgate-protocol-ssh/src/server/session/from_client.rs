@@ -59,11 +59,20 @@ impl ServerSession {
             .ok_or(WarpgateError::InconsistentState("No username".into()))?;
         let username = user_info.username.as_str();
 
-        let mut authorized_ids = self
-            .services
-            .config_provider
-            .authorized_target_ids(user_info.id)
-            .await?;
+        let mut authorized_ids = if warpgate_common::authzen::is_external_only_mode() {
+            self.services
+                .config_provider
+                .list_targets()
+                .await?
+                .into_iter()
+                .map(|t| t.id)
+                .collect()
+        } else {
+            self.services
+                .config_provider
+                .authorized_target_ids(user_info.id)
+                .await?
+        };
 
         if let Some(search_ids) = crate::authzen_admission::authorized_menu_target_ids(
             &self.services.db,

@@ -133,18 +133,20 @@ pub async fn fresh_protocol_authzen_subject_with_ttl(
 ) -> Result<Option<AuthzenSubject>, WarpgateError> {
     use SessionApprovalRequest::{ApprovalRequestStatus, Column};
 
-    if let Some(row) = SessionApprovalRequest::Entity::find()
+    let mut exact_query = SessionApprovalRequest::Entity::find()
         .filter(Column::SessionId.eq(session_id))
         .filter(Column::UserId.eq(expected_user_id))
         .filter(Column::Kind.eq(warpgate_common::auth::ApprovalKind::User))
         .filter(Column::Target.eq(target))
         .filter(Column::Protocol.eq(protocol.to_string()))
         .filter(Column::TicketId.is_null())
-        .filter(Column::Status.eq(ApprovalRequestStatus::Approved))
-        .filter(Column::ConsumedAt.is_not_null())
-        .one(db)
-        .await?
-    {
+        .filter(Column::Status.eq(ApprovalRequestStatus::Approved));
+    if approval_ttl.is_none() {
+        exact_query = exact_query.filter(Column::ConsumedAt.is_not_null());
+    } else {
+        exact_query = exact_query.filter(Column::ResolvedAt.is_not_null());
+    }
+    if let Some(row) = exact_query.one(db).await? {
         return Ok(extract_unexpired_subject(row));
     }
 

@@ -150,6 +150,9 @@ impl Services {
     /// the target. Includes sessions admitted by tickets that require role
     /// access; other ticket sessions are left to the ticket sweep.
     pub async fn close_sessions_without_role_access(&self) -> Result<(), WarpgateError> {
+        if warpgate_common::authzen::is_external_only_mode() {
+            return Ok(());
+        }
         let open: Vec<(UserSessionId, TargetId, Option<UserId>)> = TargetSession::Entity::find()
             .join(
                 JoinType::InnerJoin,
