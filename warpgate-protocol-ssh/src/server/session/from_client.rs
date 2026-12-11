@@ -74,10 +74,12 @@ impl ServerSession {
                 .await?
         };
 
+        let candidate_ids: Vec<_> = authorized_ids.iter().copied().collect();
         if let Some(search_ids) = crate::authzen_admission::authorized_menu_target_ids(
             &self.services.db,
             self.id,
             user_info.id,
+            &candidate_ids,
         )
         .await
         .map_err(|error| anyhow::anyhow!(error))?

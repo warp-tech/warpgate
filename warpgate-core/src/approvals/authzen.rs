@@ -1,11 +1,12 @@
 use std::time::Duration;
 
 use sea_orm::DatabaseConnection;
-use tracing::warn;
+use tracing::{info, warn};
 use warpgate_common::authzen::{
     AuthorizationDecisionService, AuthzenDecisionRequest, AuthzenEnvConfig, AuthzenEnvConfigError,
     AuthzenEnvKeys, AuthzenTargetVocabulary, runtime_native_approval_ttl,
 };
+use warpgate_common::helpers::logging::format_related_ids;
 use warpgate_common::{Protocol, TargetId, UserId, UserSessionId};
 
 use super::fresh_protocol_authzen_subject_with_ttl;
@@ -105,6 +106,14 @@ pub async fn evaluate_protocol_authzen(
         Ok(Some(config)) => config,
         Err(error) => {
             warn!(%error, %protocol, target = %target_name, "AuthZEN configuration error; failing closed");
+            audit_protocol_operational(
+                session_id,
+                protocol,
+                user_id,
+                target_id,
+                target_name,
+                "invalid AuthZEN configuration",
+            );
             return ProtocolAuthzenOutcome::Denied;
         }
     };
@@ -114,6 +123,14 @@ pub async fn evaluate_protocol_authzen(
             Ok(ttl) => ttl,
             Err(error) => {
                 warn!(%error, %protocol, target = %target_name, "AuthZEN approval TTL error; failing closed");
+                audit_protocol_operational(
+                    session_id,
+                    protocol,
+                    user_id,
+                    target_id,
+                    target_name,
+                    "invalid AuthZEN approval TTL",
+                );
                 return ProtocolAuthzenOutcome::Denied;
             }
         },
@@ -122,6 +139,14 @@ pub async fn evaluate_protocol_authzen(
         Ok(client) => client,
         Err(error) => {
             warn!(%error, %protocol, target = %target_name, "AuthZEN client error; failing closed");
+            audit_protocol_operational(
+                session_id,
+                protocol,
+                user_id,
+                target_id,
+                target_name,
+                "invalid AuthZEN client configuration",
+            );
             return ProtocolAuthzenOutcome::Denied;
         }
     };
@@ -138,13 +163,80 @@ pub async fn evaluate_protocol_authzen(
     )
     .await
     {
-        Ok(true) => ProtocolAuthzenOutcome::Allowed,
-        Ok(false) => ProtocolAuthzenOutcome::Denied,
+        Ok(allowed) => {
+            audit_protocol_decision(
+                session_id,
+                protocol,
+                user_id,
+                target_id,
+                target_name,
+                allowed,
+            );
+            if allowed {
+                ProtocolAuthzenOutcome::Allowed
+            } else {
+                ProtocolAuthzenOutcome::Denied
+            }
+        }
         Err(error) => {
             warn!(%error, %protocol, target = %target_name, "AuthZEN evaluation failed; failing closed");
+            audit_protocol_operational(
+                session_id,
+                protocol,
+                user_id,
+                target_id,
+                target_name,
+                &error,
+            );
             ProtocolAuthzenOutcome::Denied
         }
     }
+}
+
+fn audit_protocol_decision(
+    session_id: UserSessionId,
+    protocol: Protocol,
+    user_id: UserId,
+    target_id: TargetId,
+    target_name: &str,
+    allowed: bool,
+) {
+    let related = [user_id];
+    info!(
+        target: "audit",
+        _type = "ProtocolAuthzenDecision1",
+        session = %session_id,
+        %protocol,
+        %user_id,
+        target_id = %target_id,
+        %target_name,
+        related_users = %format_related_ids(&related),
+        decision = if allowed { "allowed" } else { "denied" },
+        "Protocol AuthZEN admission decision"
+    );
+}
+
+fn audit_protocol_operational(
+    session_id: UserSessionId,
+    protocol: Protocol,
+    user_id: UserId,
+    target_id: TargetId,
+    target_name: &str,
+    reason: &str,
+) {
+    let related = [user_id];
+    info!(
+        target: "audit",
+        _type = "ProtocolAuthzenOperationalFailure1",
+        session = %session_id,
+        %protocol,
+        %user_id,
+        target_id = %target_id,
+        %target_name,
+        %reason,
+        related_users = %format_related_ids(&related),
+        "Protocol AuthZEN operational failure; connection denied"
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

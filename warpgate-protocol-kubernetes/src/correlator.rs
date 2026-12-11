@@ -264,6 +264,31 @@ pub struct RequestCorrelator {
     services: Services,
 }
 
+async fn recheck_kubernetes_authzen(
+    joined: &CorrelatedSession,
+    target: &Target,
+    user_id: UserId,
+    services: &Services,
+) -> poem::Result<()> {
+    let session_id = joined.0.lock().await.user_session_id();
+    match warpgate_core::approvals::evaluate_protocol_authzen(
+        &services.db,
+        session_id,
+        &target.name,
+        target.id,
+        warpgate_common::Protocol::Kubernetes,
+        user_id,
+    )
+    .await
+    {
+        warpgate_core::approvals::ProtocolAuthzenOutcome::Disabled
+        | warpgate_core::approvals::ProtocolAuthzenOutcome::Allowed => Ok(()),
+        warpgate_core::approvals::ProtocolAuthzenOutcome::Denied => {
+            Err(poem::Error::from_status(poem::http::StatusCode::FORBIDDEN))
+        }
+    }
+}
+
 /// The correlated session for this request and its authorization, opening the
 /// session if this is the first request of a `kubectl` command.
 ///
@@ -288,6 +313,7 @@ pub async fn correlated_authorization(
     let max_age = session_max_age(services).await;
 
     if let Some(joined) = local_session(correlator, &key, max_age, services).await? {
+        recheck_kubernetes_authzen(&joined, target, user_info.id, services).await?;
         return Ok(joined);
     }
 
@@ -295,6 +321,7 @@ pub async fn correlated_authorization(
 
     for _ in 0..MAX_PASSES {
         if let Some(joined) = local_session(correlator, &key, max_age, services).await? {
+            recheck_kubernetes_authzen(&joined, target, user_info.id, services).await?;
             return Ok(joined);
         }
 

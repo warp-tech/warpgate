@@ -4,14 +4,12 @@ use tracing::info;
 use uuid::Uuid;
 use warpgate_common::auth::AuthStateUserInfo;
 use warpgate_common::authzen::{
-    AuthzenDecisionRequest, AuthzenEnvConfig, AuthzenEnvConfigError, AuthzenEnvKeys,
-    AuthzenResourceSearchRequest,
+    AuthzenBatchEvaluationsRequest, AuthzenDecisionRequest, AuthzenEnvConfig,
+    AuthzenEnvConfigError, AuthzenEnvKeys, AuthzenResourceSearchRequest, AuthzenTargetResource,
 };
 use warpgate_common::helpers::logging::format_related_ids;
 use warpgate_common::{Protocol, TargetId, UserId, UserSessionId};
-use warpgate_core::approvals::{
-    fresh_protocol_authzen_subject_with_ttl, fresh_untargeted_ssh_session_subject,
-};
+use warpgate_core::approvals::fresh_protocol_authzen_subject_with_ttl;
 
 const ENDPOINT_ENV: &str = "WARPGATE_SSH_AUTHZEN_ENDPOINT";
 const BEARER_ENV: &str = "WARPGATE_SSH_AUTHZEN_BEARER_TOKEN";
@@ -77,57 +75,108 @@ pub(crate) async fn authorized_menu_target_ids(
     db: &sea_orm::DatabaseConnection,
     session_id: UserSessionId,
     expected_user_id: UserId,
+    candidate_ids: &[TargetId],
 ) -> Result<Option<HashSet<TargetId>>, ConfigError> {
     let Some(config) = load_config()? else {
         return Ok(None);
     };
-    search_menu_target_ids(db, session_id, expected_user_id, &config)
+    search_menu_target_ids_with_candidates(db, session_id, expected_user_id, &config, candidate_ids)
         .await
         .map(Some)
 }
 
+#[cfg(test)]
 async fn search_menu_target_ids(
     db: &sea_orm::DatabaseConnection,
     session_id: UserSessionId,
     expected_user_id: UserId,
     config: &AuthzenEnvConfig,
 ) -> Result<HashSet<TargetId>, ConfigError> {
-    let endpoint = config
-        .search_endpoint
-        .clone()
-        .ok_or(ConfigError::MissingSearchEndpoint)?;
-    let subject = fresh_untargeted_ssh_session_subject(db, session_id, expected_user_id)
-        .await
-        .map_err(|_| ConfigError::MissingMenuIdentity)?
-        .ok_or(ConfigError::MissingMenuIdentity)?;
-    let ids = config
-        .client()?
-        .search_resources(&AuthzenResourceSearchRequest {
-            endpoint,
-            subject: subject.clone(),
-            vocabulary: config.vocabulary.clone(),
-            page_limit: SEARCH_PAGE_LIMIT,
-            max_pages: SEARCH_MAX_PAGES,
-            max_results: SEARCH_MAX_RESULTS,
-        })
-        .await
-        .map_err(|_| ConfigError::SearchFailed)?;
+    search_menu_target_ids_with_candidates(db, session_id, expected_user_id, config, &[]).await
+}
+
+async fn search_menu_target_ids_with_candidates(
+    db: &sea_orm::DatabaseConnection,
+    session_id: UserSessionId,
+    expected_user_id: UserId,
+    config: &AuthzenEnvConfig,
+    candidate_ids: &[TargetId],
+) -> Result<HashSet<TargetId>, ConfigError> {
+    if config.search_endpoint.is_none() && config.evaluations_endpoint.is_none() {
+        return Err(ConfigError::MissingSearchEndpoint);
+    }
+    let approval_ttl = warpgate_core::approvals::authzen::resolve_approval_ttl()
+        .map_err(|_| ConfigError::MissingMenuIdentity)?;
+    let subject = fresh_protocol_authzen_subject_with_ttl(
+        db,
+        session_id,
+        "",
+        Protocol::Ssh,
+        expected_user_id,
+        Some(approval_ttl),
+    )
+    .await
+    .map_err(|_| ConfigError::MissingMenuIdentity)?
+    .ok_or(ConfigError::MissingMenuIdentity)?;
+    let parsed_ids: HashSet<TargetId> = if let Some(endpoint) = config.search_endpoint.clone() {
+        let ids = config
+            .client()?
+            .search_resources(&AuthzenResourceSearchRequest {
+                endpoint,
+                subject: subject.clone(),
+                vocabulary: config.vocabulary.clone(),
+                page_limit: SEARCH_PAGE_LIMIT,
+                max_pages: SEARCH_MAX_PAGES,
+                max_results: SEARCH_MAX_RESULTS,
+            })
+            .await
+            .map_err(|_| ConfigError::SearchFailed)?;
+        ids.into_iter()
+            .map(|id| {
+                id.parse::<Uuid>()
+                    .map(TargetId)
+                    .map_err(|_| ConfigError::InvalidSearchTargetId)
+            })
+            .collect::<Result<HashSet<_>, _>>()?
+    } else if let Some(endpoint) = config.evaluations_endpoint.clone() {
+        let resources = candidate_ids
+            .iter()
+            .map(|id| AuthzenTargetResource {
+                target_id: id.0,
+                protocol: Protocol::Ssh,
+            })
+            .collect();
+        let ids = config
+            .client()?
+            .evaluate_batch(&AuthzenBatchEvaluationsRequest {
+                endpoint,
+                subject: subject.clone(),
+                vocabulary: config.vocabulary.clone(),
+                resources,
+            })
+            .await
+            .map_err(|_| ConfigError::SearchFailed)?;
+        ids.into_iter().map(TargetId).collect()
+    } else {
+        return Err(ConfigError::MissingSearchEndpoint);
+    };
 
     // Re-read only after every page has arrived, rejecting expiry, row
     // replacement, session/user changes and claim changes during pagination.
-    let fresh = fresh_untargeted_ssh_session_subject(db, session_id, expected_user_id)
-        .await
-        .map_err(|_| ConfigError::ChangedMenuIdentity)?;
+    let fresh = fresh_protocol_authzen_subject_with_ttl(
+        db,
+        session_id,
+        "",
+        Protocol::Ssh,
+        expected_user_id,
+        Some(approval_ttl),
+    )
+    .await
+    .map_err(|_| ConfigError::ChangedMenuIdentity)?;
     if fresh.as_ref() != Some(&subject) {
         return Err(ConfigError::ChangedMenuIdentity);
     }
-    ids.into_iter()
-        .map(|id| {
-            id.parse::<Uuid>()
-                .map(TargetId)
-                .map_err(|_| ConfigError::InvalidSearchTargetId)
-        })
-        .collect()
+    Ok(parsed_ids)
 }
 
 /// `true` means AuthZEN is unconfigured or explicitly allowed the dial.
@@ -207,10 +256,19 @@ async fn evaluate_menu_with_config(
     expected_user_id: UserId,
     config: &AuthzenEnvConfig,
 ) -> Result<bool, &'static str> {
-    let subject = fresh_untargeted_ssh_session_subject(db, session_id, expected_user_id)
-        .await
-        .map_err(|_| "approval snapshot lookup failed")?
-        .ok_or("approval snapshot unavailable")?;
+    let approval_ttl = warpgate_core::approvals::authzen::resolve_approval_ttl()
+        .map_err(|_| "invalid AuthZEN approval TTL")?;
+    let subject = fresh_protocol_authzen_subject_with_ttl(
+        db,
+        session_id,
+        "",
+        Protocol::Ssh,
+        expected_user_id,
+        Some(approval_ttl),
+    )
+    .await
+    .map_err(|_| "approval snapshot lookup failed")?
+    .ok_or("approval snapshot unavailable")?;
     let allowed = config
         .client()
         .map_err(|_| "invalid client configuration")?
@@ -225,9 +283,16 @@ async fn evaluate_menu_with_config(
     if !allowed {
         return Ok(false);
     }
-    let fresh = fresh_untargeted_ssh_session_subject(db, session_id, expected_user_id)
-        .await
-        .map_err(|_| "approval snapshot recheck failed")?;
+    let fresh = fresh_protocol_authzen_subject_with_ttl(
+        db,
+        session_id,
+        "",
+        Protocol::Ssh,
+        expected_user_id,
+        Some(approval_ttl),
+    )
+    .await
+    .map_err(|_| "approval snapshot recheck failed")?;
     Ok(fresh.as_ref() == Some(&subject))
 }
 
@@ -236,7 +301,9 @@ async fn evaluate_menu_with_config(
 pub fn allows_untargeted_login() -> bool {
     match load_config() {
         Ok(None) => true,
-        Ok(Some(config)) => config.search_endpoint.is_some(),
+        Ok(Some(config)) => {
+            config.search_endpoint.is_some() || config.evaluations_endpoint.is_some()
+        }
         Err(_) => false,
     }
 }
@@ -261,7 +328,7 @@ pub fn allows_browser_clients() -> bool {
 /// OIDC claim snapshot while still re-evaluating the PDP on every dial.
 /// Malformed or incomplete configurations fail closed (`false`).
 pub fn allows_remembered_web_approval() -> bool {
-    !matches!(load_config(), Err(_))
+    load_config().is_ok()
 }
 
 fn unsupported_path_allowed(config: Result<Option<AuthzenEnvConfig>, ConfigError>) -> bool {
@@ -666,6 +733,8 @@ mod tests {
         let config = AuthzenEnvConfig {
             endpoint: Url::parse(&format!("http://{address}/evaluation")).unwrap(),
             search_endpoint: None,
+            evaluations_endpoint: None,
+            auth_scheme: warpgate_common::AuthzenAuthScheme::Bearer,
             bearer: "test".into(),
             model: None,
             vocabulary: AuthzenTargetVocabulary::new("connect", "target").unwrap(),
@@ -743,6 +812,8 @@ mod tests {
         let unreachable = AuthzenEnvConfig {
             endpoint: Url::parse("http://127.0.0.1:1/evaluation").unwrap(),
             search_endpoint: None,
+            evaluations_endpoint: None,
+            auth_scheme: warpgate_common::AuthzenAuthScheme::Bearer,
             bearer: "secret".into(),
             model: None,
             vocabulary: AuthzenTargetVocabulary::new("connect", "target").unwrap(),
@@ -762,6 +833,8 @@ mod tests {
         let unreachable = AuthzenEnvConfig {
             endpoint: Url::parse("http://127.0.0.1:1/evaluation").unwrap(),
             search_endpoint: None,
+            evaluations_endpoint: None,
+            auth_scheme: warpgate_common::AuthzenAuthScheme::Bearer,
             bearer: "secret".into(),
             model: None,
             vocabulary: AuthzenTargetVocabulary::new("connect", "target").unwrap(),
@@ -781,6 +854,8 @@ mod tests {
         let unreachable = AuthzenEnvConfig {
             endpoint: Url::parse("http://127.0.0.1:1/evaluation").unwrap(),
             search_endpoint: None,
+            evaluations_endpoint: None,
+            auth_scheme: warpgate_common::AuthzenAuthScheme::Bearer,
             bearer: "secret".into(),
             model: None,
             vocabulary: AuthzenTargetVocabulary::new("connect", "target").unwrap(),
@@ -816,6 +891,8 @@ mod tests {
         AuthzenEnvConfig {
             endpoint: endpoint.clone(),
             search_endpoint: Some(endpoint),
+            evaluations_endpoint: None,
+            auth_scheme: warpgate_common::AuthzenAuthScheme::Bearer,
             bearer: "menu-secret".into(),
             model: None,
             vocabulary: AuthzenTargetVocabulary::new("connect", "target").unwrap(),
@@ -905,9 +982,12 @@ mod tests {
         assert_eq!(bodies[1]["page"]["token"], "next");
 
         let unreachable = menu_config(Url::parse("http://127.0.0.1:1/search").unwrap());
+        // A second untargeted SSH session for the same user within TTL reuses
+        // the recent approval's OIDC claims and still re-evaluates the PDP
+        // (failing closed when the PDP is unreachable).
         assert!(matches!(
             search_menu_target_ids(&db, UserSessionId(Uuid::new_v4()), user_id, &unreachable).await,
-            Err(ConfigError::MissingMenuIdentity)
+            Err(ConfigError::SearchFailed)
         ));
         assert!(matches!(
             search_menu_target_ids(&db, session_id, UserId(Uuid::new_v4()), &unreachable).await,
@@ -923,6 +1003,8 @@ mod tests {
         let config_without_search = AuthzenEnvConfig {
             endpoint: Url::parse("http://127.0.0.1:1/evaluation").unwrap(),
             search_endpoint: None,
+            evaluations_endpoint: None,
+            auth_scheme: warpgate_common::AuthzenAuthScheme::Bearer,
             bearer: "menu-secret".into(),
             model: None,
             vocabulary: AuthzenTargetVocabulary::new("connect", "target").unwrap(),
