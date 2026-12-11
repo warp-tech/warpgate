@@ -268,10 +268,6 @@ pub enum AuthzenClientError {
     PageLimitExceeded(usize),
     #[error("AuthZEN Resource Search exceeded the {0}-result limit")]
     ResultLimitExceeded(usize),
-    #[error(
-        "AuthZEN Resource Search returned {actual} results, exceeding the requested page limit of {limit}"
-    )]
-    SearchPageTooLarge { limit: u64, actual: usize },
 }
 
 /// AuthZEN implementation of the protocol-neutral target decision service.
@@ -465,13 +461,11 @@ impl AuthzenClient {
                 });
             }
 
-            if u64::try_from(page.results.len()).map_or(true, |length| length > search.page_limit) {
-                return Err(AuthzenClientError::SearchPageTooLarge {
-                    limit: search.page_limit,
-                    actual: page.results.len(),
-                });
-            }
-
+            // Note: `page.limit` is treated as a pagination hint because some
+            // AuthZEN PDPs (such as OpenFGA v1.23) ignore `page.limit` and
+            // return all matching objects in a single response. Total results
+            // remain strictly bounded by `search.max_results` and
+            // `MAX_RESPONSE_BODY_BYTES`.
             received_results = received_results
                 .checked_add(page.results.len())
                 .ok_or(AuthzenClientError::ResultLimitExceeded(search.max_results))?;
@@ -1682,16 +1676,14 @@ mod tests {
             Err(AuthzenClientError::InvalidSearchConfiguration(_))
         ));
 
+        // PDPs that ignore `page.limit` (e.g. OpenFGA returning > page_limit in
+        // a single page) are accepted as long as `max_results` and response
+        // size bounds are respected.
         let body = r#"{"results":[{"type":"asset","id":"a"},{"type":"asset","id":"b"},{"type":"asset","id":"c"}]}"#;
         let (endpoint, requests) = search_server(vec![response(body)]).await;
         let client = AuthzenClient::new(endpoint.clone(), TOKEN, timeouts()).unwrap();
-        assert!(matches!(
-            client.search_resources(&search(endpoint)).await,
-            Err(AuthzenClientError::SearchPageTooLarge {
-                limit: 2,
-                actual: 3
-            })
-        ));
+        let ids = client.search_resources(&search(endpoint)).await.unwrap();
+        assert_eq!(ids, vec!["a", "b", "c"]);
         assert_eq!(requests.await.unwrap().len(), 1);
 
         let oversized = "x".repeat(MAX_RESPONSE_BODY_BYTES + 1);
