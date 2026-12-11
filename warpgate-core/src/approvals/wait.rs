@@ -5,7 +5,7 @@ use sea_orm::sea_query::IntoCondition;
 use time::OffsetDateTime;
 use tracing::warn;
 use warpgate_common::auth::ApprovalKind;
-use warpgate_common::{NodeId, UserSessionId, WarpgateError};
+use warpgate_common::{NodeId, UserId, UserSessionId, WarpgateError};
 use warpgate_db_entities::SessionApprovalRequest::{
     self, Advertised, ApprovalActor, close_request, mark_consumed, upsert_request,
 };
@@ -239,6 +239,142 @@ pub async fn record_decision(
             &actor,
             matches!(decision, ApprovalDecision::Approved(_)),
         );
+    }
+    Ok(recorded)
+}
+
+/// Records a self-decision only if the pending request still belongs to the
+/// authenticated user ID at the instant the database transition is applied.
+pub async fn record_self_decision(
+    db: &DatabaseConnection,
+    session_id: UserSessionId,
+    kind: ApprovalKind,
+    target: &str,
+    decision: ApprovalDecision,
+    actor: ApprovalActor,
+    expected_user_id: UserId,
+) -> Result<bool, WarpgateError> {
+    use SessionApprovalRequest::ApprovalRequestStatus;
+
+    let (status, scope) = match decision {
+        ApprovalDecision::Approved(scope) => (ApprovalRequestStatus::Approved, Some(scope)),
+        ApprovalDecision::Rejected => (ApprovalRequestStatus::Rejected, None),
+    };
+    let Some(row) = find_row(db, session_id, kind, target)
+        .await?
+        .filter(|row| row.status == ApprovalRequestStatus::Pending)
+    else {
+        return Ok(false);
+    };
+    let recorded = SessionApprovalRequest::settle_request_as_owner(
+        db,
+        &row,
+        status,
+        scope,
+        &actor,
+        expected_user_id,
+    )
+    .await?;
+    if recorded {
+        emit_resolved_event(
+            &row,
+            &actor,
+            matches!(decision, ApprovalDecision::Approved(_)),
+        );
+    }
+    Ok(recorded)
+}
+
+/// Records a decision with claims that came from the verified browser SSO
+/// callback. Expired projections are intentionally discarded while the
+/// approval itself remains valid, preserving existing authentication flows.
+#[allow(clippy::too_many_arguments)]
+pub async fn record_decision_with_oidc_claims(
+    db: &DatabaseConnection,
+    session_id: UserSessionId,
+    kind: ApprovalKind,
+    target: &str,
+    decision: ApprovalDecision,
+    actor: ApprovalActor,
+    claims: &warpgate_sso::VerifiedOidcClaims,
+    expected_user_id: UserId,
+) -> Result<bool, WarpgateError> {
+    use SessionApprovalRequest::ApprovalRequestStatus;
+
+    let (status, scope) = match decision {
+        ApprovalDecision::Approved(scope) => (ApprovalRequestStatus::Approved, Some(scope)),
+        ApprovalDecision::Rejected => {
+            return record_self_decision(
+                db,
+                session_id,
+                kind,
+                target,
+                decision,
+                actor,
+                expected_user_id,
+            )
+            .await;
+        }
+    };
+    let Ok(expires_at) = time::OffsetDateTime::from_unix_timestamp(claims.expires_at()) else {
+        return record_self_decision(
+            db,
+            session_id,
+            kind,
+            target,
+            decision,
+            actor,
+            expected_user_id,
+        )
+        .await;
+    };
+    if expires_at <= time::OffsetDateTime::now_utc() {
+        return record_self_decision(
+            db,
+            session_id,
+            kind,
+            target,
+            decision,
+            actor,
+            expected_user_id,
+        )
+        .await;
+    }
+    let Some(groups) = claims.groups() else {
+        // Approval still works, but an authorization snapshot is deliberately
+        // not persisted when the configured ID-token claim is absent/malformed.
+        return record_self_decision(
+            db,
+            session_id,
+            kind,
+            target,
+            decision,
+            actor,
+            expected_user_id,
+        )
+        .await;
+    };
+    let Some(row) = find_row(db, session_id, kind, target)
+        .await?
+        .filter(|row| row.status == ApprovalRequestStatus::Pending)
+    else {
+        return Ok(false);
+    };
+    let recorded = SessionApprovalRequest::settle_request_with_oidc_claims(
+        db,
+        &row,
+        status,
+        scope,
+        &actor,
+        claims.issuer().to_owned(),
+        claims.subject().to_owned(),
+        groups.to_vec(),
+        expires_at,
+        expected_user_id,
+    )
+    .await?;
+    if recorded {
+        emit_resolved_event(&row, &actor, true);
     }
     Ok(recorded)
 }

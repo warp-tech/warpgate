@@ -3,8 +3,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use sea_orm::ActiveValue::Set;
-use sea_orm::sea_query::IntoCondition;
-use sea_orm::{Database, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::sea_query::{Expr, IntoCondition};
+use sea_orm::{ColumnTrait, Database, DatabaseConnection, EntityTrait, QueryFilter};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use warpgate_common::auth::{
@@ -134,6 +134,579 @@ async fn approve_with_scope(
     )
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn self_decision_rejects_a_different_authenticated_user_id() {
+    let db = migrated_db().await;
+    let mut subject = plain_subject("prod");
+    subject.kind = ApprovalKind::User;
+    advertise_row(&db, subject.session_id, &subject).await;
+    let other_user = UserId(Uuid::new_v4());
+
+    assert!(
+        !super::wait::record_self_decision(
+            &db,
+            subject.session_id,
+            ApprovalKind::User,
+            "prod",
+            ApprovalDecision::Approved(ApprovalScope::Once),
+            ApprovalActor {
+                username: Some(subject.user_info.username.clone()),
+                user_id: other_user,
+            },
+            other_user,
+        )
+        .await
+        .unwrap()
+    );
+    let row = find_question(
+        &db,
+        SessionApprovalRequest::Key::new(subject.session_id, ApprovalKind::User, "prod"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        row.status,
+        SessionApprovalRequest::ApprovalRequestStatus::Pending
+    );
+    assert!(row.resolved_by_user_id.is_none());
+}
+
+#[tokio::test]
+async fn self_decision_ownership_predicate_closes_refresh_race() {
+    let db = migrated_db().await;
+    let mut subject = plain_subject("prod");
+    subject.kind = ApprovalKind::User;
+    advertise_row(&db, subject.session_id, &subject).await;
+    let stale = find_question(
+        &db,
+        SessionApprovalRequest::Key::new(subject.session_id, ApprovalKind::User, "prod"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let replacement_user = UserId(Uuid::new_v4());
+    SessionApprovalRequest::Entity::update_many()
+        .col_expr(
+            SessionApprovalRequest::Column::UserId,
+            Expr::value(replacement_user),
+        )
+        .filter(SessionApprovalRequest::Column::SessionId.eq(subject.session_id))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    assert!(
+        !SessionApprovalRequest::settle_request_as_owner(
+            &db,
+            &stale,
+            SessionApprovalRequest::ApprovalRequestStatus::Approved,
+            Some(ApprovalScope::Once),
+            &ApprovalActor {
+                username: Some(subject.user_info.username.clone()),
+                user_id: subject.user_info.id,
+            },
+            subject.user_info.id,
+        )
+        .await
+        .unwrap()
+    );
+    let row = find_question(
+        &db,
+        SessionApprovalRequest::Key::new(subject.session_id, ApprovalKind::User, "prod"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(row.user_id, replacement_user);
+    assert_eq!(
+        row.status,
+        SessionApprovalRequest::ApprovalRequestStatus::Pending
+    );
+    assert!(row.resolved_by_user_id.is_none());
+}
+
+#[tokio::test]
+async fn verified_oidc_claims_are_bound_only_to_the_decided_approval_row() {
+    let db = migrated_db().await;
+    let mut subject = plain_subject("prod");
+    subject.kind = ApprovalKind::User;
+    let bound_session = subject.session_id;
+    advertise_row(&db, bound_session, &subject).await;
+
+    let other_session = UserSessionId(Uuid::new_v4());
+    advertise_row(&db, other_session, &subject).await;
+    let expires_at =
+        OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp() + 60)
+            .unwrap();
+    let claims: warpgate_sso::VerifiedOidcClaims = serde_json::from_value(serde_json::json!({
+        "issuer": "https://idp.example",
+        "subject": "alice-idp",
+        "groups": ["ops"],
+        "expires_at": expires_at.unix_timestamp(),
+    }))
+    .unwrap();
+
+    assert!(
+        super::wait::record_decision_with_oidc_claims(
+            &db,
+            bound_session,
+            ApprovalKind::User,
+            "prod",
+            ApprovalDecision::Approved(ApprovalScope::Once),
+            admin_actor(),
+            &claims,
+            subject.user_info.id,
+        )
+        .await
+        .unwrap()
+    );
+
+    let bound = find_question(
+        &db,
+        SessionApprovalRequest::Key::new(bound_session, ApprovalKind::User, "prod"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(bound.oidc_issuer.as_deref(), Some("https://idp.example"));
+    assert_eq!(bound.oidc_subject.as_deref(), Some("alice-idp"));
+    assert_eq!(bound.oidc_groups, Some(serde_json::json!(["ops"])));
+    assert_eq!(bound.oidc_expires_at, Some(expires_at));
+
+    let other = find_question(
+        &db,
+        SessionApprovalRequest::Key::new(other_session, ApprovalKind::User, "prod"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(other.oidc_issuer.is_none());
+    assert_eq!(
+        other.status,
+        SessionApprovalRequest::ApprovalRequestStatus::Pending
+    );
+}
+
+#[tokio::test]
+async fn expired_oidc_claims_do_not_propagate_but_approval_still_works() {
+    let db = migrated_db().await;
+    let mut subject = plain_subject("prod");
+    subject.kind = ApprovalKind::User;
+    advertise_row(&db, subject.session_id, &subject).await;
+    let claims: warpgate_sso::VerifiedOidcClaims = serde_json::from_value(serde_json::json!({
+        "issuer": "https://idp.example",
+        "subject": "alice-idp",
+        "groups": ["ops"],
+        "expires_at": OffsetDateTime::now_utc().unix_timestamp() - 1,
+    }))
+    .unwrap();
+
+    assert!(
+        super::wait::record_decision_with_oidc_claims(
+            &db,
+            subject.session_id,
+            ApprovalKind::User,
+            "prod",
+            ApprovalDecision::Approved(ApprovalScope::Once),
+            admin_actor(),
+            &claims,
+            subject.user_info.id,
+        )
+        .await
+        .unwrap()
+    );
+    let row = find_question(
+        &db,
+        SessionApprovalRequest::Key::new(subject.session_id, ApprovalKind::User, "prod"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        row.status,
+        SessionApprovalRequest::ApprovalRequestStatus::Approved
+    );
+    assert!(row.oidc_issuer.is_none());
+    assert!(row.oidc_expires_at.is_none());
+}
+
+#[tokio::test]
+async fn missing_id_token_groups_do_not_create_an_authzen_snapshot() {
+    let db = migrated_db().await;
+    let mut subject = plain_subject("prod");
+    subject.kind = ApprovalKind::User;
+    advertise_row(&db, subject.session_id, &subject).await;
+    let claims: warpgate_sso::VerifiedOidcClaims = serde_json::from_value(serde_json::json!({
+        "issuer": "https://idp.example",
+        "subject": "alice-idp",
+        "expires_at": OffsetDateTime::now_utc().unix_timestamp() + 60,
+    }))
+    .unwrap();
+
+    assert!(
+        super::wait::record_decision_with_oidc_claims(
+            &db,
+            subject.session_id,
+            ApprovalKind::User,
+            "prod",
+            ApprovalDecision::Approved(ApprovalScope::Once),
+            admin_actor(),
+            &claims,
+            subject.user_info.id,
+        )
+        .await
+        .unwrap()
+    );
+    let row = find_question(
+        &db,
+        SessionApprovalRequest::Key::new(subject.session_id, ApprovalKind::User, "prod"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        row.status,
+        SessionApprovalRequest::ApprovalRequestStatus::Approved
+    );
+    assert!(row.oidc_issuer.is_none());
+    assert!(row.oidc_groups.is_none());
+    mark_consumed(
+        &db,
+        SessionApprovalRequest::Key::new(subject.session_id, ApprovalKind::User, "prod"),
+    )
+    .await
+    .unwrap();
+    assert!(
+        fresh_ssh_authzen_subject(&db, subject.session_id, "prod", subject.user_info.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn authzen_snapshot_requires_the_exact_consumed_ssh_web_approval() {
+    let db = migrated_db().await;
+    let mut subject = plain_subject("prod");
+    subject.kind = ApprovalKind::User;
+    advertise_row(&db, subject.session_id, &subject).await;
+    let claims: warpgate_sso::VerifiedOidcClaims = serde_json::from_value(serde_json::json!({
+        "issuer": "https://idp.example",
+        "subject": "alice-idp",
+        "groups": ["ops"],
+        "expires_at": OffsetDateTime::now_utc().unix_timestamp() + 60,
+    }))
+    .unwrap();
+    assert!(
+        super::wait::record_decision_with_oidc_claims(
+            &db,
+            subject.session_id,
+            ApprovalKind::User,
+            "prod",
+            ApprovalDecision::Approved(ApprovalScope::Once),
+            admin_actor(),
+            &claims,
+            subject.user_info.id,
+        )
+        .await
+        .unwrap()
+    );
+
+    // A recorded-but-not-consumed browser decision did not admit this SSH flow.
+    assert!(
+        fresh_ssh_authzen_subject(&db, subject.session_id, "prod", subject.user_info.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    mark_consumed(
+        &db,
+        SessionApprovalRequest::Key::new(subject.session_id, ApprovalKind::User, "prod"),
+    )
+    .await
+    .unwrap();
+
+    let snapshot = fresh_ssh_authzen_subject(&db, subject.session_id, "prod", subject.user_info.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.issuer, "https://idp.example");
+    assert_eq!(snapshot.sub, "alice-idp");
+    assert_eq!(snapshot.groups, ["ops"]);
+    assert!(
+        fresh_ssh_authzen_subject(&db, subject.session_id, "prod", UserId(Uuid::new_v4()),)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fresh_ssh_authzen_subject(
+            &db,
+            subject.session_id,
+            "other-target",
+            subject.user_info.id,
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        fresh_ssh_authzen_subject(
+            &db,
+            UserSessionId(Uuid::new_v4()),
+            "prod",
+            subject.user_info.id,
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+
+    let ticket_id = seed_ticket(&db, Some(1), None).await;
+    SessionApprovalRequest::Entity::update_many()
+        .col_expr(
+            SessionApprovalRequest::Column::TicketId,
+            Expr::value(Some(ticket_id)),
+        )
+        .filter(SessionApprovalRequest::Column::SessionId.eq(subject.session_id))
+        .exec(&db)
+        .await
+        .unwrap();
+    assert!(
+        fresh_ssh_authzen_subject(&db, subject.session_id, "prod", subject.user_info.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    SessionApprovalRequest::Entity::update_many()
+        .col_expr(
+            SessionApprovalRequest::Column::TicketId,
+            Expr::value(Option::<Uuid>::None),
+        )
+        .filter(SessionApprovalRequest::Column::SessionId.eq(subject.session_id))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    SessionApprovalRequest::Entity::update_many()
+        .col_expr(
+            SessionApprovalRequest::Column::OidcExpiresAt,
+            Expr::value(OffsetDateTime::now_utc() - time::Duration::seconds(1)),
+        )
+        .filter(SessionApprovalRequest::Column::SessionId.eq(subject.session_id))
+        .exec(&db)
+        .await
+        .unwrap();
+    assert!(
+        fresh_ssh_authzen_subject(&db, subject.session_id, "prod", subject.user_info.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+async fn consumed_untargeted_ssh_approval(
+    db: &DatabaseConnection,
+    target: &str,
+) -> (UserSessionId, UserId, OffsetDateTime) {
+    let mut subject = plain_subject(target);
+    subject.kind = ApprovalKind::User;
+    advertise_row(db, subject.session_id, &subject).await;
+    let expires_at = OffsetDateTime::now_utc() + time::Duration::minutes(1);
+    let claims: warpgate_sso::VerifiedOidcClaims = serde_json::from_value(serde_json::json!({
+        "issuer": "https://idp.example",
+        "subject": "alice-idp",
+        "groups": ["ops"],
+        "expires_at": expires_at.unix_timestamp(),
+    }))
+    .unwrap();
+    assert!(
+        super::wait::record_decision_with_oidc_claims(
+            db,
+            subject.session_id,
+            ApprovalKind::User,
+            target,
+            ApprovalDecision::Approved(ApprovalScope::Once),
+            admin_actor(),
+            &claims,
+            subject.user_info.id,
+        )
+        .await
+        .unwrap()
+    );
+    mark_consumed(
+        db,
+        SessionApprovalRequest::Key::new(subject.session_id, ApprovalKind::User, target),
+    )
+    .await
+    .unwrap();
+    (subject.session_id, subject.user_info.id, expires_at)
+}
+
+#[tokio::test]
+async fn fresh_untargeted_ssh_session_subject_returns_exact_consumed_approval() {
+    let db = migrated_db().await;
+    let (session_id, user_id, _) = consumed_untargeted_ssh_approval(&db, "").await;
+
+    let snapshot = fresh_untargeted_ssh_session_subject(&db, session_id, user_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.issuer, "https://idp.example");
+    assert_eq!(snapshot.sub, "alice-idp");
+    assert_eq!(snapshot.groups, ["ops"]);
+}
+
+#[tokio::test]
+async fn fresh_untargeted_ssh_session_subject_rejects_wrong_identity() {
+    let db = migrated_db().await;
+    let (session_id, _, _) = consumed_untargeted_ssh_approval(&db, "").await;
+
+    assert!(
+        fresh_untargeted_ssh_session_subject(&db, session_id, UserId(Uuid::new_v4()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn fresh_untargeted_ssh_session_subject_rejects_wrong_target() {
+    let db = migrated_db().await;
+    let (session_id, user_id, _) = consumed_untargeted_ssh_approval(&db, "prod").await;
+
+    assert!(
+        fresh_untargeted_ssh_session_subject(&db, session_id, user_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn fresh_untargeted_ssh_session_subject_rejects_wrong_protocol() {
+    use SessionApprovalRequest::Column;
+
+    let db = migrated_db().await;
+    let (session_id, user_id, _) = consumed_untargeted_ssh_approval(&db, "").await;
+    SessionApprovalRequest::Entity::update_many()
+        .col_expr(Column::Protocol, Expr::value(Protocol::Http.to_string()))
+        .filter(Column::SessionId.eq(session_id))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    assert!(
+        fresh_untargeted_ssh_session_subject(&db, session_id, user_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn fresh_untargeted_ssh_session_subject_rejects_wrong_approval_kind() {
+    use SessionApprovalRequest::{ApprovalRequestStatus, Column};
+
+    let db = migrated_db().await;
+    let subject = plain_subject("");
+    advertise_row(&db, subject.session_id, &subject).await;
+    SessionApprovalRequest::Entity::update_many()
+        .col_expr(Column::Status, Expr::value(ApprovalRequestStatus::Approved))
+        .col_expr(Column::ConsumedAt, Expr::value(OffsetDateTime::now_utc()))
+        .col_expr(Column::OidcIssuer, Expr::value("https://idp.example"))
+        .col_expr(Column::OidcSubject, Expr::value("alice-idp"))
+        .col_expr(Column::OidcGroups, Expr::value(serde_json::json!(["ops"])))
+        .col_expr(
+            Column::OidcExpiresAt,
+            Expr::value(OffsetDateTime::now_utc() + time::Duration::minutes(1)),
+        )
+        .filter(Column::SessionId.eq(subject.session_id))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    assert!(
+        fresh_untargeted_ssh_session_subject(&db, subject.session_id, subject.user_info.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn fresh_untargeted_ssh_session_subject_rejects_unconsumed_approval() {
+    use SessionApprovalRequest::Column;
+
+    let db = migrated_db().await;
+    let (session_id, user_id, _) = consumed_untargeted_ssh_approval(&db, "").await;
+    SessionApprovalRequest::Entity::update_many()
+        .col_expr(
+            Column::ConsumedAt,
+            Expr::value(Option::<OffsetDateTime>::None),
+        )
+        .filter(Column::SessionId.eq(session_id))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    assert!(
+        fresh_untargeted_ssh_session_subject(&db, session_id, user_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn fresh_untargeted_ssh_session_subject_rejects_malformed_group_json() {
+    use SessionApprovalRequest::Column;
+
+    let db = migrated_db().await;
+    let (session_id, user_id, _) = consumed_untargeted_ssh_approval(&db, "").await;
+    SessionApprovalRequest::Entity::update_many()
+        .col_expr(
+            Column::OidcGroups,
+            Expr::value(serde_json::json!({"ops": true})),
+        )
+        .filter(Column::SessionId.eq(session_id))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    assert!(
+        fresh_untargeted_ssh_session_subject(&db, session_id, user_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn fresh_untargeted_ssh_session_subject_rejects_expired_approval() {
+    use SessionApprovalRequest::Column;
+
+    let db = migrated_db().await;
+    let (session_id, user_id, _) = consumed_untargeted_ssh_approval(&db, "").await;
+    SessionApprovalRequest::Entity::update_many()
+        .col_expr(
+            Column::OidcExpiresAt,
+            Expr::value(OffsetDateTime::now_utc() - time::Duration::seconds(1)),
+        )
+        .filter(Column::SessionId.eq(session_id))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    assert!(
+        fresh_untargeted_ssh_session_subject(&db, session_id, user_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 async fn status_of(
