@@ -9,6 +9,7 @@
         ModalFooter,
         ModalHeader,
     } from '@sveltestrap/sveltestrap'
+    import AuthorizationModeBanner from 'admin/lib/AuthorizationModeBanner.svelte'
     import {
         api,
         PostQuantumTargetProtocol,
@@ -467,47 +468,51 @@
                             title="Roles"
                             bodyTitle="Allow access for roles"
                         >
-                            <OnboardingHint>
-                                Decide which users can access this target. Each
-                                role can correspond to multiple users. Tick
-                                <em>admin</em>
-                                here to give yourself access.
-                            </OnboardingHint>
-                            <Loadable promise={loadRolesPromise}>
-                                {#snippet children(roles)}
-                                    <div
-                                        class="list-group list-group-flush mb-3"
-                                    >
-                                        {#each roles as role (role.id)}
-                                            <label
-                                                for="role-{role.id}"
-                                                class="list-group-item list-group-item-action d-flex align-items-center"
-                                            >
-                                                <Input
-                                                    id="role-{role.id}"
-                                                    class="mb-0 me-2"
-                                                    type="switch"
-                                                    disabled={!$adminPermissions.targetsEdit}
-                                                    on:change={() =>
-                                                        toggleRole(role)}
-                                                    checked={roleIsAllowed[
-                                                        role.id
-                                                    ]}
-                                                />
-                                                <div>
-                                                    <div>{role.name}</div>
-                                                    {#if role.description}
-                                                        <small
-                                                            class="text-muted"
-                                                            >{role.description}</small
-                                                        >
-                                                    {/if}
-                                                </div>
-                                            </label>
-                                        {/each}
-                                    </div>
-                                {/snippet}
-                            </Loadable>
+                            <AuthorizationModeBanner />
+                            {#if $serverInfo?.authorizationMode !== 'external'}
+                                <OnboardingHint>
+                                    Decide which users can access this target.
+                                    Each role can correspond to multiple users.
+                                    Tick
+                                    <em>admin</em>
+                                    here to give yourself access.
+                                </OnboardingHint>
+                                <Loadable promise={loadRolesPromise}>
+                                    {#snippet children(roles)}
+                                        <div
+                                            class="list-group list-group-flush mb-3"
+                                        >
+                                            {#each roles as role (role.id)}
+                                                <label
+                                                    for="role-{role.id}"
+                                                    class="list-group-item list-group-item-action d-flex align-items-center"
+                                                >
+                                                    <Input
+                                                        id="role-{role.id}"
+                                                        class="mb-0 me-2"
+                                                        type="switch"
+                                                        disabled={!$adminPermissions.targetsEdit}
+                                                        on:change={() =>
+                                                            toggleRole(role)}
+                                                        checked={roleIsAllowed[
+                                                            role.id
+                                                        ]}
+                                                    />
+                                                    <div>
+                                                        <div>{role.name}</div>
+                                                        {#if role.description}
+                                                            <small
+                                                                class="text-muted"
+                                                                >{role.description}</small
+                                                            >
+                                                        {/if}
+                                                    </div>
+                                                </label>
+                                            {/each}
+                                        </div>
+                                    {/snippet}
+                                </Loadable>
+                            {/if}
                         </Section>
 
                         <Section id="network" title="Network">

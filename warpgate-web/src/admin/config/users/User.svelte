@@ -20,6 +20,7 @@
         ModalHeader,
         Tooltip,
     } from '@sveltestrap/sveltestrap'
+    import AuthorizationModeBanner from 'admin/lib/AuthorizationModeBanner.svelte'
     import {
         type AdminRole,
         api,
@@ -388,126 +389,134 @@
                 {/if}
 
                 <Section id="roles" title="Access roles">
-                    <OnboardingHint>
-                        <em>Access roles</em>
-                        decide which targets this user is allowed to access. Add
-                        the same access role to both the user and the target to
-                        grant access.
-                    </OnboardingHint>
+                    <AuthorizationModeBanner />
+                    {#if $serverInfo?.authorizationMode !== 'external'}
+                        <OnboardingHint>
+                            <em>Access roles</em>
+                            decide which targets this user is allowed to access.
+                            Add the same access role to both the user and the
+                            target to grant access.
+                        </OnboardingHint>
 
-                    <div class="list-group list-group-flush">
-                        {#each allRoles as role (role.id)}
-                            {@const activeAssignment = userRoles.find(
-                                ur => ur.id === role.id && ur.isActive,
-                            )}
-                            {@const expiredAssignment = userRoles.find(
-                                ur => ur.id === role.id && ur.isExpired,
-                            )}
-                            {@const isActive = !!activeAssignment}
-                            {@const isExpired =
-                                !!expiredAssignment && !isActive}
-                            {@const assignment =
-                                activeAssignment ?? expiredAssignment}
-                            {@const expiryStatus = assignment
-                                ? getExpiryStatus(assignment)
-                                : null}
-                            <div
-                                class="list-group-item d-flex align-items-center justify-content-between {isExpired
-                                    ? 'opacity-75'
-                                    : ''}"
-                            >
-                                <div class="d-flex align-items-center gap-3">
-                                    <Input
-                                        id="role-{role.id}"
-                                        class="mb-0"
-                                        type="switch"
-                                        on:change={() => toggleRole(role)}
-                                        checked={isActive}
-                                    />
-                                    <div>
-                                        <div
-                                            class="{isExpired
-                                                ? 'text-decoration-line-through text-muted'
-                                                : ''}"
-                                        >
-                                            {role.name}
-                                        </div>
-                                        {#if isActive && activeAssignment}
+                        <div class="list-group list-group-flush">
+                            {#each allRoles as role (role.id)}
+                                {@const activeAssignment = userRoles.find(
+                                    ur => ur.id === role.id && ur.isActive,
+                                )}
+                                {@const expiredAssignment = userRoles.find(
+                                    ur => ur.id === role.id && ur.isExpired,
+                                )}
+                                {@const isActive = !!activeAssignment}
+                                {@const isExpired =
+                                    !!expiredAssignment && !isActive}
+                                {@const assignment =
+                                    activeAssignment ?? expiredAssignment}
+                                {@const expiryStatus = assignment
+                                    ? getExpiryStatus(assignment)
+                                    : null}
+                                <div
+                                    class="list-group-item d-flex align-items-center justify-content-between {isExpired
+                                        ? 'opacity-75'
+                                        : ''}"
+                                >
+                                    <div
+                                        class="d-flex align-items-center gap-3"
+                                    >
+                                        <Input
+                                            id="role-{role.id}"
+                                            class="mb-0"
+                                            type="switch"
+                                            on:change={() => toggleRole(role)}
+                                            checked={isActive}
+                                        />
+                                        <div>
                                             <div
-                                                class="d-flex gap-2 align-items-center flex-wrap"
+                                                class="{isExpired
+                                                    ? 'text-decoration-line-through text-muted'
+                                                    : ''}"
                                             >
-                                                <small
-                                                    class={expiryStatus?.class ??
-                                                        ''}
+                                                {role.name}
+                                            </div>
+                                            {#if isActive && activeAssignment}
+                                                <div
+                                                    class="d-flex gap-2 align-items-center flex-wrap"
                                                 >
-                                                    {expiryStatus?.text ?? ''}
-                                                </small>
-                                                {#if activeAssignment.grantedAt}
                                                     <small
-                                                        class="text-muted"
-                                                        title={new Date(
-                                                            activeAssignment.grantedAt,
-                                                        ).toLocaleString()}
+                                                        class={expiryStatus?.class ??
+                                                            ''}
                                                     >
-                                                        &bull;
-                                                        <RelativeDate
-                                                            date={new Date(
+                                                        {expiryStatus?.text ??
+                                                            ''}
+                                                    </small>
+                                                    {#if activeAssignment.grantedAt}
+                                                        <small
+                                                            class="text-muted"
+                                                            title={new Date(
                                                                 activeAssignment.grantedAt,
-                                                            )}
-                                                        />
+                                                            ).toLocaleString()}
+                                                        >
+                                                            &bull;
+                                                            <RelativeDate
+                                                                date={new Date(
+                                                                    activeAssignment.grantedAt,
+                                                                )}
+                                                            />
+                                                        </small>
+                                                    {/if}
+                                                </div>
+                                            {:else if isExpired &&
+                                                expiredAssignment}
+                                                <div
+                                                    class="d-flex gap-2 align-items-center flex-wrap"
+                                                >
+                                                    <small class="text-danger">
+                                                        <span
+                                                            class="badge bg-danger bg-opacity-10 text-danger"
+                                                        >
+                                                            Expired
+                                                        </span>
                                                     </small>
-                                                {/if}
-                                            </div>
-                                        {:else if isExpired &&
-                                            expiredAssignment}
-                                            <div
-                                                class="d-flex gap-2 align-items-center flex-wrap"
+                                                    {#if expiredAssignment.expiresAt}
+                                                        <small
+                                                            class="text-muted"
+                                                        >
+                                                            <RelativeDate
+                                                                date={expiredAssignment.expiresAt}
+                                                            />
+                                                        </small>
+                                                    {/if}
+                                                </div>
+                                            {:else if role.description}
+                                                <small class="text-muted"
+                                                    >{role.description}</small
+                                                >
+                                            {/if}
+                                        </div>
+                                    </div>
+                                    <div class="d-flex gap-2">
+                                        {#if isActive && activeAssignment}
+                                            <Button
+                                                id="options-button-{role.id}"
+                                                color="link"
+                                                on:click={() =>
+                                                    openExpiryModal(
+                                                        activeAssignment,
+                                                    )}
                                             >
-                                                <small class="text-danger">
-                                                    <span
-                                                        class="badge bg-danger bg-opacity-10 text-danger"
-                                                    >
-                                                        Expired
-                                                    </span>
-                                                </small>
-                                                {#if expiredAssignment.expiresAt}
-                                                    <small class="text-muted">
-                                                        <RelativeDate
-                                                            date={expiredAssignment.expiresAt}
-                                                        />
-                                                    </small>
-                                                {/if}
-                                            </div>
-                                        {:else if role.description}
-                                            <small class="text-muted"
-                                                >{role.description}</small
+                                                <Fa icon={faWrench} />
+                                            </Button>
+                                            <Tooltip
+                                                target="options-button-{role.id}"
+                                                delay="500"
                                             >
+                                                Options
+                                            </Tooltip>
                                         {/if}
                                     </div>
                                 </div>
-                                <div class="d-flex gap-2">
-                                    {#if isActive && activeAssignment}
-                                        <Button
-                                            id="options-button-{role.id}"
-                                            color="link"
-                                            on:click={() =>
-                                                openExpiryModal(
-                                                    activeAssignment,
-                                                )}
-                                        >
-                                            <Fa icon={faWrench} />
-                                        </Button>
-                                        <Tooltip
-                                            target="options-button-{role.id}"
-                                            delay="500"
-                                        >
-                                            Options
-                                        </Tooltip>
-                                    {/if}
-                                </div>
-                            </div>
-                        {/each}
-                    </div>
+                            {/each}
+                        </div>
+                    {/if}
                 </Section>
 
                 <Section id="admin-roles" title="Admin roles">

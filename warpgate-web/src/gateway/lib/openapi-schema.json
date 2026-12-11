@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.1-20-g2ad9d52f0-modified"
+    "version": "unknown"
   },
   "servers": [
     {
@@ -2240,6 +2240,10 @@
                 "description": "For admins, while a GitOps source is configured or files are pushed\nthrough the API"
               }
             ]
+          },
+          "authorization_mode": {
+            "type": "string",
+            "description": "Target authorization mode (`local`, `hybrid`, `external`), exposed to\nauthenticated admins so the UI can reflect whether local access roles\nare active."
           }
         }
       },

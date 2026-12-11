@@ -1,5 +1,6 @@
 <script lang="ts">
     import { useSidebar } from 'common/sidebarState.svelte'
+    import { serverInfo } from 'gateway/lib/store'
     import Router from 'svelte-spa-router'
     import { wrap } from 'svelte-spa-router/wrap'
 
@@ -80,10 +81,14 @@
             title: 'Users',
             href: '/manage/users',
         },
-        {
-            title: 'Access roles',
-            href: '/manage/access-roles',
-        },
+        ...($serverInfo?.authorizationMode === 'external'
+            ? []
+            : [
+                  {
+                      title: 'Access roles',
+                      href: '/manage/access-roles',
+                  },
+              ]),
         {
             title: 'Admin roles',
             href: '/manage/admin-roles',

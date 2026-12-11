@@ -169,6 +169,10 @@ pub struct Info {
     /// For admins, while a GitOps source is configured or files are pushed
     /// through the API
     gitops_sync: Option<GitopsSyncInfo>,
+    /// Target authorization mode (`local`, `hybrid`, `external`), exposed to
+    /// authenticated admins so the UI can reflect whether local access roles
+    /// are active.
+    authorization_mode: Option<String>,
 }
 
 #[derive(ApiResponse)]
@@ -345,6 +349,21 @@ impl Api {
                 && instance_older_than_a_week
         };
 
+        let authorization_mode = admin_permissions.is_some().then(|| {
+            match config
+                .store
+                .authorization
+                .as_ref()
+                .map(|a| &a.mode)
+                .unwrap_or(&warpgate_common::AuthorizationMode::Local)
+            {
+                warpgate_common::AuthorizationMode::Local => "local",
+                warpgate_common::AuthorizationMode::Hybrid => "hybrid",
+                warpgate_common::AuthorizationMode::External => "external",
+            }
+            .to_string()
+        });
+
         Ok(InstanceInfoResponse::Ok(Json(Info {
             version: auth_ctx.is_some().then(|| warpgate_version().to_string()),
             username: auth_ctx
@@ -436,6 +455,7 @@ impl Api {
             show_session_menu: parameters.show_session_menu,
             config_warnings: can_edit_config.then(warnings),
             gitops_sync,
+            authorization_mode,
         })))
     }
 
