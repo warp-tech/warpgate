@@ -83,6 +83,18 @@ impl SsoProviderKubernetesConfig {
     }
 }
 
+/// Which claim identifies a Warpgate user at this provider
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SsoMatchBy {
+    /// Match the `email` claim against the SSO credential's e-mail
+    #[default]
+    Email,
+    /// Match the `sub` claim against the subject of an SSO credential for this
+    /// provider. The `email` claim is not required
+    Subject,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SsoProviderConfig {
     pub name: String,
@@ -95,6 +107,8 @@ pub struct SsoProviderConfig {
     pub return_url_prefix: SsoProviderReturnUrlPrefix,
     #[serde(default)]
     pub auto_create_users: bool,
+    #[serde(default)]
+    pub match_by: SsoMatchBy,
     /// Default credential policy for auto-created users.
     /// Keys: "http", "ssh", "mysql", "postgres"
     /// Values: list of credential kinds e.g. ["sso"], ["web"], []
@@ -117,6 +131,7 @@ impl SsoProviderConfig {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
+#[allow(clippy::large_enum_variant)]
 pub enum SsoInternalProviderConfig {
     #[serde(rename = "google")]
     Google {
@@ -160,8 +175,16 @@ pub enum SsoInternalProviderConfig {
         client_secret: ClientSecret,
         #[schemars(with = "String")]
         issuer_url: IssuerUrl,
+        /// Full discovery document URL when it is hosted separately from the issuer.
+        /// The document and ID tokens must still match issuer_url exactly.
+        /// Kubernetes OIDC clients discover from issuer_url and ignore this
+        #[schemars(with = "Option<String>")]
+        discovery_url: Option<openidconnect::url::Url>,
         scopes: Vec<String>,
+        /// Maps the groups in the roles claim to Warpgate role names. The
+        /// mapped roles follow the claim: a login without it removes them.
         role_mappings: Option<HashMap<String, RoleMapping>>,
+        /// Like role_mappings, for admin roles and the admin roles claim.
         admin_role_mappings: Option<HashMap<String, RoleMapping>>,
         /// OIDC claim to read group memberships from (e.g. "groups").
         /// Its values are mapped to roles via role_mappings / admin_role_mappings.
@@ -255,6 +278,13 @@ impl SsoInternalProviderConfig {
         })
     }
 
+    pub const fn discovery_url(&self) -> Option<&openidconnect::url::Url> {
+        match self {
+            Self::Custom { discovery_url, .. } => discovery_url.as_ref(),
+            _ => None,
+        }
+    }
+
     #[inline]
     pub fn issuer_url(&self) -> Result<IssuerUrl, SsoError> {
         Ok(match self {
@@ -316,6 +346,10 @@ impl SsoInternalProviderConfig {
             Self::Apple { .. } => false,
             _ => true,
         }
+    }
+
+    pub const fn supports_role_claims(&self) -> bool {
+        !matches!(self, Self::Google { .. })
     }
 
     #[inline]

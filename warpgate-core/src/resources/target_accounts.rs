@@ -9,14 +9,15 @@
 use poem_openapi::Object;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set,
-    TransactionTrait,
+    TransactionSession, TransactionTrait,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
 use warpgate_common::{
     DatabaseTargetAuth, DatabaseTargetPasswordAuth, MaybeSecretRef, RdpTargetAuth,
     RdpTargetPasswordAuth, SSHTargetAuth, SshTargetPublicKeyAuth, StoredSecrets, Target,
-    TargetAccountCredential, TargetAccountPasswordCredential, TargetOptions, WarpgateError,
+    TargetAccountCredential, TargetAccountPasswordCredential, TargetId, TargetOptions,
+    WarpgateError,
 };
 use warpgate_db_entities::TargetAccount::{
     self, DirectoryUsernameFormat, TargetAccountAuthMethod, TargetAccountKind,
@@ -117,7 +118,7 @@ fn build(
     };
     let model = TargetAccount::Model {
         id: existing.map_or_else(Uuid::new_v4, |existing| existing.id),
-        target_id: target.id,
+        target_id: target.id.0,
         kind: data.kind,
         account_key: TargetAccount::Model::key_for(data.kind, &name, username_format),
         name,
@@ -166,7 +167,7 @@ async fn find_target<C: ConnectionTrait>(
     db: &C,
     target_id: Uuid,
 ) -> Result<warpgate_db_entities::Target::Model, ResourceError> {
-    warpgate_db_entities::Target::Entity::find_by_id(target_id)
+    warpgate_db_entities::Target::Entity::find_by_id(TargetId(target_id))
         .one(db)
         .await?
         .ok_or(ResourceError::NotFound)
@@ -398,6 +399,26 @@ pub fn strip_account_fields(options: &mut TargetOptions) {
     }
 }
 
+/// Record who made a target's primary account, when creating the target made it from the
+/// account its settings named.
+pub async fn attribute_primary<C: ConnectionTrait>(
+    db: &C,
+    target_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), sea_orm::DbErr> {
+    TargetAccount::Entity::update_many()
+        .col_expr(
+            TargetAccount::Column::CreatedBy,
+            sea_orm::sea_query::Expr::value(user_id),
+        )
+        .filter(TargetAccount::Column::TargetId.eq(target_id))
+        .filter(TargetAccount::Column::IsPrimary.eq(true))
+        .filter(TargetAccount::Column::CreatedBy.is_null())
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
 /// Translate a legacy target write: the account its settings name becomes (or updates) the
 /// target's primary account. Creates no assignment, so it grants nobody anything.
 pub async fn sync_primary<C: ConnectionTrait>(
@@ -411,7 +432,7 @@ pub async fn sync_primary<C: ConnectionTrait>(
     };
     let key = TargetAccount::Model::key_for(data.kind, data.name.trim(), None);
     let accounts = TargetAccount::Entity::find()
-        .filter(TargetAccount::Column::TargetId.eq(target.id))
+        .filter(TargetAccount::Column::TargetId.eq(target.id.0))
         .all(db)
         .await?;
     let existing = accounts
@@ -432,14 +453,14 @@ pub async fn sync_primary<C: ConnectionTrait>(
             active.account_key = Set(model.account_key);
             active.updated_at = Set(model.updated_at);
             let updated = active.update(db).await.map_err(taken)?;
-            demote_others(db, target.id, updated.id).await?;
+            demote_others(db, target.id.0, updated.id).await?;
         }
         None => {
             let mut model = model;
             model.created_by = actor;
             let active: TargetAccount::ActiveModel = model.into();
             let created = active.insert(db).await.map_err(taken)?;
-            demote_others(db, target.id, created.id).await?;
+            demote_others(db, target.id.0, created.id).await?;
         }
     }
     Ok(())
@@ -456,13 +477,13 @@ pub async fn show_primaries<C: ConnectionTrait>(
     }
     let primaries = TargetAccount::Entity::find()
         .filter(TargetAccount::Column::IsPrimary.eq(true))
-        .filter(TargetAccount::Column::TargetId.is_in(targets.iter().map(|target| target.id)))
+        .filter(TargetAccount::Column::TargetId.is_in(targets.iter().map(|target| target.id.0)))
         .all(db)
         .await?;
     for target in targets.iter_mut() {
         let Some(primary) = primaries
             .iter()
-            .find(|account| account.target_id == target.id)
+            .find(|account| account.target_id == target.id.0)
         else {
             continue;
         };

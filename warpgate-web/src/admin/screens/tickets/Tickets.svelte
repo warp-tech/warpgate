@@ -48,6 +48,7 @@
     import { formatDurationAsHumantime } from 'common/duration'
     import { stringifyError } from 'common/errors'
     import type { LoadOptions, PaginatedResponse } from 'common/ItemList.svelte'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import { from, type Observable } from 'rxjs'
     import { link, push } from 'svelte-spa-router'
     import 'ui/layout.css'
@@ -249,6 +250,14 @@
         Issue ticket
     </Button>
 </div>
+
+<OnboardingHint>
+    Tickets are narrow credentials that grant a user temporary access to a
+    specific target that they might not normally have access to. Tickets also
+    bypass other authentication credentials, allowing programmatic access.<br>
+    If enabled in <em>Parameters</em>, users can also request tickets
+    themselves.
+</OnboardingHint>
 
 {#if error}
     <Callout tone="danger" title="Something went wrong">{error}</Callout>

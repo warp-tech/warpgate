@@ -172,7 +172,7 @@ async fn ask_sign_in(
     };
     let user_info = admitted.user_info();
     let user = ConnectingUser {
-        id: user_info.id,
+        id: user_info.id.0,
         username: &user_info.username,
     };
     let via_ticket = admitted.ticket_id().is_some();
@@ -215,7 +215,7 @@ async fn ask_sign_in(
         match verify_sign_in(
             &services.db,
             user,
-            target.id,
+            target.id.0,
             &target.name,
             via_ticket,
             SignInAnswer {
@@ -255,9 +255,9 @@ async fn connect(
             // degrade it.
             (
                 warpgate_protocol_vnc::connect(
-                    admitted.narrow()?,
+                    &admitted.narrow()?,
                     services.secret_backends.clone(),
-                )?,
+                ),
                 false,
             )
         }
@@ -283,7 +283,7 @@ async fn connect(
     // which records framebuffer updates; the recording finalises when both drop.
     let recorder: Option<Arc<DesktopRecorder>> = match services
         .recordings
-        .start::<DesktopRecorder, _>(&target_session_id, None, DesktopRecordingMetadata::Desktop)
+        .start::<DesktopRecorder, _>(&target_session_id, DesktopRecordingMetadata::Desktop)
         .await
     {
         Ok(Some(recorder)) => {

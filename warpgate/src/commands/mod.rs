@@ -2,6 +2,7 @@ pub mod access_migration_preview;
 pub mod check;
 pub mod client_keys;
 mod common;
+pub mod config;
 pub mod copy_database;
 pub mod create_user;
 pub mod healthcheck;

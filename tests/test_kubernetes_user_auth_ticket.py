@@ -1,11 +1,14 @@
 """Kubernetes tickets route without a target selector or additional credentials."""
 
 import asyncio
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
+import os
 import subprocess
 import time
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import pytest
@@ -13,12 +16,12 @@ import requests
 import yaml
 
 from .api_client import admin_client, sdk
-from .util import alloc_port, wait_port
+from .util import alloc_port, poll, wait_port
 
 
-def create_target(api, port):
-    return api.create_target(sdk.TargetDataRequest(
-        name=f"k8s-ticket-{uuid4()}",
+def target_request(name, port, token="upstream-token", impersonation=sdk.KubernetesImpersonation.OFF):
+    return sdk.TargetDataRequest(
+        name=name,
         require_approval=False,
         ticket_requests_disabled=False,
         ticket_require_approval=False,
@@ -26,13 +29,18 @@ def create_target(api, port):
             kind="Kubernetes",
             cluster_url=f"http://127.0.0.1:{port}",
             tls=sdk.Tls(mode=sdk.TlsMode.DISABLED, verify=False),
+            impersonation=impersonation,
             auth=sdk.KubernetesTargetAuth(
                 sdk.KubernetesTargetAuthKubernetesTargetTokenAuth(
-                    kind="Token", token="upstream-token",
+                    kind="Token", token=token,
                 ),
             ),
         )),
-    ))
+    )
+
+
+def create_target(api, port):
+    return api.create_target(target_request(f"k8s-ticket-{uuid4()}", port))
 
 
 @pytest.fixture
@@ -51,12 +59,22 @@ def create_ticket(setup, **kwargs):
     ))
 
 
-def request(wg, secret, path="/api", **kwargs):
+def bearer_request(wg, token, path, **kwargs):
     return requests.get(
         f"https://localhost:{wg.kubernetes_port}{path}",
-        headers={"Authorization": f"Bearer ticket-{secret}"},
+        headers={"Authorization": f"Bearer {token}"},
         verify=False, timeout=10, **kwargs,
     )
+
+
+def request(wg, secret, path="/api", **kwargs):
+    return bearer_request(wg, f"ticket-{secret}", path, **kwargs)
+
+
+def upstream_authorization(response):
+    """The credential Warpgate presented to the cluster, as echoed back by it."""
+    assert response.status_code == 200, response.text
+    return {k.lower(): v for k, v in response.json()["headers"]}["authorization"]
 
 
 def login(wg, api, user):
@@ -80,6 +98,20 @@ def create_api_token(session, wg):
     return response.json()["secret"]
 
 
+def role_access_token(wg, api, user, target):
+    """Grants `user` the target through a new role; returns the role and an API token."""
+    role = api.create_role(sdk.RoleDataRequest(name=f"k8s-role-{uuid4()}"))
+    api.add_user_role(user.id, role.id)
+    api.add_target_role(target.id, role.id)
+    with login(wg, api, user) as session:
+        return role, create_api_token(session, wg)
+
+
+def target_sessions(api, user):
+    sessions = api.get_sessions(username=user.username).items
+    return [target_session for s in sessions for target_session in s.target_sessions]
+
+
 def uses_left(setup, ticket):
     return next(t.uses_left for t in setup[0].get_tickets() if t.id == ticket.ticket.id)
 
@@ -99,8 +131,7 @@ def test_ticket_selects_target_and_shares_one_use(shared_wg, ticket_setup):
     for response, path in zip(responses, paths):
         assert response.status_code == 200, response.text
         assert response.json()["path"] == path.split("?")[0]
-        headers = {k.lower(): v for k, v in response.json()["headers"]}
-        assert headers["authorization"] == "Bearer upstream-token"
+        assert upstream_authorization(response) == "Bearer upstream-token"
     assert responses[4].json()["args"] == {"limit": "1"}
     assert uses_left(ticket_setup, ticket) == 0
     sessions = ticket_setup[0].get_sessions(username=ticket_setup[1].username).items
@@ -125,12 +156,147 @@ def test_ticket_selects_target_and_shares_one_use(shared_wg, ticket_setup):
     assert uses_left(ticket_setup, second) == 0
 
 
+def test_impersonation_modes(shared_wg, ticket_setup, echo_server_port):
+    api, user, target = ticket_setup
+    ticket = create_ticket(ticket_setup)
+    modes = sdk.KubernetesImpersonation
+    for mode, expected in [
+        (modes.OFF, {}),
+        (modes.ALLOWALL, {"impersonate-user": "root", "impersonate-group": "devs"}),
+        (modes.WARPGATEUSERNAME, {"impersonate-user": user.username}),
+    ]:
+        api.update_target(target.id, target_request(target.name, echo_server_port, impersonation=mode))
+        response = requests.get(
+            f"https://localhost:{shared_wg.kubernetes_port}/api",
+            headers={
+                "Authorization": f"Bearer ticket-{ticket.secret}",
+                "Impersonate-User": "root",
+                "Impersonate-Group": "devs",
+            },
+            verify=False, timeout=10,
+        )
+        assert response.status_code == 200, response.text
+        sent = {k.lower(): v for k, v in response.json()["headers"]}
+        assert {k: v for k, v in sent.items() if k.startswith("impersonate-")} == expected
+
+
 def test_ticket_revocation_applies_to_cached_session(shared_wg, ticket_setup):
     ticket = create_ticket(ticket_setup)
     assert request(shared_wg, ticket.secret).status_code == 200
     assert uses_left(ticket_setup, ticket) is None
     ticket_setup[0].delete_ticket(ticket.ticket.id)
     assert request(shared_wg, ticket.secret).status_code == 401
+
+
+def test_target_credential_change_applies_to_cached_session(
+    shared_wg, ticket_setup, echo_server_port,
+):
+    api, _, target = ticket_setup
+    ticket = create_ticket(ticket_setup)
+
+    assert upstream_authorization(request(shared_wg, ticket.secret)) == "Bearer upstream-token"
+    api.update_target(target.id, target_request(target.name, echo_server_port, "rotated-token"))
+    assert upstream_authorization(request(shared_wg, ticket.secret)) == "Bearer rotated-token"
+
+
+def test_recreated_target_is_not_served_by_the_old_session(
+    shared_wg, ticket_setup, echo_server_port,
+):
+    api, user, target = ticket_setup
+    # Deleting a target deletes its tickets, so only a role-based session can outlive it
+    role, token = role_access_token(shared_wg, api, user, target)
+
+    def get():
+        return bearer_request(shared_wg, token, f"/{target.name}/api")
+
+    assert upstream_authorization(get()) == "Bearer upstream-token"
+
+    api.delete_target(target.id)
+    recreated = api.create_target(target_request(target.name, echo_server_port, "rotated-token"))
+    api.add_target_role(recreated.id, role.id)
+
+    assert upstream_authorization(get()) == "Bearer rotated-token"
+    assert {t.target_id for t in target_sessions(api, user)} == {target.id, recreated.id}
+
+
+def test_renamed_target_keeps_its_session_under_the_new_name(
+    shared_wg, ticket_setup, echo_server_port,
+):
+    api, user, target = ticket_setup
+    # Tickets identify their target by id, so a rename only affects requests routed by name
+    _, token = role_access_token(shared_wg, api, user, target)
+
+    def get(name):
+        return bearer_request(shared_wg, token, f"/{name}/api")
+
+    assert get(target.name).status_code == 200
+    renamed = f"k8s-renamed-{uuid4()}"
+    api.update_target(target.id, target_request(renamed, echo_server_port))
+
+    assert get(target.name).status_code == 404
+    assert get(renamed).status_code == 200
+    assert [t.target_id for t in target_sessions(api, user)] == [target.id]
+
+
+def test_disabling_recording_ends_a_live_api_recording(processes, echo_server_port):
+    # Recording is a global setting, so this test runs its own instance
+    wg = processes.start_wg()
+    wait_port(wg.http_port, for_process=wg.process, recv=False)
+    wait_port(wg.kubernetes_port, for_process=wg.process, recv=False)
+    with admin_client(f"https://localhost:{wg.http_port}") as api:
+        user = api.create_user(sdk.CreateUserRequest(username=f"ticket-{uuid4()}"))
+        ticket = create_ticket((api, user, create_target(api, echo_server_port)))
+
+        assert request(wg, ticket.secret).status_code == 200
+        (session,) = api.get_sessions(username=user.username).items
+        (recording,) = api.get_session_recordings(session.id)
+        assert not recording.ended
+
+        api.update_parameters(sdk.ParameterUpdate(recordings_enable=False))
+
+        # The session rechecks the setting only every few seconds
+        def ended():
+            assert request(wg, ticket.secret).status_code == 200
+            return api.get_recording(recording.id).ended
+
+        assert poll(ended, deadline_s=30), "still recording"
+        assert len(api.get_session_recordings(session.id)) == 1
+
+
+def test_api_recording_index_locates_each_exchange(shared_wg, ticket_setup):
+    api, user, _ = ticket_setup
+    ticket = create_ticket(ticket_setup)
+    paths = ["/api", "/apis", "/version"] * 4
+    # Concurrent requests contend for the recorder's lock
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for response in pool.map(lambda path: request(shared_wg, ticket.secret, path), paths):
+            assert response.status_code == 200, response.text
+    (session,) = api.get_sessions(username=user.username).items
+    (recording,) = api.get_session_recordings(session.id)
+    url = f"https://localhost:{shared_wg.http_port}/@warpgate/admin/api/recordings/{recording.id}"
+
+    def get(file, **headers):
+        return requests.get(
+            f"{url}/{file}",
+            headers={"X-Warpgate-Token": "token-value", **headers},
+            verify=False, timeout=10,
+        )
+
+    # The recording is live, and its files are flushed every few seconds
+    def index():
+        text = get("index").text
+        return text.count("\n") == len(paths) and [json.loads(line) for line in text.splitlines()]
+
+    entries = poll(index)
+    assert entries, "index not written"
+    summary = ("timestamp", "request_method", "request_path", "response_status")
+    for entry in entries:
+        last = entry["offset"] + entry["length"] - 1
+        response = get("data", Range=f"bytes={entry['offset']}-{last}")
+        assert response.status_code == 206, response.status_code
+        line = json.loads(response.text)
+        assert [line[k] for k in summary] == [entry[k] for k in summary]
+    assert sorted(urlparse(e["request_path"]).path for e in entries) == sorted(paths)
 
 
 def test_kubectl_with_targetless_ticket_kubeconfig(shared_wg, ticket_setup, tmp_path):
@@ -160,13 +326,10 @@ def test_normal_api_token_cannot_join_ticket_session(shared_wg, ticket_setup):
     ticket = create_ticket(ticket_setup)
     assert request(shared_wg, ticket.secret).status_code == 200
     with login(shared_wg, api, user) as session:
-        headers = {"Authorization": f"Bearer {create_api_token(session, shared_wg)}"}
+        token = create_api_token(session, shared_wg)
 
     def normal_request(path):
-        return requests.get(
-            f"https://localhost:{shared_wg.kubernetes_port}{path}",
-            headers=headers, verify=False, timeout=10,
-        )
+        return bearer_request(shared_wg, token, path)
 
     # Same identity and IP as the ticket, but no role grants normal access.
     assert normal_request(f"/{target.name}/api").status_code == 403
@@ -234,24 +397,8 @@ def test_ticket_session_lifetime_is_enforced(processes, echo_server_port):
 @pytest.mark.asyncio
 async def test_ticket_websocket_uses_same_session(shared_wg, ticket_setup):
     import aiohttp
-    from aiohttp import web
 
-    async def upstream(req):
-        assert req.headers["Authorization"] == "Bearer upstream-token"
-        if req.path == "/api":
-            return web.json_response({})
-        ws = web.WebSocketResponse(protocols=["v4.channel.k8s.io"])
-        await ws.prepare(req)
-        async for message in ws:
-            await ws.send_str(message.data)
-        return ws
-
-    app = web.Application()
-    app.router.add_get("/{path:.*}", upstream)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    port = alloc_port()
-    await web.TCPSite(runner, "127.0.0.1", port).start()
+    runner, port = await _run_echo_and_watch_upstream()
     try:
         api, user, _ = ticket_setup
         setup = api, user, create_target(api, port)
@@ -303,6 +450,16 @@ async def _run_echo_and_watch_upstream():
     port = alloc_port()
     await web.TCPSite(runner, "127.0.0.1", port).start()
     return runner, port
+
+
+async def _read_to_end(response):
+    """Reads a response body until EOF; a truncated body counts as ended."""
+    import aiohttp
+
+    try:
+        await response.content.read()
+    except aiohttp.ClientPayloadError:
+        pass
 
 
 @pytest.mark.asyncio
@@ -377,19 +534,21 @@ async def test_admin_close_session_ends_websocket_stalled_on_upstream_rejection(
             "Authorization": f"Bearer ticket-{ticket.secret}",
         }) as session:
             url = f"https://localhost:{shared_wg.kubernetes_port}"
-            upgrade = asyncio.ensure_future(session.ws_connect(
-                f"{url}/socket", ssl=False, protocols=["v4.channel.k8s.io"],
-            ))
-            try:
-                # Wait until the upstream request stalls before closing.
+            # The upgrade request ws_connect sends; ws_connect itself raises on
+            # the non-101 status line and never reads the forwarded body.
+            async with session.get(f"{url}/socket", ssl=False, headers={
+                "Connection": "Upgrade",
+                "Upgrade": "websocket",
+                "Sec-WebSocket-Version": "13",
+                "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode(),
+                "Sec-WebSocket-Protocol": "v4.channel.k8s.io",
+            }) as response:
+                assert response.status == 403
                 await asyncio.wait_for(received.wait(), timeout=10)
 
                 api.close_session(open_kubernetes_session_id(api, user.username))
 
-                with pytest.raises(aiohttp.ClientError):
-                    await asyncio.wait_for(upgrade, timeout=15)
-            finally:
-                upgrade.cancel()
+                await asyncio.wait_for(_read_to_end(response), timeout=15)
     finally:
         release.set()
         await runner.cleanup()
@@ -422,17 +581,7 @@ async def test_admin_close_session_ends_watch_stream(shared_wg, ticket_setup):
 
                 api.close_session(open_kubernetes_session_id(api, user.username))
 
-                async def drain():
-                    # Accept EOF or a truncated-body error; either must arrive promptly.
-                    try:
-                        while True:
-                            data = await response.content.readline()
-                            if not data:
-                                return
-                    except aiohttp.ClientPayloadError:
-                        return
-
-                await asyncio.wait_for(drain(), timeout=15)
+                await asyncio.wait_for(_read_to_end(response), timeout=15)
     finally:
         await runner.cleanup()
 

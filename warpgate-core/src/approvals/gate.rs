@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::warn;
 use warpgate_common::auth::{ApprovalKind, RememberApprovalBy};
-use warpgate_common::{UserSessionId, WarpgateError};
+use warpgate_common::{FromTargetOptions, UserSessionId, WarpgateError};
 use warpgate_db_entities::SessionApprovalRequest;
 use warpgate_db_entities::SessionApprovalRequest::{Advertised, mark_consumed};
 
@@ -16,6 +16,7 @@ use crate::services::Services;
 use crate::{TargetSessionStart, WarpgateServerHandle};
 
 #[must_use]
+#[allow(clippy::large_enum_variant)]
 pub enum GateOutcome<O = warpgate_common::TargetOptions> {
     Approved(ApprovedTarget<O>),
     Refused,
@@ -34,6 +35,7 @@ impl<O> GateOutcome<O> {
 
 /// Current state of an approval gate
 #[must_use]
+#[allow(clippy::large_enum_variant)]
 pub enum PolledGate<O = warpgate_common::TargetOptions> {
     Approved(ApprovedTarget<O>),
     Refused,
@@ -68,6 +70,7 @@ impl GatedConnection {
 }
 
 #[must_use]
+#[allow(clippy::large_enum_variant)]
 pub enum Admission<O = warpgate_common::TargetOptions> {
     Admitted(AdmittedTarget<O>),
     Refused,
@@ -102,7 +105,7 @@ pub async fn admit_target_session<O, F, Fut>(
     notify_waiting: F,
 ) -> Result<Admission<O>, WarpgateError>
 where
-    O: Send + Sync,
+    O: FromTargetOptions + Send + Sync,
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<(), WarpgateError>>,
 {
@@ -121,9 +124,13 @@ where
 
     let session_id = handle.lock().await.user_session_id();
 
-    let outcome: GateOutcome<O> = services
-        .require_admin_approval(authorization, session_id, connection, notify_waiting)
-        .await?;
+    let outcome: GateOutcome<O> = Box::pin(services.require_admin_approval(
+        authorization,
+        session_id,
+        connection,
+        notify_waiting,
+    ))
+    .await?;
 
     let approved = match outcome {
         GateOutcome::Approved(approved) => approved,
@@ -169,6 +176,13 @@ impl Services {
         };
 
         let session_id = subject.session_id;
+
+        // A target authorization means the user has authenticated, but a login
+        // without an auth state (a ticket) is still in its unauthenticated
+        // phase, whose deadline is shorter than the wait
+        if let Some(pre_auth) = self.pre_auth(&session_id).await {
+            pre_auth.credential_accepted();
+        }
 
         if ask.is_none() && self.admin_approval_is_remembered(&subject).await? {
             subject.emit_bypassed_event();
@@ -328,7 +342,7 @@ impl Services {
             });
         };
 
-        match row_state(&row)? {
+        match row_state(&row) {
             RowState::Ended => {
                 // request again, spending the ticket if needed
                 Ok(match self.announce_admin_request(&subject).await? {

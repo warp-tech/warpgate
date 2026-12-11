@@ -2,13 +2,13 @@ use std::sync::Arc;
 
 use poem::Request;
 use poem::session::Session;
-use poem::web::{Data, RemoteAddr};
+use poem::web::Data;
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
 use poem_openapi::{Object, OpenApi};
 use tracing::warn;
-use uuid::Uuid;
-use warpgate_common::{TargetOptions, UserSessionId, WarpgateError};
+use warpgate_common::{TargetId, TargetOptions, UserSessionId, WarpgateError};
+use warpgate_common_http::logging::get_client_socket_addr;
 use warpgate_core::access_control::ConnectingUser;
 use warpgate_core::rdp_account::plan_sign_in;
 use warpgate_web_desktop::WebDesktopClientManager;
@@ -23,7 +23,7 @@ pub struct Api;
 
 #[derive(Object)]
 struct CreateWebDesktopSessionBody {
-    target_id: Uuid,
+    target_id: TargetId,
     /// Initial desktop resolution to request from the target, measured by the browser.
     /// Both must be present to take effect; otherwise a default is used.
     width: Option<u16>,
@@ -39,7 +39,7 @@ impl Api {
     )]
     async fn api_create_web_desktop_session(
         &self,
-        remote_addr: &RemoteAddr,
+        req: &Request,
         session: &Session,
         ctx: AuthedSession,
         body: Json<CreateWebDesktopSessionBody>,
@@ -52,7 +52,7 @@ impl Api {
         }) = body;
         let services = ctx.services();
         let manager = manager.0;
-        let remote_addr = remote_addr.0.as_socket_addr().copied();
+        let remote_address = get_client_socket_addr(req, services).await;
         create_web_client_session(&ctx, session, target_id, move |authorization| async move {
             // Who the user signs in to an RDP target as, settled for the authorized user
             // before an approval is asked for: one with no account Access Control lets them
@@ -63,14 +63,14 @@ impl Api {
                     let user_info = authorization.user_info();
                     let target = authorization.target();
                     let user = ConnectingUser {
-                        id: user_info.id,
+                        id: user_info.id.0,
                         username: &user_info.username,
                     };
                     Some(
                         plan_sign_in(
                             &services.db,
                             user,
-                            target.id,
+                            target.id.0,
                             &target.name,
                             authorization.ticket_id().is_some(),
                         )
@@ -87,7 +87,7 @@ impl Api {
                 .create_session(
                     services,
                     authorization,
-                    remote_addr,
+                    remote_address,
                     width.zip(height),
                     sign_in,
                 )

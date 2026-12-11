@@ -103,7 +103,7 @@ class Test:
     ):
         endpoint, s3 = s3_server
 
-        wg = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        wg = processes.start_wg()
         wait_port(wg.http_port, recv=False)
         url = f"https://localhost:{wg.http_port}"
 
@@ -173,7 +173,7 @@ class Test:
         and the players' Range requests get 206 and, past the end, 416."""
         endpoint, _ = s3_server
 
-        wg = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        wg = processes.start_wg()
         wait_port(wg.http_port, recv=False)
         url = f"https://localhost:{wg.http_port}"
 
@@ -239,7 +239,7 @@ class Test:
     ):
         endpoint, s3 = s3_server
 
-        wg = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        wg = processes.start_wg()
         wait_port(wg.http_port, recv=False)
         url = f"https://localhost:{wg.http_port}"
 

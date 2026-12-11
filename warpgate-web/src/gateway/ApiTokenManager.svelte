@@ -31,6 +31,7 @@
     import { parseHumantimeDuration } from 'common/duration'
     import { stringifyError } from 'common/errors'
     import { routeQueryParams } from 'common/helpers'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import { api, type ExistingApiToken } from 'gateway/lib/api'
     import Badge from 'ui/Badge.svelte'
     import Button from 'ui/Button.svelte'
@@ -108,6 +109,11 @@
         Create token
     </Button>
 </div>
+
+<OnboardingHint>
+    Warpgate has full REST API coverage, as well as a Terraform provider and a
+    community-maintained Kubernetes operator.
+</OnboardingHint>
 
 {#if error}
     <div class="notice">

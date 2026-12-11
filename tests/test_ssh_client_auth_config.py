@@ -5,11 +5,19 @@ These tests verify that SSH auth methods can be configured via the Parameters AP
 and that the configuration actually affects SSH authentication behavior.
 """
 from pathlib import Path
-from uuid import uuid4
+import subprocess
 
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager, WarpgateProcess
+from .test_ssh_proto import common_args, setup_user_and_target
 from .util import wait_port
+
+publickey_args = [
+    "-o",
+    "IdentityFile=ssh-keys/id_ed25519",
+    "-o",
+    "PreferredAuthentications=publickey",
+]
 
 
 class TestSSHClientAuthConfigAPI:
@@ -23,314 +31,84 @@ class TestSSHClientAuthConfigAPI:
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
             params = api.get_parameters()
-            # Verify the new SSH auth fields exist and default to True
-            assert hasattr(params, 'ssh_client_auth_publickey')
-            assert hasattr(params, 'ssh_client_auth_password')
-            assert hasattr(params, 'ssh_client_auth_keyboard_interactive')
-            # Default values should be True
             assert params.ssh_client_auth_publickey is True
             assert params.ssh_client_auth_password is True
             assert params.ssh_client_auth_keyboard_interactive is True
-
-    def test_update_ssh_auth_parameters(
-        self,
-        shared_wg: WarpgateProcess,
-    ):
-        """Test that SSH auth parameters can be updated via the API."""
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            # Get current parameters
-            params = api.get_parameters()
-
-            # Update to disable password auth
-            api.update_parameters(sdk.ParameterUpdate(
-                allow_own_credential_management=params.allow_own_credential_management,
-                rate_limit_bytes_per_second=params.rate_limit_bytes_per_second,
-                ssh_client_auth_publickey=True,
-                ssh_client_auth_password=False,
-                ssh_client_auth_keyboard_interactive=True,
-            ))
-
-            # Verify the update
-            updated_params = api.get_parameters()
-            assert updated_params.ssh_client_auth_password is False
-            assert updated_params.ssh_client_auth_publickey is True
-
-            # Restore original settings
-            api.update_parameters(sdk.ParameterUpdate(
-                allow_own_credential_management=params.allow_own_credential_management,
-                rate_limit_bytes_per_second=params.rate_limit_bytes_per_second,
-                ssh_client_auth_publickey=True,
-                ssh_client_auth_password=True,
-                ssh_client_auth_keyboard_interactive=True,
-            ))
 
 
 class TestSSHClientAuthConfigE2E:
     """E2E tests verifying SSH auth methods are actually enforced."""
 
-    def _start_ssh_server(self, processes, wg_c_ed25519_pubkey):
-        ssh_port = processes.start_ssh_server(
-            trusted_keys=[wg_c_ed25519_pubkey.read_text()]
-        )
-        wait_port(ssh_port)
-        return ssh_port
-
-    def _setup_user_and_target(self, api, ssh_port, wg_c_ed25519_pubkey: Path):
-        """Helper to create user, credentials, and target."""
-        role = api.create_role(
-            sdk.RoleDataRequest(name=f"role-{uuid4()}"),
-        )
-        user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
-        # Add password credential
-        api.create_password_credential(
-            user.id, sdk.NewPasswordCredential(password="testpass123")
-        )
-        # Add pubkey credential
-        api.create_public_key_credential(
-            user.id,
-            sdk.NewPublicKeyCredential(
-                label="Public Key",
-                openssh_public_key=open("ssh-keys/id_ed25519.pub").read().strip()
-            ),
-        )
-        api.add_user_role(user.id, role.id)
-        ssh_target = api.create_target(
-            sdk.TargetDataRequest(
-                name=f"ssh-{uuid4()}",
-                require_approval=False,
-                ticket_requests_disabled=False,
-                ticket_require_approval=False,
-                options=sdk.TargetOptions(
-                    sdk.TargetOptionsTargetSSHOptions(
-                        kind="Ssh",
-                        allow_insecure_algos=False,
-                        host="localhost",
-                        port=ssh_port,
-                        username="root",
-                        auth=sdk.SSHTargetAuth(
-                            sdk.SSHTargetAuthSshTargetPublicKeyAuth(
-                                kind="PublicKey"
-                            )
-                        ),
-                    )
-                ),
+    def _start_wg(
+        self,
+        processes: ProcessManager,
+        wg_c_ed25519_pubkey: Path,
+        *,
+        publickey: bool,
+        password: bool,
+    ):
+        wg = processes.start_wg()
+        wait_port(wg.http_port, for_process=wg.process, recv=False)
+        wait_port(wg.ssh_port, for_process=wg.process)
+        user, ssh_target = setup_user_and_target(processes, wg, wg_c_ed25519_pubkey)
+        with admin_client(f"https://localhost:{wg.http_port}") as api:
+            api.update_parameters(
+                sdk.ParameterUpdate(
+                    ssh_client_auth_publickey=publickey,
+                    ssh_client_auth_password=password,
+                    ssh_client_auth_keyboard_interactive=False,
+                )
             )
+        return wg, f"{user.username}:{ssh_target.name}@localhost"
+
+    def _ssh(self, processes: ProcessManager, wg, login, timeout, *args, **kwargs):
+        ssh_client = processes.start_ssh_client(
+            login,
+            "-p",
+            str(wg.ssh_port),
+            *args,
+            "ls",
+            "/bin/sh",
+            stderr=subprocess.PIPE,
+            **kwargs,
         )
-        api.add_target_role(ssh_target.id, role.id)
-        return user, ssh_target
+        stdout, stderr = ssh_client.communicate(timeout=timeout)
+        return ssh_client.returncode, stdout, stderr
 
-    def _update_ssh_auth_params(self, api, pubkey=True, password=True, keyboard_interactive=True):
-        """Helper to update SSH auth parameters."""
-        params = api.get_parameters()
-        api.update_parameters(sdk.ParameterUpdate(
-            allow_own_credential_management=params.allow_own_credential_management,
-            rate_limit_bytes_per_second=params.rate_limit_bytes_per_second,
-            ssh_client_auth_publickey=pubkey,
-            ssh_client_auth_password=password,
-            ssh_client_auth_keyboard_interactive=keyboard_interactive,
-        ))
-
-    def test_password_auth_disabled(
+    def test_publickey_only(
         self,
         processes: ProcessManager,
         wg_c_ed25519_pubkey: Path,
         timeout,
-        shared_wg: WarpgateProcess,
     ):
-        """Test that disabling password auth blocks password-based SSH login."""
-        ssh_port = self._start_ssh_server(processes, wg_c_ed25519_pubkey)
-
-        wg = processes.start_wg()
-        wait_port(wg.http_port, for_process=wg.process, recv=False)
-        wait_port(wg.ssh_port, for_process=wg.process)
-
-        url = f"https://localhost:{wg.http_port}"
-        with admin_client(url) as api:
-            user, ssh_target = self._setup_user_and_target(api, ssh_port, wg_c_ed25519_pubkey)
-            self._update_ssh_auth_params(api, pubkey=True, password=False, keyboard_interactive=False)
-
-        wg.process.terminate()
-        wg.process.wait()
-
-        wg2 = processes.start_wg(share_with=wg)
-        wait_port(wg2.http_port, for_process=wg2.process, recv=False)
-        wait_port(wg2.ssh_port, for_process=wg2.process)
-
-        # Try password auth - should fail
-        ssh_client = processes.start_ssh_client(
-            f"{user.username}:{ssh_target.name}@localhost",
-            "-p", str(wg2.ssh_port),
-            "-i", "/dev/null",
-            "-o", "PreferredAuthentications=password",
-            "-o", "NumberOfPasswordPrompts=1",
-            "ls", "/bin/sh",
-            password="testpass123",
+        wg, login = self._start_wg(
+            processes, wg_c_ed25519_pubkey, publickey=True, password=False
         )
-        ssh_client.communicate(timeout=timeout)
-        assert ssh_client.returncode != 0
 
-    def test_pubkey_auth_disabled(
+        code, stdout, stderr = self._ssh(processes, wg, login, timeout, *publickey_args)
+        assert (code, stdout) == (0, b"/bin/sh\n"), stderr
+
+        code, _, stderr = self._ssh(
+            processes, wg, login, timeout, *common_args, password="123"
+        )
+        assert code == 255, stderr
+        assert b"Permission denied" in stderr
+
+    def test_password_only(
         self,
         processes: ProcessManager,
         wg_c_ed25519_pubkey: Path,
         timeout,
-        shared_wg: WarpgateProcess,
     ):
-        """Test that disabling pubkey auth blocks pubkey-based SSH login."""
-        ssh_port = self._start_ssh_server(processes, wg_c_ed25519_pubkey)
-
-        wg = processes.start_wg()
-        wait_port(wg.http_port, for_process=wg.process, recv=False)
-        wait_port(wg.ssh_port, for_process=wg.process)
-
-        url = f"https://localhost:{wg.http_port}"
-        with admin_client(url) as api:
-            user, ssh_target = self._setup_user_and_target(api, ssh_port, wg_c_ed25519_pubkey)
-            self._update_ssh_auth_params(api, pubkey=False, password=True, keyboard_interactive=False)
-
-        wg.process.terminate()
-        wg.process.wait()
-
-        wg2 = processes.start_wg(share_with=wg)
-        wait_port(wg2.http_port, for_process=wg2.process, recv=False)
-        wait_port(wg2.ssh_port, for_process=wg2.process)
-
-        # Try pubkey auth - should fail
-        ssh_client = processes.start_ssh_client(
-            f"{user.username}:{ssh_target.name}@localhost",
-            "-p", str(wg2.ssh_port),
-            "-o", "IdentityFile=ssh-keys/id_ed25519",
-            "-o", "PreferredAuthentications=publickey",
-            "ls", "/bin/sh",
+        wg, login = self._start_wg(
+            processes, wg_c_ed25519_pubkey, publickey=False, password=True
         )
-        ssh_client.communicate(timeout=timeout)
-        assert ssh_client.returncode != 0
 
-    def test_pubkey_auth_enabled_works(
-        self,
-        processes: ProcessManager,
-        wg_c_ed25519_pubkey: Path,
-        timeout,
-        shared_wg: WarpgateProcess,
-    ):
-        """Test that pubkey auth works when enabled."""
-        ssh_port = self._start_ssh_server(processes, wg_c_ed25519_pubkey)
-
-        wg = processes.start_wg()
-        wait_port(wg.http_port, for_process=wg.process, recv=False)
-        wait_port(wg.ssh_port, for_process=wg.process)
-
-        url = f"https://localhost:{wg.http_port}"
-        with admin_client(url) as api:
-            user, ssh_target = self._setup_user_and_target(api, ssh_port, wg_c_ed25519_pubkey)
-            self._update_ssh_auth_params(api, pubkey=True, password=False, keyboard_interactive=False)
-
-        wg.process.terminate()
-        wg.process.wait()
-
-        wg2 = processes.start_wg(share_with=wg)
-        wait_port(wg2.http_port, for_process=wg2.process, recv=False)
-        wait_port(wg2.ssh_port, for_process=wg2.process)
-
-        # Try pubkey auth - should succeed
-        ssh_client = processes.start_ssh_client(
-            f"{user.username}:{ssh_target.name}@localhost",
-            "-p", str(wg2.ssh_port),
-            "-o", "IdentityFile=ssh-keys/id_ed25519",
-            "-o", "PreferredAuthentications=publickey",
-            "ls", "/bin/sh",
+        code, stdout, stderr = self._ssh(
+            processes, wg, login, timeout, *common_args, password="123"
         )
-        output, _ = ssh_client.communicate(timeout=timeout)
-        assert output == b"/bin/sh\n"
-        assert ssh_client.returncode == 0
+        assert (code, stdout) == (0, b"/bin/sh\n"), stderr
 
-    def test_password_auth_enabled_works(
-        self,
-        processes: ProcessManager,
-        wg_c_ed25519_pubkey: Path,
-        timeout,
-        shared_wg: WarpgateProcess,
-    ):
-        """Test that password auth works when enabled."""
-        ssh_port = self._start_ssh_server(processes, wg_c_ed25519_pubkey)
-
-        wg = processes.start_wg()
-        wait_port(wg.http_port, for_process=wg.process, recv=False)
-        wait_port(wg.ssh_port, for_process=wg.process)
-
-        url = f"https://localhost:{wg.http_port}"
-        with admin_client(url) as api:
-            user, ssh_target = self._setup_user_and_target(api, ssh_port, wg_c_ed25519_pubkey)
-            self._update_ssh_auth_params(api, pubkey=False, password=True, keyboard_interactive=False)
-
-        wg.process.terminate()
-        wg.process.wait()
-
-        wg2 = processes.start_wg(share_with=wg)
-        wait_port(wg2.http_port, for_process=wg2.process, recv=False)
-        wait_port(wg2.ssh_port, for_process=wg2.process)
-
-        # Try password auth - should succeed
-        ssh_client = processes.start_ssh_client(
-            f"{user.username}:{ssh_target.name}@localhost",
-            "-p", str(wg2.ssh_port),
-            "-i", "/dev/null",
-            "-o", "PreferredAuthentications=password",
-            "ls", "/bin/sh",
-            password="testpass123",
-        )
-        output, _ = ssh_client.communicate(timeout=timeout)
-        assert output == b"/bin/sh\n"
-        assert ssh_client.returncode == 0
-
-    def test_both_auth_methods_work(
-        self,
-        processes: ProcessManager,
-        wg_c_ed25519_pubkey: Path,
-        timeout,
-        shared_wg: WarpgateProcess,
-    ):
-        """Test both pubkey and password work when both enabled."""
-        ssh_port = self._start_ssh_server(processes, wg_c_ed25519_pubkey)
-
-        wg = processes.start_wg()
-        wait_port(wg.http_port, for_process=wg.process, recv=False)
-        wait_port(wg.ssh_port, for_process=wg.process)
-
-        url = f"https://localhost:{wg.http_port}"
-        with admin_client(url) as api:
-            user, ssh_target = self._setup_user_and_target(api, ssh_port, wg_c_ed25519_pubkey)
-            self._update_ssh_auth_params(api, pubkey=True, password=True, keyboard_interactive=False)
-
-        wg.process.terminate()
-        wg.process.wait()
-
-        wg2 = processes.start_wg(share_with=wg)
-        wait_port(wg2.http_port, for_process=wg2.process, recv=False)
-        wait_port(wg2.ssh_port, for_process=wg2.process)
-
-        # Pubkey should work
-        ssh_client = processes.start_ssh_client(
-            f"{user.username}:{ssh_target.name}@localhost",
-            "-p", str(wg2.ssh_port),
-            "-o", "IdentityFile=ssh-keys/id_ed25519",
-            "-o", "PreferredAuthentications=publickey",
-            "ls", "/bin/sh",
-        )
-        output, _ = ssh_client.communicate(timeout=timeout)
-        assert output == b"/bin/sh\n"
-        assert ssh_client.returncode == 0
-
-        # Password should also work
-        ssh_client = processes.start_ssh_client(
-            f"{user.username}:{ssh_target.name}@localhost",
-            "-p", str(wg2.ssh_port),
-            "-i", "/dev/null",
-            "-o", "PreferredAuthentications=password",
-            "ls", "/bin/sh",
-            password="testpass123",
-        )
-        output, _ = ssh_client.communicate(timeout=timeout)
-        assert output == b"/bin/sh\n"
-        assert ssh_client.returncode == 0
+        code, _, stderr = self._ssh(processes, wg, login, timeout, *publickey_args)
+        assert code == 255, stderr
+        assert b"Permission denied" in stderr

@@ -7,7 +7,9 @@ use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 use time::OffsetDateTime;
 use warpgate_common::auth::ApprovalKind;
-use warpgate_common::{AdminPermission, RuleApproval, UserSessionId, WarpgateError};
+use warpgate_common::{
+    AdminPermission, RoleId, RuleApproval, UserId, UserSessionId, WarpgateError,
+};
 use warpgate_common_http::AuthenticatedRequestContext;
 use warpgate_core::access_policy::approver_allowed;
 use warpgate_core::approvals::{ApprovalDecision, ApprovalScope};
@@ -54,12 +56,12 @@ async fn describe_approvers(
     for constraint in constraints {
         let mut names: Vec<String> = vec![];
         for id in &constraint.approver_user_ids {
-            if let Some(user) = User::Entity::find_by_id(*id).one(db).await? {
+            if let Some(user) = User::Entity::find_by_id(UserId(*id)).one(db).await? {
                 names.push(user.username);
             }
         }
         for id in &constraint.approver_role_ids {
-            if let Some(role) = Role::Entity::find_by_id(*id).one(db).await? {
+            if let Some(role) = Role::Entity::find_by_id(RoleId(*id)).one(db).await? {
                 names.push(format!("group {}", role.name));
             }
         }
@@ -121,9 +123,9 @@ impl Api {
         operation_id = "get_session_approvals"
     )]
     async fn api_list(&self, admin: AdminContext) -> poem::Result<ListResponse> {
-        admin.require(AdminPermission::ApproveSessions)?;
-
         use SessionApprovalRequest as SAR;
+
+        admin.require(AdminPermission::ApproveSessions)?;
 
         let requests = SAR::Entity::find()
             .filter(SAR::Column::Kind.eq(ApprovalKind::Admin))
@@ -167,7 +169,7 @@ impl Api {
                 Some(context) => {
                     let constraints = context.approver_constraints();
                     let allowed = r.user_id != asking
-                        && approver_allowed(db, &constraints, asking)
+                        && approver_allowed(db, &constraints, asking.0)
                             .await
                             .map_err(WarpgateError::from)?;
                     (

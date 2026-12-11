@@ -11,6 +11,7 @@
      * would churn them for no deletion benefit. This is the same call made on
      * the portal profile hub.
      */
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import { TargetKind } from 'gateway/lib/api'
     import Badge from 'ui/Badge.svelte'
     import 'ui/layout.css'
@@ -65,6 +66,11 @@
     <div class="wg-page-head">
         <h1>Add a target</h1>
     </div>
+
+    <OnboardingHint>
+        Choose the type of the service on your network that you want to expose
+        through Warpgate
+    </OnboardingHint>
 
     <ul class="wg-rows">
         {#each kinds as kind (kind.value)}

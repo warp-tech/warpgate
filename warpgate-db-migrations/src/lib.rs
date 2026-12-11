@@ -1,8 +1,9 @@
 use std::fmt::Display;
 
-use sea_orm::{DatabaseBackend, DatabaseConnection, TransactionTrait};
+use sea_orm::{DatabaseBackend, DatabaseConnection};
 use sea_orm_migration::MigrationTrait;
 use sea_orm_migration::prelude::*;
+use warpgate_db_entities::begin_write;
 
 mod m00001_create_ticket;
 mod m00002_create_session;
@@ -100,9 +101,25 @@ mod m00093_log_session_id_nullable;
 mod m00094_unique_role_names;
 mod m00095_kubernetes_sessions;
 mod m00096_ldap_authenticate_users;
+mod m00096_resource_provider;
+mod m00097_ssh_client_key_provider;
 mod m00097_target_account_bindings;
+mod m00098_gitops_sync;
 mod m00098_unified_access_control;
 mod m00099_access_policies;
+mod m00099_unique_admin_role_names;
+mod m00100_admin_role_builtin;
+mod m00101_s3_blank_prefix_keys;
+mod m00102_recording_node_id;
+mod m00103_ldap_object_uuid_type;
+mod m00104_ticket_origin;
+mod m00105_sso_credential_subject;
+mod m00106_gitops_and_ssh_key_permissions;
+mod m00107_preauth_limits;
+mod m00108_ssh_post_quantum_host_key;
+mod m00109_post_quantum_policy;
+mod m00110_ssh_post_quantum_client_key;
+mod m00111_post_quantum_services;
 
 pub(crate) mod helpers;
 
@@ -209,10 +226,28 @@ impl MigratorTrait for Migrator {
             Box::new(m00093_log_session_id_nullable::Migration),
             Box::new(m00094_unique_role_names::Migration),
             Box::new(m00095_kubernetes_sessions::Migration),
+            // The fork's migrations keep the position they were released in (right after
+            // m00095); upstream's later ones follow. Names, not numbers, identify them.
             Box::new(m00096_ldap_authenticate_users::Migration),
             Box::new(m00097_target_account_bindings::Migration),
             Box::new(m00098_unified_access_control::Migration),
             Box::new(m00099_access_policies::Migration),
+            Box::new(m00096_resource_provider::Migration),
+            Box::new(m00097_ssh_client_key_provider::Migration),
+            Box::new(m00098_gitops_sync::Migration),
+            Box::new(m00099_unique_admin_role_names::Migration),
+            Box::new(m00100_admin_role_builtin::Migration),
+            Box::new(m00101_s3_blank_prefix_keys::Migration),
+            Box::new(m00102_recording_node_id::Migration),
+            Box::new(m00103_ldap_object_uuid_type::Migration),
+            Box::new(m00104_ticket_origin::Migration),
+            Box::new(m00105_sso_credential_subject::Migration),
+            Box::new(m00106_gitops_and_ssh_key_permissions::Migration),
+            Box::new(m00107_preauth_limits::Migration),
+            Box::new(m00108_ssh_post_quantum_host_key::Migration),
+            Box::new(m00109_post_quantum_policy::Migration),
+            Box::new(m00110_ssh_post_quantum_client_key::Migration),
+            Box::new(m00111_post_quantum_services::Migration),
         ]
     }
 }
@@ -262,13 +297,13 @@ async fn run_locked<
     key: impl Display,
     f: F,
 ) -> Result<R, DbErr> {
-    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 
     match connection.get_database_backend() {
         DatabaseBackend::Postgres => {
-            let lock = connection.begin().await?;
+            let lock = begin_write(connection).await?;
             // lock is tx scoped
-            lock.execute(Statement::from_string(
+            lock.execute_raw(Statement::from_string(
                 DatabaseBackend::Postgres,
                 format!("SELECT pg_advisory_xact_lock({key})"),
             ))
@@ -278,16 +313,16 @@ async fn run_locked<
             result
         }
         DatabaseBackend::MySql => {
-            let lock = connection.begin().await?;
+            let lock = begin_write(connection).await?;
             // lock is session scoped
-            lock.execute(Statement::from_string(
+            lock.execute_raw(Statement::from_string(
                 DatabaseBackend::MySql,
                 format!("SELECT GET_LOCK('warpgate_migration_{key}', -1)"),
             ))
             .await?;
             let result = f().await;
             let release = lock
-                .execute(Statement::from_string(
+                .execute_raw(Statement::from_string(
                     DatabaseBackend::MySql,
                     format!("SELECT RELEASE_LOCK('warpgate_migration_{key}')"),
                 ))
@@ -297,6 +332,9 @@ async fn run_locked<
             result
         }
         DatabaseBackend::Sqlite => f().await,
+        backend => Err(DbErr::Migration(format!(
+            "unsupported database backend: {backend:?}"
+        ))),
     }
 }
 
@@ -309,6 +347,12 @@ pub async fn migrate_database(connection: &DatabaseConnection) -> Result<(), DbE
     .await?;
 
     Ok(())
+}
+
+pub async fn has_pending_migrations(connection: &DatabaseConnection) -> Result<bool, DbErr> {
+    Ok(!Migrator::get_pending_migrations(connection)
+        .await?
+        .is_empty())
 }
 
 /// Apply `steps` pending migrations.
@@ -337,7 +381,7 @@ async fn run_maybe_in_tx(
     steps: Option<u32>,
 ) -> Result<(), DbErr> {
     if connection.get_database_backend() == DatabaseBackend::Sqlite {
-        let tx = connection.begin().await?;
+        let tx = begin_write(connection).await?;
         run(&tx, direction, steps).await?;
         tx.commit().await
     } else {
@@ -356,9 +400,23 @@ async fn run<'c, C: IntoSchemaManagerConnection<'c>>(
     }
 }
 
+/// Applies every migration that runs before `name`, so a test can seed the
+/// schema that migration starts from
+#[cfg(all(test, feature = "sqlite"))]
+pub(crate) async fn migrate_up_to(db: &DatabaseConnection, name: &str) {
+    let steps = Migrator::migrations()
+        .iter()
+        .position(|migration| migration.name() == name)
+        .unwrap();
+    Migrator::up(db, Some(steps.try_into().unwrap()))
+        .await
+        .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
-    use sea_orm::{ConnectOptions, Database};
+    use sea_orm::SqlxSqliteConnector;
+    use sea_orm::sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 
     use super::{migrate_database, migrate_database_down, migrate_database_up};
@@ -368,20 +426,24 @@ mod tests {
     #[tokio::test]
     async fn sqlite_migrations_run_through_a_pool() {
         set_config_migration_values(ConfigMigrationValues::default());
-        let path = std::env::temp_dir().join(format!(
-            "warpgate-migrations-{}.sqlite3",
-            std::process::id()
-        ));
-        let mut opt = ConnectOptions::new(format!("sqlite://{}?mode=rwc", path.display()));
-        opt.max_connections(100);
-        let db = Database::connect(opt).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Opened by filename: a Windows path does not survive a `sqlite:` URL
+        let pool = SqlitePoolOptions::new()
+            .max_connections(100)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(dir.path().join("db.sqlite3"))
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        let db = SqlxSqliteConnector::from_sqlx_sqlite_pool(pool);
 
         migrate_database(&db).await.unwrap();
         migrate_database_down(&db, 1).await.unwrap();
         migrate_database_up(&db, 1).await.unwrap();
 
         db.close().await.unwrap();
-        std::fs::remove_file(path).unwrap();
     }
 
     /// 20, 25, 26: the access-control migration on a database as m00097 left it. Access is
@@ -389,10 +451,13 @@ mod tests {
     /// running it again gives the same result. The deployed m00097 keeps its place.
     #[tokio::test]
     async fn the_access_control_migration_carries_access_over_and_reruns_cleanly() {
-        use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, Set};
+        // The rows are written at an older schema than today's entities, so only the columns
+        // set here are named, and nothing is read back that has been added since.
+        use sea_orm::{ActiveModelTrait, Database, EntityTrait, PaginatorTrait, QuerySelect, Set};
         use sea_orm_migration::{MigrationName, MigratorTrait};
         use time::OffsetDateTime;
         use uuid::Uuid;
+        use warpgate_common::{RoleId, TargetId, UserId};
         use warpgate_db_entities::{
             AccessAssignment, AccessGroupExclusion, AccessGroupGrant, AccessMigrationReview, Role,
             Target, TargetAccount, TargetAccountBinding, TargetRoleAssignment, User,
@@ -428,8 +493,8 @@ mod tests {
         let mut users = vec![];
         for name in ["ahmad", "yusif"] {
             let id = Uuid::new_v4();
-            User::ActiveModel {
-                id: Set(id),
+            User::Entity::insert(User::ActiveModel {
+                id: Set(UserId(id)),
                 username: Set(name.into()),
                 description: Set(String::new()),
                 credential_policy: Set(serde_json::json!({})),
@@ -437,27 +502,29 @@ mod tests {
                 ldap_server_id: Set(None),
                 ldap_object_uuid: Set(None),
                 allowed_ip_ranges: Set(serde_json::Value::Null),
-            }
-            .insert(&db)
+                ..Default::default()
+            })
+            .exec_without_returning(&db)
             .await
             .unwrap();
             users.push(id);
         }
         let (ahmad, yusif) = (users[0], users[1]);
         let ops = Uuid::new_v4();
-        Role::ActiveModel {
-            id: Set(ops),
+        Role::Entity::insert(Role::ActiveModel {
+            id: Set(RoleId(ops)),
             name: Set("ops".into()),
             description: Set(String::new()),
             is_default: Set(false),
-        }
-        .insert(&db)
+            ..Default::default()
+        })
+        .exec_without_returning(&db)
         .await
         .unwrap();
         for user_id in [ahmad, yusif] {
             UserRoleAssignment::ActiveModel {
-                user_id: Set(user_id),
-                role_id: Set(ops),
+                user_id: Set(UserId(user_id)),
+                role_id: Set(RoleId(ops)),
                 granted_at: Set(Some(now)),
                 expires_at: Set(None),
                 revoked_at: Set(None),
@@ -467,8 +534,8 @@ mod tests {
             .unwrap();
         }
         let server = Uuid::new_v4();
-        Target::ActiveModel {
-            id: Set(server),
+        Target::Entity::insert(Target::ActiveModel {
+            id: Set(TargetId(server)),
             name: Set("LINUX-SRV-01".into()),
             description: Set(String::new()),
             kind: Set(warpgate_db_entities::Target::TargetKind::Ssh),
@@ -480,13 +547,14 @@ mod tests {
             ticket_require_approval: Set(false),
             ticket_max_uses: Set(None),
             require_approval: Set(false),
-        }
-        .insert(&db)
+            ..Default::default()
+        })
+        .exec_without_returning(&db)
         .await
         .unwrap();
         TargetRoleAssignment::ActiveModel {
-            target_id: Set(server),
-            role_id: Set(ops),
+            target_id: Set(TargetId(server)),
+            role_id: Set(RoleId(ops)),
         }
         .insert(&db)
         .await
@@ -536,12 +604,14 @@ mod tests {
         let first = counts(&db).await;
         // deploy (primary) and admin; yusif's binding; the role's grant; yusif excluded from it
         assert_eq!(&first[..4], &[2, 1, 1, 1]);
-        let options = Target::Entity::find_by_id(server)
+        let options = Target::Entity::find_by_id(TargetId(server))
+            .select_only()
+            .column(Target::Column::Options)
+            .into_tuple::<serde_json::Value>()
             .one(&db)
             .await
             .unwrap()
-            .unwrap()
-            .options;
+            .unwrap();
         assert_eq!(
             options["ssh"]["username"], "",
             "the credential moved to the account"
@@ -563,12 +633,14 @@ mod tests {
         );
 
         migrate_database_down(&db, 1).await.unwrap();
-        let options = Target::Entity::find_by_id(server)
+        let options = Target::Entity::find_by_id(TargetId(server))
+            .select_only()
+            .column(Target::Column::Options)
+            .into_tuple::<serde_json::Value>()
             .one(&db)
             .await
             .unwrap()
-            .unwrap()
-            .options;
+            .unwrap();
         assert_eq!(
             options["ssh"]["username"], "deploy",
             "a rollback restores the settings"

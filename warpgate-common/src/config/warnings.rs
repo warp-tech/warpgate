@@ -27,16 +27,8 @@ pub fn emit_runtime_warning(message: String) {
 }
 
 pub fn warnings() -> Vec<String> {
-    let mut warnings = CONFIG_WARNINGS
-        .lock()
-        .map(|w| w.clone())
-        .unwrap_or_default();
-    warnings.extend(
-        RUNTIME_WARNINGS
-            .lock()
-            .map(|w| w.clone())
-            .unwrap_or_default(),
-    );
+    let mut warnings = CONFIG_WARNINGS.lock().map_or_default(|w| w.clone());
+    warnings.extend(RUNTIME_WARNINGS.lock().map_or_default(|w| w.clone()));
     warnings
 }
 

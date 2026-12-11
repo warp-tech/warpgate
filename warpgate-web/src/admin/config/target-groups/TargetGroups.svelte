@@ -6,12 +6,14 @@
      * when a group has one, and Add gated on targetsCreate.
      */
     import { api, type TargetGroup } from 'admin/lib/api'
+    import ManagedIcon from 'admin/lib/ManagedIcon.svelte'
     import { adminPermissions } from 'admin/lib/store'
     import GroupColorIcon from 'common/GroupColorIcon.svelte'
     import ItemList, {
         type LoadOptions,
         type PaginatedResponse,
     } from 'common/ItemList.svelte'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import { compare as naturalCompareFactory } from 'natural-orderby'
     import { from, map, type Observable } from 'rxjs'
     import { link, push } from 'svelte-spa-router'
@@ -51,6 +53,10 @@
     </Button>
 </div>
 
+<OnboardingHint>
+    Target groups are for visual organization only.
+</OnboardingHint>
+
 <ItemList load={getTargetGroups} showSearch={true}>
     {#snippet container(rows)}
         <ul class="wg-rows">
@@ -70,6 +76,7 @@
                             <GroupColorIcon color={group.color} />
                         {/if}
                         <strong>{group.name}</strong>
+                        <ManagedIcon provider={group.provider} />
                     </span>
                     {#if group.description}
                         <small>{group.description}</small>

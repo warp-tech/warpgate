@@ -1,7 +1,21 @@
 use poem_openapi::Enum;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize, Serialize, Clone, Copy, Enum, PartialEq, Eq, Default)]
+#[derive(
+    Debug,
+    Deserialize,
+    Serialize,
+    Clone,
+    Copy,
+    Enum,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Default,
+    JsonSchema,
+)]
 pub enum TlsMode {
     #[serde(rename = "disabled")]
     Disabled,
@@ -32,4 +46,13 @@ impl From<TlsMode> for String {
             TlsMode::Required => "Required".to_string(),
         }
     }
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, Enum, PartialEq, Eq, Default, JsonSchema)]
+pub enum TlsCryptoLevel {
+    #[serde(rename = "normal")]
+    #[default]
+    Normal,
+    #[serde(rename = "post_quantum_only")]
+    PostQuantumOnly,
 }

@@ -13,6 +13,7 @@ const LEAF_LABELS: Record<string, string> = {
     create: 'New',
     users: 'Users',
     credentials: 'Credentials',
+    schema: 'Config format',
 }
 
 /**

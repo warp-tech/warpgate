@@ -5,7 +5,7 @@ use sea_orm::ActiveValue::Set;
 use sea_orm::{ActiveModelTrait, Database, EntityTrait, ModelTrait};
 use serde_json::json;
 use time::{Duration, OffsetDateTime};
-use warpgate_common::{SSHTargetAuth, TargetOptions};
+use warpgate_common::{RoleId, SSHTargetAuth, TargetId, TargetOptions, UserId};
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 use warpgate_db_entities::{
     AccessAssignment as A, AccessGroupExclusion as X, AccessGroupGrant as G,
@@ -24,7 +24,7 @@ async fn migrated_db() -> DatabaseConnection {
 async fn user(db: &DatabaseConnection, name: &str, link: Option<(Uuid, Uuid)>) -> Uuid {
     let id = Uuid::new_v4();
     User::ActiveModel {
-        id: Set(id),
+        id: Set(UserId(id)),
         username: Set(name.to_owned()),
         description: Set(String::new()),
         credential_policy: Set(json!({})),
@@ -32,6 +32,7 @@ async fn user(db: &DatabaseConnection, name: &str, link: Option<(Uuid, Uuid)>) -
         ldap_server_id: Set(link.map(|(server, _)| server)),
         ldap_object_uuid: Set(link.map(|(_, entry)| entry)),
         allowed_ip_ranges: Set(serde_json::Value::Null),
+        provider: Set(None),
     }
     .insert(db)
     .await
@@ -42,7 +43,7 @@ async fn user(db: &DatabaseConnection, name: &str, link: Option<(Uuid, Uuid)>) -
 async fn target(db: &DatabaseConnection, name: &str, options: serde_json::Value) -> Target {
     let options: TargetOptions = serde_json::from_value(options).unwrap();
     let model = warpgate_db_entities::Target::ActiveModel {
-        id: Set(Uuid::new_v4()),
+        id: Set(TargetId(Uuid::new_v4())),
         name: Set(name.to_owned()),
         description: Set(String::new()),
         kind: Set(TargetKind::from(&options)),
@@ -54,6 +55,7 @@ async fn target(db: &DatabaseConnection, name: &str, options: serde_json::Value)
         ticket_require_approval: Set(false),
         ticket_max_uses: Set(None),
         require_approval: Set(false),
+        provider: Set(None),
     }
     .insert(db)
     .await
@@ -145,16 +147,17 @@ async fn assign(
 async fn group(db: &DatabaseConnection, name: &str, members: &[Uuid]) -> Uuid {
     let id = Uuid::new_v4();
     Role::ActiveModel {
-        id: Set(id),
+        id: Set(RoleId(id)),
         name: Set(name.to_owned()),
         description: Set(String::new()),
         is_default: Set(false),
+        provider: Set(None),
     }
     .insert(db)
     .await
     .unwrap();
     for member in members {
-        UserRoleAssignment::Entity::idempotent_grant(db, *member, id, None)
+        UserRoleAssignment::Entity::idempotent_grant(db, UserId(*member), RoleId(id), None)
             .await
             .unwrap();
     }
@@ -233,22 +236,22 @@ async fn a_direct_assignment_grants_its_account_and_nothing_else_does() {
     let ahmad = user(&db, "ahmad", None).await;
     let yusif = user(&db, "yusif", None).await;
     let server = ssh_target(&db, "LINUX-SRV-01").await;
-    let deploy = account(&db, server.id, NewAccount::key("deploy")).await;
-    assign(&db, ahmad, server.id, Some(deploy)).await;
+    let deploy = account(&db, server.id.0, NewAccount::key("deploy")).await;
+    assign(&db, ahmad, server.id.0, Some(deploy)).await;
 
-    assert!(has_access(&db, ahmad, server.id).await.unwrap());
+    assert!(has_access(&db, ahmad, server.id.0).await.unwrap());
     assert_eq!(
         resolved_account(&db, ahmad, &server, None).await.unwrap(),
         deploy
     );
-    assert!(!has_access(&db, yusif, server.id).await.unwrap());
+    assert!(!has_access(&db, yusif, server.id.0).await.unwrap());
     assert!(matches!(
         resolved_account(&db, yusif, &server, None).await,
         Err(AccessError::NoAccess)
     ));
     assert_eq!(
         authorized_target_ids(&db, ahmad).await.unwrap(),
-        HashSet::from([server.id])
+        HashSet::from([server.id.0])
     );
 }
 
@@ -258,17 +261,17 @@ async fn an_access_role_alone_grants_nothing() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad", None).await;
     let server = ssh_target(&db, "LINUX-SRV-01").await;
-    account(&db, server.id, NewAccount::key("deploy")).await;
+    account(&db, server.id.0, NewAccount::key("deploy")).await;
     let ops = group(&db, "ops", &[ahmad]).await;
     warpgate_db_entities::TargetRoleAssignment::ActiveModel {
         target_id: Set(server.id),
-        role_id: Set(ops),
+        role_id: Set(RoleId(ops)),
     }
     .insert(&db)
     .await
     .unwrap();
 
-    assert!(!has_access(&db, ahmad, server.id).await.unwrap());
+    assert!(!has_access(&db, ahmad, server.id.0).await.unwrap());
 }
 
 /// 4, 5, 38: revoked, disabled and expired assignments let nobody in.
@@ -277,27 +280,27 @@ async fn revoked_disabled_and_expired_assignments_deny() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad", None).await;
     let server = ssh_target(&db, "LINUX-SRV-01").await;
-    let deploy = account(&db, server.id, NewAccount::key("deploy")).await;
-    let id = assign(&db, ahmad, server.id, Some(deploy)).await;
+    let deploy = account(&db, server.id.0, NewAccount::key("deploy")).await;
+    let id = assign(&db, ahmad, server.id.0, Some(deploy)).await;
     let assignment = A::Entity::find_by_id(id).one(&db).await.unwrap().unwrap();
 
     let mut disabled: A::ActiveModel = assignment.clone().into();
     disabled.enabled = Set(false);
     disabled.update(&db).await.unwrap();
-    assert!(!has_access(&db, ahmad, server.id).await.unwrap());
+    assert!(!has_access(&db, ahmad, server.id.0).await.unwrap());
 
     let mut expired: A::ActiveModel = assignment.clone().into();
     expired.enabled = Set(true);
     expired.expires_at = Set(Some(OffsetDateTime::now_utc() - Duration::minutes(1)));
     expired.update(&db).await.unwrap();
-    assert!(!has_access(&db, ahmad, server.id).await.unwrap());
+    assert!(!has_access(&db, ahmad, server.id.0).await.unwrap());
     let listed = effective_assignments(&db, AssignmentFilter::default(), OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_eq!(listed[0].problem, Some("expired"));
 
     assignment.delete(&db).await.unwrap();
-    assert!(!has_access(&db, ahmad, server.id).await.unwrap());
+    assert!(!has_access(&db, ahmad, server.id.0).await.unwrap());
 }
 
 /// 6: a disabled account lets nobody in, whatever is assigned.
@@ -306,8 +309,8 @@ async fn a_disabled_account_denies() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad", None).await;
     let server = ssh_target(&db, "LINUX-SRV-01").await;
-    let deploy = account(&db, server.id, NewAccount::key("deploy")).await;
-    assign(&db, ahmad, server.id, Some(deploy)).await;
+    let deploy = account(&db, server.id.0, NewAccount::key("deploy")).await;
+    assign(&db, ahmad, server.id.0, Some(deploy)).await;
     let model = TargetAccount::Entity::find_by_id(deploy)
         .one(&db)
         .await
@@ -317,7 +320,7 @@ async fn a_disabled_account_denies() {
     model.enabled = Set(false);
     model.update(&db).await.unwrap();
 
-    assert!(!has_access(&db, ahmad, server.id).await.unwrap());
+    assert!(!has_access(&db, ahmad, server.id.0).await.unwrap());
 }
 
 /// 7, 8, 9: a forged id, another target's account and another user's account are refused.
@@ -328,11 +331,11 @@ async fn forged_and_foreign_accounts_are_refused() {
     let yusif = user(&db, "yusif", None).await;
     let server = ssh_target(&db, "LINUX-SRV-01").await;
     let other = ssh_target(&db, "LINUX-SRV-02").await;
-    let deploy = account(&db, server.id, NewAccount::key("deploy")).await;
-    let admin = account(&db, server.id, NewAccount::key("admin")).await;
-    let elsewhere = account(&db, other.id, NewAccount::key("root")).await;
-    assign(&db, ahmad, server.id, Some(deploy)).await;
-    assign(&db, yusif, server.id, Some(admin)).await;
+    let deploy = account(&db, server.id.0, NewAccount::key("deploy")).await;
+    let admin = account(&db, server.id.0, NewAccount::key("admin")).await;
+    let elsewhere = account(&db, other.id.0, NewAccount::key("root")).await;
+    assign(&db, ahmad, server.id.0, Some(deploy)).await;
+    assign(&db, yusif, server.id.0, Some(admin)).await;
 
     for forged in [Uuid::new_v4(), admin, elsewhere] {
         assert!(
@@ -356,8 +359,8 @@ async fn forged_and_foreign_accounts_are_refused() {
 
     // An assignment row naming another target's account (possible in the database, not
     // through the API) is never usable.
-    assign(&db, ahmad, other.id, Some(admin)).await;
-    assert!(!has_access(&db, ahmad, other.id).await.unwrap());
+    assign(&db, ahmad, other.id.0, Some(admin)).await;
+    assert!(!has_access(&db, ahmad, other.id.0).await.unwrap());
 }
 
 /// 10, 11, 12: a target holds any number of accounts; with several assigned, the user must
@@ -369,10 +372,10 @@ async fn several_accounts_need_an_explicit_choice() {
     let server = ssh_target(&db, "LINUX-SRV-01").await;
     let mut accounts = vec![];
     for name in ["deploy", "backup", "monitor", "admin"] {
-        accounts.push(account(&db, server.id, NewAccount::key(name)).await);
+        accounts.push(account(&db, server.id.0, NewAccount::key(name)).await);
     }
-    assign(&db, ahmad, server.id, Some(accounts[0])).await;
-    assign(&db, ahmad, server.id, Some(accounts[1])).await;
+    assign(&db, ahmad, server.id.0, Some(accounts[0])).await;
+    assign(&db, ahmad, server.id.0, Some(accounts[1])).await;
 
     assert!(matches!(
         resolved_account(&db, ahmad, &server, None).await,
@@ -397,7 +400,7 @@ async fn several_accounts_need_an_explicit_choice() {
     );
     // Accounts stay with their target.
     let other = ssh_target(&db, "LINUX-SRV-02").await;
-    assert!(!has_access(&db, ahmad, other.id).await.unwrap());
+    assert!(!has_access(&db, ahmad, other.id.0).await.unwrap());
 }
 
 /// 14: a linked directory account is each user's own: it keeps no password, follows the
@@ -408,7 +411,7 @@ async fn directory_accounts_follow_the_users_link_and_store_no_password() {
     let server = ssh_target(&db, "LINUX-SRV-01").await;
     let directory = account(
         &db,
-        server.id,
+        server.id.0,
         NewAccount {
             kind: TargetAccountKind::Directory,
             name: "",
@@ -429,8 +432,8 @@ async fn directory_accounts_follow_the_users_link_and_store_no_password() {
     assert!(check_account(Protocol::Ssh, &model).is_ok());
 
     let unlinked = user(&db, "unlinked", None).await;
-    assign(&db, unlinked, server.id, Some(directory)).await;
-    assert!(!has_access(&db, unlinked, server.id).await.unwrap());
+    assign(&db, unlinked, server.id.0, Some(directory)).await;
+    assert!(!has_access(&db, unlinked, server.id.0).await.unwrap());
 
     // The assignment records the link it was made for; another entry does not inherit it.
     let directory_server = warpgate_db_entities::LdapServer::ActiveModel {
@@ -457,9 +460,9 @@ async fn directory_accounts_follow_the_users_link_and_store_no_password() {
     .unwrap()
     .id;
     let linked = user(&db, "linked", Some((directory_server, Uuid::new_v4()))).await;
-    assign(&db, linked, server.id, Some(directory)).await;
+    assign(&db, linked, server.id.0, Some(directory)).await;
     assert!(
-        !has_access(&db, linked, server.id).await.unwrap(),
+        !has_access(&db, linked, server.id.0).await.unwrap(),
         "assigned without the user's link, so not theirs"
     );
 }
@@ -470,15 +473,15 @@ async fn deleting_an_account_removes_its_access() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad", None).await;
     let server = ssh_target(&db, "LINUX-SRV-01").await;
-    let deploy = account(&db, server.id, NewAccount::key("deploy")).await;
-    assign(&db, ahmad, server.id, Some(deploy)).await;
-    assert!(has_access(&db, ahmad, server.id).await.unwrap());
+    let deploy = account(&db, server.id.0, NewAccount::key("deploy")).await;
+    assign(&db, ahmad, server.id.0, Some(deploy)).await;
+    assert!(has_access(&db, ahmad, server.id.0).await.unwrap());
 
     TargetAccount::Entity::delete_by_id(deploy)
         .exec(&db)
         .await
         .unwrap();
-    assert!(!has_access(&db, ahmad, server.id).await.unwrap());
+    assert!(!has_access(&db, ahmad, server.id.0).await.unwrap());
 }
 
 /// 16, 19: a group's grant gives its active members the account; membership changes show at
@@ -489,24 +492,24 @@ async fn group_grants_follow_membership() {
     let ahmad = user(&db, "ahmad", None).await;
     let yusif = user(&db, "yusif", None).await;
     let server = ssh_target(&db, "LINUX-SRV-01").await;
-    let deploy = account(&db, server.id, NewAccount::key("deploy")).await;
+    let deploy = account(&db, server.id.0, NewAccount::key("deploy")).await;
     let dbas = group(&db, "Database Administrators", &[ahmad]).await;
-    grant(&db, dbas, server.id, Some(deploy)).await;
+    grant(&db, dbas, server.id.0, Some(deploy)).await;
 
-    assert!(has_access(&db, ahmad, server.id).await.unwrap());
-    assert!(!has_access(&db, yusif, server.id).await.unwrap());
-    let listed = usable_assignments(&db, ahmad, server.id).await.unwrap();
+    assert!(has_access(&db, ahmad, server.id.0).await.unwrap());
+    assert!(!has_access(&db, yusif, server.id.0).await.unwrap());
+    let listed = usable_assignments(&db, ahmad, server.id.0).await.unwrap();
     assert!(matches!(
         &listed[0].source,
         AssignmentSource::Group { group_name, .. } if group_name == "Database Administrators"
     ));
 
-    UserRoleAssignment::Entity::idempotent_grant(&db, yusif, dbas, None)
+    UserRoleAssignment::Entity::idempotent_grant(&db, UserId(yusif), RoleId(dbas), None)
         .await
         .unwrap();
-    assert!(has_access(&db, yusif, server.id).await.unwrap());
+    assert!(has_access(&db, yusif, server.id.0).await.unwrap());
 
-    let membership = UserRoleAssignment::Entity::find_by_id((ahmad, dbas))
+    let membership = UserRoleAssignment::Entity::find_by_id((UserId(ahmad), RoleId(dbas)))
         .one(&db)
         .await
         .unwrap()
@@ -514,7 +517,7 @@ async fn group_grants_follow_membership() {
     let mut revoked: UserRoleAssignment::ActiveModel = membership.into();
     revoked.revoked_at = Set(Some(OffsetDateTime::now_utc()));
     revoked.update(&db).await.unwrap();
-    assert!(!has_access(&db, ahmad, server.id).await.unwrap());
+    assert!(!has_access(&db, ahmad, server.id.0).await.unwrap());
 }
 
 /// 17: a group cannot grant past the rules: another target's account, or an excluded member.
@@ -524,15 +527,15 @@ async fn group_changes_cannot_bypass_the_rules() {
     let ahmad = user(&db, "ahmad", None).await;
     let server = ssh_target(&db, "LINUX-SRV-01").await;
     let other = ssh_target(&db, "LINUX-SRV-02").await;
-    let elsewhere = account(&db, other.id, NewAccount::key("root")).await;
+    let elsewhere = account(&db, other.id.0, NewAccount::key("root")).await;
     let ops = group(&db, "ops", &[ahmad]).await;
-    grant(&db, ops, server.id, Some(elsewhere)).await;
-    assert!(!has_access(&db, ahmad, server.id).await.unwrap());
+    grant(&db, ops, server.id.0, Some(elsewhere)).await;
+    assert!(!has_access(&db, ahmad, server.id.0).await.unwrap());
 
-    let deploy = account(&db, server.id, NewAccount::key("deploy")).await;
-    grant(&db, ops, server.id, Some(deploy)).await;
-    exclude(&db, ops, ahmad, server.id, Some(deploy)).await;
-    assert!(!has_access(&db, ahmad, server.id).await.unwrap());
+    let deploy = account(&db, server.id.0, NewAccount::key("deploy")).await;
+    grant(&db, ops, server.id.0, Some(deploy)).await;
+    exclude(&db, ops, ahmad, server.id.0, Some(deploy)).await;
+    assert!(!has_access(&db, ahmad, server.id.0).await.unwrap());
 }
 
 /// 18: excluding a user from a group's grant leaves their direct assignment of the same
@@ -542,13 +545,13 @@ async fn excluding_from_a_group_keeps_direct_assignments() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad", None).await;
     let server = ssh_target(&db, "LINUX-SRV-01").await;
-    let deploy = account(&db, server.id, NewAccount::key("deploy")).await;
+    let deploy = account(&db, server.id.0, NewAccount::key("deploy")).await;
     let ops = group(&db, "ops", &[ahmad]).await;
-    grant(&db, ops, server.id, Some(deploy)).await;
-    assign(&db, ahmad, server.id, Some(deploy)).await;
-    exclude(&db, ops, ahmad, server.id, Some(deploy)).await;
+    grant(&db, ops, server.id.0, Some(deploy)).await;
+    assign(&db, ahmad, server.id.0, Some(deploy)).await;
+    exclude(&db, ops, ahmad, server.id.0, Some(deploy)).await;
 
-    assert!(has_access(&db, ahmad, server.id).await.unwrap());
+    assert!(has_access(&db, ahmad, server.id.0).await.unwrap());
     let all = effective_assignments(
         &db,
         AssignmentFilter {
@@ -575,15 +578,15 @@ async fn accountless_entitlements_are_for_accountless_protocols() {
     let ahmad = user(&db, "ahmad", None).await;
     let web = target(&db, "web", json!({"http": {"url": "http://x"}})).await;
     let server = ssh_target(&db, "LINUX-SRV-01").await;
-    assign(&db, ahmad, web.id, None).await;
-    assign(&db, ahmad, server.id, None).await;
+    assign(&db, ahmad, web.id.0, None).await;
+    assign(&db, ahmad, server.id.0, None).await;
 
-    assert!(has_access(&db, ahmad, web.id).await.unwrap());
+    assert!(has_access(&db, ahmad, web.id.0).await.unwrap());
     assert!(matches!(
         resolve_connection(&db, who(ahmad), &web, None, false).await,
         Ok(ConnectionAccess::Accountless)
     ));
-    assert!(!has_access(&db, ahmad, server.id).await.unwrap());
+    assert!(!has_access(&db, ahmad, server.id.0).await.unwrap());
 }
 
 /// A ticket admits its user without an assignment: as their own account when they have
@@ -595,7 +598,7 @@ async fn a_ticket_connects_as_the_primary_account_without_an_assignment() {
     let server = ssh_target(&db, "LINUX-SRV-01").await;
     let primary = account(
         &db,
-        server.id,
+        server.id.0,
         NewAccount {
             primary: true,
             ..NewAccount::key("deploy")

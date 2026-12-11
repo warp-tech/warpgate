@@ -1,13 +1,11 @@
 pub mod auth;
 pub mod capabilities;
 pub mod connect;
-pub mod packet;
 pub mod response;
 pub mod row;
 pub mod text;
 
 pub use capabilities::Capabilities;
-pub use packet::Packet;
 pub use row::Row;
 
 #[cfg(test)]
@@ -18,8 +16,8 @@ mod truncation_tests {
     use super::Capabilities;
     use super::auth::AuthPlugin;
     use super::connect::{AuthSwitchRequest, Handshake, HandshakeResponse};
-    use super::response::{EofPacket, ErrPacket, OkPacket};
-    use super::text::{ColumnDefinition, Query};
+    use super::response::ErrPacket;
+    use super::text::Query;
     use crate::io::{Decode, Encode};
 
     /// Feeds every strict prefix of a valid packet to `decode`; it must
@@ -70,23 +68,12 @@ mod truncation_tests {
             b"\n8.0.18\x00\x19\x00\x00\x00\x114aB0c\x06g\x00\xff\xff\xff\x02\x00\xff\xc7\x15\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00tL\x03s\x0f[4\rl4. \x00caching_sha2_password\x00",
             Handshake::decode,
         );
-        assert_prefixes_dont_panic(
-            b"\x00\xfc\x01\x00\xfd\x01\x00\x00\x02\x00\x00\x00",
-            OkPacket::decode,
-        );
         assert_prefixes_dont_panic(b"\xff\x19\x04#42000Unknown database", |b| {
             ErrPacket::decode_with(b, Capabilities::PROTOCOL_41)
-        });
-        assert_prefixes_dont_panic(b"\xfe\x00\x00\x02\x00", |b| {
-            EofPacket::decode_with(b, Capabilities::empty())
         });
         assert_prefixes_dont_panic(
             b"\xfemysql_native_password\x00abc\x00",
             AuthSwitchRequest::decode,
-        );
-        assert_prefixes_dont_panic(
-            b"\x03def\x00\x00\x00\x01a\x01a\x0c\x21\x00\x0b\x00\x00\x00\x03\x00\x00\x00\x00\x00",
-            |b| ColumnDefinition::decode_with(b, Capabilities::empty()),
         );
     }
 }

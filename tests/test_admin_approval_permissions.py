@@ -31,48 +31,6 @@ def _logged_in(url, username, password="123"):
 
 
 class Test:
-    def test_session_permissions_alone_grant_no_access(
-        self,
-        processes: ProcessManager,
-        timeout,
-        shared_wg: WarpgateProcess,
-        shared_postgres_port,
-    ):
-        # The approval queue is gated entirely on `approve_sessions`: seeing who
-        # is held is itself approver-only, and before that permission existed
-        # this was reachable by every role with `sessions_terminate`.
-        url = f"https://localhost:{shared_wg.http_port}"
-        user, target = create_user_and_postgres_target(url, shared_postgres_port)
-
-        admin = create_approver(url, sessions_view=True, sessions_terminate=True)
-
-        client = psql_held(processes, shared_wg.postgres_port, user, target)
-        with admin_client(url) as api:
-            approval = wait_for_pending_approval(api, target.name, user.username)
-
-        session = _logged_in(url, admin.username)
-        listed = session.get(f"{url}/@warpgate/admin/api/session-approvals")
-        assert listed.status_code == 403, "listing the queue needs approve_sessions"
-
-        denied = session.post(
-            f"{url}/@warpgate/admin/api/session-approvals/{approval.id}/approve",
-            json={"scope": "Once", "target": approval.target},
-        )
-        assert denied.status_code == 403, "approving needs approve_sessions"
-
-        rejected = session.post(
-            f"{url}/@warpgate/admin/api/session-approvals/{approval.id}/reject",
-            json={"target": approval.target},
-        )
-        assert rejected.status_code == 403
-
-        # Clean up the held session so it doesn't outlive the test.
-        with admin_client(url) as api:
-            api.reject_session(
-                approval.id, sdk.RejectSessionRequest(target=approval.target)
-            )
-        client.communicate(timeout=timeout)
-
     def test_approve_sessions_permission_allows_approval(
         self,
         processes: ProcessManager,

@@ -55,7 +55,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task;
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 use tracing::{debug, error, info, trace, warn};
 
 use crate::autodetect::{AutoDetectHandles, AutoDetectManager, AutoDetectOutcome};
@@ -736,6 +736,10 @@ pub struct RdpServerOptions {
     /// multitransport is offered. `None` disables the feature entirely. Set
     /// via [`RdpServerBuilder::with_udp_transport`](crate::RdpServerBuilder::with_udp_transport).
     pub udp_bind_addr: Option<SocketAddr>,
+    /// See [`RdpServerBuilder::with_max_static_channel_message_size`](crate::RdpServerBuilder::with_max_static_channel_message_size).
+    pub max_static_channel_message_size: Option<usize>,
+    /// See [`RdpServerBuilder::with_max_dynamic_channel_message_size`](crate::RdpServerBuilder::with_max_dynamic_channel_message_size).
+    pub max_dynamic_channel_message_size: Option<usize>,
 }
 
 impl RdpServerOptions {
@@ -848,10 +852,22 @@ fn pick_remotefx_codec(
     .find_map(|(codec, _)| pick(codec))
 }
 
+/// Picks the TLS config for a client from its ClientHello. An error refuses the client.
+pub type TlsConfigSelector = Arc<
+    dyn for<'a> Fn(&tokio_rustls::rustls::server::ClientHello<'a>) -> std::pin::Pin<
+            Box<dyn Future<Output = std::io::Result<Arc<tokio_rustls::rustls::ServerConfig>>> + Send>,
+        >
+        + Send
+        + Sync,
+>;
+
 #[derive(Clone)]
 pub enum RdpServerSecurity {
     None,
     Tls(TlsAcceptor),
+    /// [`Tls`](Self::Tls) with the config picked per client. Has no single
+    /// certificate to reuse, so UDP multitransport is not offered.
+    TlsPerClient(TlsConfigSelector),
     /// Used for both hybrid + hybrid-ex.
     Hybrid((TlsAcceptor, Vec<u8>)),
 }
@@ -860,7 +876,7 @@ impl RdpServerSecurity {
     pub fn flag(&self) -> nego::SecurityProtocol {
         match self {
             RdpServerSecurity::None => nego::SecurityProtocol::empty(),
-            RdpServerSecurity::Tls(_) => nego::SecurityProtocol::SSL,
+            RdpServerSecurity::Tls(_) | RdpServerSecurity::TlsPerClient(_) => nego::SecurityProtocol::SSL,
             RdpServerSecurity::Hybrid(_) => nego::SecurityProtocol::HYBRID | nego::SecurityProtocol::HYBRID_EX,
         }
     }
@@ -874,7 +890,7 @@ impl RdpServerSecurity {
     /// anyway (Enhanced Security only).
     fn tls_acceptor(&self) -> Option<&TlsAcceptor> {
         match self {
-            RdpServerSecurity::None => None,
+            RdpServerSecurity::None | RdpServerSecurity::TlsPerClient(_) => None,
             RdpServerSecurity::Tls(acceptor) | RdpServerSecurity::Hybrid((acceptor, _)) => Some(acceptor),
         }
     }
@@ -1696,12 +1712,24 @@ impl PendingConnection {
                     // which is empty only for `None`, and `accept_begin` yields
                     // `ShouldUpgrade` only when the negotiated flags are non-empty
                     // -- `None` always yields `Continue` instead (the arm below).
-                    let tls_acceptor = match security {
-                        RdpServerSecurity::Tls(acceptor) => acceptor,
-                        RdpServerSecurity::Hybrid((acceptor, _)) => acceptor,
+                    let accept = match security {
+                        RdpServerSecurity::Tls(acceptor) | RdpServerSecurity::Hybrid((acceptor, _)) => {
+                            acceptor.accept(stream).await
+                        }
+                        RdpServerSecurity::TlsPerClient(select) => {
+                            match LazyConfigAcceptor::new(tokio_rustls::rustls::server::Acceptor::default(), stream)
+                                .await
+                            {
+                                Ok(start) => {
+                                    let config = select(&start.client_hello());
+                                    match config.await { Ok(config) => start.into_stream(config).await, Err(e) => Err(e) }
+                                }
+                                Err(e) => Err(e),
+                            }
+                        }
                         RdpServerSecurity::None => unreachable!(),
                     };
-                    let accept = match tls_acceptor.accept(stream).await {
+                    let accept = match accept {
                         Ok(accept) => accept,
                         Err(e) => {
                             warn!("Failed to TLS accept: {}", e);
@@ -1871,6 +1899,18 @@ impl ConnectionState {
     }
 }
 
+/// CredSSP is accepted without a Kerberos config, so no KDC request is made
+struct NoNetworkClient;
+
+impl ironrdp_async::NetworkClient for NoNetworkClient {
+    async fn send(
+        &mut self,
+        _request: &ironrdp_connector::sspi::generator::NetworkRequest,
+    ) -> ironrdp_connector::ConnectorResult<Vec<u8>> {
+        Err(ironrdp_connector::general_err!("no KDC is configured"))
+    }
+}
+
 /// Advance a stream that is now past the security upgrade: mark the acceptor
 /// accordingly and, under [`RdpServerSecurity::Hybrid`], run the CredSSP
 /// exchange.
@@ -1904,7 +1944,7 @@ where
         ironrdp_acceptor::accept_credssp_with(
             framed,
             acceptor,
-            &mut ironrdp_tokio::reqwest::ReqwestNetworkClient::new(),
+            &mut NoNetworkClient,
             client_name.into(),
             pub_key.clone(),
             None,
@@ -2392,7 +2432,7 @@ impl RdpServer {
     fn supports_auto_reconnect(&self) -> bool {
         matches!(
             &self.opts.security,
-            RdpServerSecurity::Tls(_) | RdpServerSecurity::Hybrid(_)
+            RdpServerSecurity::Tls(_) | RdpServerSecurity::TlsPerClient(_) | RdpServerSecurity::Hybrid(_)
         )
     }
 
@@ -2763,6 +2803,10 @@ impl RdpServer {
             dvc
         };
 
+        let dvc = match self.opts.max_dynamic_channel_message_size {
+            Some(max_message_size) => dvc.with_max_message_size(max_message_size),
+            None => dvc,
+        };
         acceptor.attach_static_channel(dvc);
 
         for factory in &self.static_channel_factories {
@@ -5206,6 +5250,9 @@ impl RdpServer {
             server.set_client_frame_ack_limit(core_limit);
         }
         conn.static_channels = result.static_channels;
+        if let Some(max_message_size) = self.opts.max_static_channel_message_size {
+            conn.static_channels.set_max_message_size(max_message_size);
+        }
         conn.client_supports_heartbeat = result
             .client_early_capability_flags
             .contains(ironrdp_pdu::gcc::ClientEarlyCapabilityFlags::SUPPORT_HEART_BEAT_PDU);
@@ -6413,6 +6460,8 @@ mod preempt_tests {
                 remotefx_quant: Quant::default(),
                 remotefx_entropy_coder: None,
                 udp_bind_addr: None,
+                max_static_channel_message_size: None,
+                max_dynamic_channel_message_size: None,
             },
             creds: None,
             display: Arc::new(Mutex::new(Box::new(NoDisplay))),

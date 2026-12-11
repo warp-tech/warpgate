@@ -45,3 +45,5 @@ design/
 # a negation inside it cannot work; NOTES.md lives at the root instead.
 !/NOTES.md
 !/UPSTREAM-ISSUES.md
+
+coverage.lcov

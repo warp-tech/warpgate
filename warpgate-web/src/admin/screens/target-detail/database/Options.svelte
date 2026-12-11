@@ -51,7 +51,11 @@
 
 <h5>Transport</h5>
 
-<TlsConfiguration bind:value={options.tls} subject="this database" />
+<TlsConfiguration
+    bind:value={options.tls}
+    subject="this database"
+    protocol={options.kind}
+/>
 {#if options.tls.mode === TlsMode.Preferred}
     <!-- Upstream 8b9daba4: "Preferred" no longer falls back to a plaintext password. -->
     <p class="tls-note">

@@ -9,7 +9,6 @@
 //! kept as separate objects so the driver can await input and paint without aliasing one
 //! `&mut` across the `select!`.
 
-use std::convert::Infallible;
 use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
@@ -49,7 +48,7 @@ pub enum HoldFrame<'a> {
 }
 
 impl HoldFrame<'_> {
-    pub fn render(&self, screen: Screen, tick: u64) -> Result<Vec<u8>, Infallible> {
+    pub fn render(&self, screen: Screen, tick: u64) -> Vec<u8> {
         match self {
             Self::Prompt(prompt) => ui::render_authentication(screen, tick, prompt),
             Self::Connecting => ui::render_connecting(screen, tick),
@@ -146,7 +145,6 @@ pub async fn run_hold_screen<I, P>(
     services: &Services,
     state_id: UserSessionId,
     protocol: Protocol,
-    username: &str,
     remote_ip: IpAddr,
     input: &mut I,
     painter: &mut P,
@@ -218,7 +216,7 @@ where
                             && let AuthPrompt::Otp { entered } = &mut prompt
                         {
                             match otp
-                                .apply(action, services, &state, username, remote_ip)
+                                .apply(action, services, &state)
                                 .await
                             {
                                 OtpActionApplyOutcome::Applied => {

@@ -9,7 +9,9 @@ use sea_orm::{Database, EntityTrait};
 use serde_json::json;
 use time::Duration;
 use warpgate_common::auth::{ApprovalKind, ApprovalScope, AuthStateUserInfo};
-use warpgate_common::{NodeId, Protocol, RuleWindow, TargetOptions, UserSessionId};
+use warpgate_common::{
+    NodeId, Protocol, RoleId, RuleWindow, TargetId, TargetOptions, UserId, UserSessionId,
+};
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 use warpgate_db_entities::SessionApprovalRequest::{
     self as Requests, ApprovalActor, ApprovalRequestStatus,
@@ -55,7 +57,7 @@ async fn migrated_db() -> DatabaseConnection {
 async fn user(db: &DatabaseConnection, name: &str) -> Uuid {
     let id = Uuid::new_v4();
     User::ActiveModel {
-        id: Set(id),
+        id: Set(UserId(id)),
         username: Set(name.to_owned()),
         description: Set(String::new()),
         credential_policy: Set(json!({})),
@@ -63,6 +65,7 @@ async fn user(db: &DatabaseConnection, name: &str) -> Uuid {
         ldap_server_id: Set(None),
         ldap_object_uuid: Set(None),
         allowed_ip_ranges: Set(serde_json::Value::Null),
+        provider: Set(None),
     }
     .insert(db)
     .await
@@ -73,7 +76,7 @@ async fn user(db: &DatabaseConnection, name: &str) -> Uuid {
 async fn ssh_target(db: &DatabaseConnection, name: &str, require_approval: bool) -> CommonTarget {
     let options: TargetOptions = serde_json::from_value(json!({"ssh": {"host": "h"}})).unwrap();
     let model = warpgate_db_entities::Target::ActiveModel {
-        id: Set(Uuid::new_v4()),
+        id: Set(TargetId(Uuid::new_v4())),
         name: Set(name.to_owned()),
         description: Set(String::new()),
         kind: Set(TargetKind::from(&options)),
@@ -85,6 +88,7 @@ async fn ssh_target(db: &DatabaseConnection, name: &str, require_approval: bool)
         ticket_require_approval: Set(false),
         ticket_max_uses: Set(None),
         require_approval: Set(require_approval),
+        provider: Set(None),
     }
     .insert(db)
     .await
@@ -154,16 +158,17 @@ async fn assign(
 async fn group(db: &DatabaseConnection, name: &str, members: &[Uuid]) -> Uuid {
     let id = Uuid::new_v4();
     Role::ActiveModel {
-        id: Set(id),
+        id: Set(RoleId(id)),
         name: Set(name.to_owned()),
         description: Set(String::new()),
         is_default: Set(false),
+        provider: Set(None),
     }
     .insert(db)
     .await
     .unwrap();
     for member in members {
-        UserRoleAssignment::Entity::idempotent_grant(db, *member, id, None)
+        UserRoleAssignment::Entity::idempotent_grant(db, UserId(*member), RoleId(id), None)
             .await
             .unwrap();
     }
@@ -263,8 +268,8 @@ async fn a_connection_no_policy_covers_is_allowed_at_any_time() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
-    assign(&db, ahmad, server.id, deploy).await;
+    let deploy = account(&db, server.id.0, "deploy").await;
+    assign(&db, ahmad, server.id.0, deploy).await;
 
     assert!(!any_enabled(&db).await.unwrap());
     for when in [MONDAY_NOON, MONDAY_NIGHT, SATURDAY, SUNDAY] {
@@ -281,8 +286,8 @@ async fn an_assignments_schedule_asks_for_approval_outside_its_hours() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
-    let assignment = assign(&db, ahmad, server.id, deploy).await;
+    let deploy = account(&db, server.id.0, "deploy").await;
+    let assignment = assign(&db, ahmad, server.id.0, deploy).await;
     save_assignment_rules(
         &db,
         &assignment,
@@ -315,8 +320,8 @@ async fn a_denied_period_is_refused_even_though_approval_exists_elsewhere() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
-    let assignment = assign(&db, ahmad, server.id, deploy).await;
+    let deploy = account(&db, server.id.0, "deploy").await;
+    let assignment = assign(&db, ahmad, server.id.0, deploy).await;
     // The assignment's own rules would ask for approval at weekends...
     save_assignment_rules(
         &db,
@@ -339,7 +344,7 @@ async fn a_denied_period_is_refused_even_though_approval_exists_elsewhere() {
         &db,
         "No Sundays",
         PolicyScope {
-            target_id: Some(server.id),
+            target_id: Some(server.id.0),
             ..PolicyScope::default()
         },
         sundays,
@@ -361,8 +366,8 @@ async fn a_policy_that_allows_does_not_cancel_one_that_restricts() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
-    assign(&db, ahmad, server.id, deploy).await;
+    let deploy = account(&db, server.id.0, "deploy").await;
+    assign(&db, ahmad, server.id.0, deploy).await;
     standing_policy(
         &db,
         "Anytime",
@@ -377,7 +382,7 @@ async fn a_policy_that_allows_does_not_cancel_one_that_restricts() {
         &db,
         "Office hours",
         PolicyScope {
-            target_id: Some(server.id),
+            target_id: Some(server.id.0),
             ..PolicyScope::default()
         },
         office(RuleAction::RequireApproval),
@@ -398,8 +403,8 @@ async fn a_policy_applies_only_to_what_it_covers() {
     let server = ssh_target(&db, "srv", false).await;
     let other = ssh_target(&db, "other", false).await;
     for (who, target) in [(ahmad, &server), (yusif, &server), (ahmad, &other)] {
-        let deploy = account(&db, target.id, &format!("deploy-{who}")).await;
-        assign(&db, who, target.id, deploy).await;
+        let deploy = account(&db, target.id.0, &format!("deploy-{who}")).await;
+        assign(&db, who, target.id.0, deploy).await;
     }
     let ops = group(&db, "ops", &[yusif]).await;
 
@@ -409,7 +414,7 @@ async fn a_policy_applies_only_to_what_it_covers() {
         "Ahmad on srv",
         PolicyScope {
             user_id: Some(ahmad),
-            target_id: Some(server.id),
+            target_id: Some(server.id.0),
             ..PolicyScope::default()
         },
         office(RuleAction::Deny),
@@ -452,13 +457,13 @@ async fn a_disabled_policy_is_ignored() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
-    assign(&db, ahmad, server.id, deploy).await;
+    let deploy = account(&db, server.id.0, "deploy").await;
+    assign(&db, ahmad, server.id.0, deploy).await;
     let policy = standing_policy(
         &db,
         "Frozen",
         PolicyScope {
-            target_id: Some(server.id),
+            target_id: Some(server.id.0),
             ..PolicyScope::default()
         },
         AccessRules::new("UTC", RuleAction::Deny),
@@ -484,15 +489,15 @@ async fn a_policy_on_an_account_follows_the_account_the_connection_uses() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
-    let root = account(&db, server.id, "root").await;
-    assign(&db, ahmad, server.id, deploy).await;
-    assign(&db, ahmad, server.id, root).await;
+    let deploy = account(&db, server.id.0, "deploy").await;
+    let root = account(&db, server.id.0, "root").await;
+    assign(&db, ahmad, server.id.0, deploy).await;
+    assign(&db, ahmad, server.id.0, root).await;
     standing_policy(
         &db,
         "root needs approval",
         PolicyScope {
-            target_id: Some(server.id),
+            target_id: Some(server.id.0),
             target_account_id: Some(root),
             ..PolicyScope::default()
         },
@@ -524,13 +529,14 @@ async fn a_policy_on_an_account_follows_the_account_the_connection_uses() {
 // ---------------------------------------------------------------------------------------
 
 fn authorization(user_id: Uuid, target: CommonTarget) -> TargetAuthorization {
-    TargetAuthorization::for_test(
+    TargetAuthorization::new(
         AuthStateUserInfo {
-            id: user_id,
+            id: UserId(user_id),
             username: "ahmad".into(),
         },
         target,
         Protocol::Ssh,
+        None,
     )
 }
 
@@ -562,13 +568,13 @@ async fn the_gate_refuses_a_denied_connection_before_asking_anyone() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
-    assign(&db, ahmad, server.id, deploy).await;
+    let deploy = account(&db, server.id.0, "deploy").await;
+    assign(&db, ahmad, server.id.0, deploy).await;
     standing_policy(
         &db,
         "Frozen",
         PolicyScope {
-            target_id: Some(server.id),
+            target_id: Some(server.id.0),
             ..PolicyScope::default()
         },
         AccessRules::new("UTC", RuleAction::Deny),
@@ -586,13 +592,13 @@ async fn the_gate_asks_for_an_approval_bound_to_the_account() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
-    assign(&db, ahmad, server.id, deploy).await;
+    let deploy = account(&db, server.id.0, "deploy").await;
+    assign(&db, ahmad, server.id.0, deploy).await;
     standing_policy(
         &db,
         "Always ask",
         PolicyScope {
-            target_id: Some(server.id),
+            target_id: Some(server.id.0),
             ..PolicyScope::default()
         },
         AccessRules::new("UTC", RuleAction::RequireApproval),
@@ -639,7 +645,7 @@ async fn a_policy_must_cover_something_and_be_readable() {
             description: String::new(),
             enabled: true,
             scope: PolicyScope {
-                target_id: Some(server.id),
+                target_id: Some(server.id.0),
                 ..PolicyScope::default()
             },
             rules: AccessRules::new("Mars/Base", RuleAction::Deny),
@@ -677,10 +683,10 @@ async fn policy_names_are_unique_and_an_assignments_schedule_is_edited_with_it()
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
-    let assignment = assign(&db, ahmad, server.id, deploy).await;
+    let deploy = account(&db, server.id.0, "deploy").await;
+    let assignment = assign(&db, ahmad, server.id.0, deploy).await;
     let scope = PolicyScope {
-        target_id: Some(server.id),
+        target_id: Some(server.id.0),
         ..PolicyScope::default()
     };
     standing_policy(&db, "Office hours", scope, office(RuleAction::Deny)).await;
@@ -776,7 +782,7 @@ async fn ask(
             node_id: NodeId(Uuid::new_v4()),
             protocol: "ssh".into(),
             username: "ahmad".into(),
-            user_id,
+            user_id: UserId(user_id),
             remote_address: None,
             match_digest: None,
             started: now,
@@ -793,7 +799,7 @@ async fn ask(
         policy_name: Set("Always ask".into()),
         reason: Set("outside hours".into()),
         user_id: Set(user_id),
-        target_id: Set(target.id),
+        target_id: Set(target.id.0),
         target_account_id: Set(account_id),
         account_name: Set(Some("deploy".into())),
         expires_at: Set(now + expires_in),
@@ -821,7 +827,7 @@ impl Ask {
             kind: ApprovalKind::Admin,
             target: &self.target.name,
             user_id: self.user_id,
-            target_id: self.target.id,
+            target_id: self.target.id.0,
             target_account_id: self.account_id,
         }
     }
@@ -839,7 +845,7 @@ impl Ask {
             ApprovalDecision::Approved(ApprovalScope::Target),
             ApprovalActor {
                 username: Some("approver".into()),
-                user_id: approver,
+                user_id: UserId(approver),
             },
         )
         .await
@@ -852,7 +858,7 @@ async fn an_approval_is_single_use_even_when_attempts_race() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
+    let deploy = account(&db, server.id.0, "deploy").await;
     let ask = ask(
         &db,
         ahmad,
@@ -899,8 +905,8 @@ async fn an_approval_cannot_be_moved_to_another_user_target_or_account() {
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
     let other = ssh_target(&db, "other", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
-    let root = account(&db, server.id, "root").await;
+    let deploy = account(&db, server.id.0, "deploy").await;
+    let root = account(&db, server.id.0, "root").await;
     let ask = ask(
         &db,
         ahmad,
@@ -917,7 +923,7 @@ async fn an_approval_cannot_be_moved_to_another_user_target_or_account() {
     let mut wrong_user = ask.claim();
     wrong_user.user_id = Uuid::new_v4();
     let mut wrong_target = ask.claim();
-    wrong_target.target_id = other.id;
+    wrong_target.target_id = other.id.0;
     let mut wrong_account = ask.claim();
     wrong_account.target_account_id = Some(root);
     let mut no_account = ask.claim();
@@ -943,7 +949,7 @@ async fn the_request_and_the_approval_expire_separately() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
+    let deploy = account(&db, server.id.0, "deploy").await;
 
     // A request nobody answered in time can no longer be approved, and is closed.
     let lapsed = ask(
@@ -1009,7 +1015,7 @@ async fn only_a_named_approver_may_approve_and_never_the_requester() {
     let alice = user(&db, "alice").await;
     let bob = user(&db, "bob").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
+    let deploy = account(&db, server.id.0, "deploy").await;
     let constraints = vec![RuleApproval {
         approver_user_ids: vec![alice],
         ..RuleApproval::default()
@@ -1060,7 +1066,7 @@ async fn an_approval_cannot_be_widened_by_the_approver() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
+    let deploy = account(&db, server.id.0, "deploy").await;
     let request = ask(
         &db,
         ahmad,
@@ -1091,8 +1097,8 @@ async fn an_approval_does_not_survive_revoked_access() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
-    let assignment = assign(&db, ahmad, server.id, deploy).await;
+    let deploy = account(&db, server.id.0, "deploy").await;
+    let assignment = assign(&db, ahmad, server.id.0, deploy).await;
     let who = ConnectingUser {
         id: ahmad,
         username: "ahmad",
@@ -1127,7 +1133,7 @@ async fn statuses_are_read_off_the_request_and_its_context() {
     let db = migrated_db().await;
     let ahmad = user(&db, "ahmad").await;
     let server = ssh_target(&db, "srv", false).await;
-    let deploy = account(&db, server.id, "deploy").await;
+    let deploy = account(&db, server.id.0, "deploy").await;
     let request = ask(
         &db,
         ahmad,
@@ -1222,7 +1228,7 @@ async fn a_plain_request_is_decided_as_it_always_was() {
             node_id: NodeId(Uuid::new_v4()),
             protocol: "ssh".into(),
             username: "ahmad".into(),
-            user_id: ahmad,
+            user_id: UserId(ahmad),
             remote_address: None,
             match_digest: None,
             started: OffsetDateTime::now_utc(),
@@ -1241,7 +1247,7 @@ async fn a_plain_request_is_decided_as_it_always_was() {
         ApprovalDecision::Approved(ApprovalScope::AllTargets),
         ApprovalActor {
             username: Some("ahmad".into()),
-            user_id: ahmad,
+            user_id: UserId(ahmad),
         },
     )
     .await

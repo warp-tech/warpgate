@@ -3,10 +3,12 @@
      * Add a user — restyled in place.
      *
      * Behaviour preserved: createUser then replace() to the detail page, and
-     * usersCreate gating both the warning and the button.
+     * usersCreate gating the page (PermissionGate) and the button.
      */
     import { api } from 'admin/lib/api'
+    import PermissionGate from 'admin/lib/PermissionGate.svelte'
     import { stringifyError } from 'common/errors'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import { replace } from 'svelte-spa-router'
     import Button from 'ui/Button.svelte'
     import Callout from 'ui/Callout.svelte'
@@ -32,53 +34,56 @@
     }
 </script>
 
-<div class="wg-page-narrow">
-    <div class="wg-page-head">
-        <h1>Add a user</h1>
+<PermissionGate
+    perm="usersCreate"
+    message="You have no permission to create users."
+>
+    <div class="wg-page-narrow">
+        <div class="wg-page-head">
+            <h1>Add a user</h1>
+        </div>
+
+        {#if error}
+            <div class="notice">
+                <Callout tone="danger" title="Could not create the user">
+                    {error}
+                </Callout>
+            </div>
+        {/if}
+
+        <OnboardingHint>
+            Add a second, non-admin user that can only access targets you have
+            defined and not this admin interface
+        </OnboardingHint>
+
+        <form
+            class="wg-field-stack"
+            onsubmit={e => {
+                e.preventDefault()
+                create()
+            }}
+        >
+            <Input
+                label="Username"
+                required
+                autofocus
+                disabled={!$adminPermissions.usersCreate}
+                bind:value={username}
+            />
+            <div class="actions">
+                <Button
+                    variant="primary"
+                    type="submit"
+                    disabled={!$adminPermissions.usersCreate ||
+                        !username.trim()}
+                    click={create}
+                >
+                    Create user
+                </Button>
+            </div>
+        </form>
     </div>
-
-    {#if !$adminPermissions.usersCreate}
-        <div class="notice">
-            <Callout tone="warning" title="Not available to your role">
-                You do not have permission to create users.
-            </Callout>
-        </div>
-    {/if}
-
-    {#if error}
-        <div class="notice">
-            <Callout tone="danger" title="Could not create the user">
-                {error}
-            </Callout>
-        </div>
-    {/if}
-
-    <form
-        class="wg-field-stack"
-        onsubmit={e => {
-            e.preventDefault()
-            create()
-        }}
-    >
-        <Input
-            label="Username"
-            required
-            autofocus
-            disabled={!$adminPermissions.usersCreate}
-            bind:value={username}
-        />
-        <div class="actions">
-            <Button
-                variant="primary"
-                type="submit"
-                disabled={!$adminPermissions.usersCreate || !username.trim()}
-                click={create}
-            >
-                Create user
-            </Button>
-        </div>
-    </form>
-</div>
+</PermissionGate>
 
 <style>
     .notice {

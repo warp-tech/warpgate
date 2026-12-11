@@ -19,7 +19,7 @@ pub const MAX_CLIPBOARD_BYTES: usize = 10 * 1024 * 1024;
 
 pub const MAX_DESKTOP_DIM: u16 = 8192;
 
-pub fn check_desktop_size(width: u16, height: u16) -> Result<(), DesktopConnectionError> {
+pub const fn check_desktop_size(width: u16, height: u16) -> Result<(), DesktopConnectionError> {
     if width > MAX_DESKTOP_DIM || height > MAX_DESKTOP_DIM {
         return Err(DesktopConnectionError::OversizedDesktop { width, height });
     }

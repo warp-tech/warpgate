@@ -31,8 +31,9 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOr
 use time::OffsetDateTime;
 use tracing::{info, warn};
 use uuid::Uuid;
-use warpgate_common::audit::AuditEvent;
-use warpgate_common::{Protocol, Target, TargetAccountCredential, TargetOptions, WarpgateError};
+use warpgate_common::{
+    Protocol, Target, TargetAccountCredential, TargetId, TargetOptions, UserId, WarpgateError,
+};
 pub use warpgate_db_entities::AccessAssignment::AssignmentOrigin;
 use warpgate_db_entities::Target::TargetKind;
 pub use warpgate_db_entities::TargetAccount::{
@@ -43,6 +44,7 @@ use warpgate_db_entities::{
     User, UserRoleAssignment, UserSession,
 };
 
+use crate::logging::AuditEvent;
 use crate::{AdmittedTarget, Services, SessionsFilter};
 
 /// Whether a protocol signs in to the target as a remote account.
@@ -275,7 +277,7 @@ pub async fn effective_assignments(
                 .all(db)
                 .await?
                 .into_iter()
-                .map(|role| (role.id, role.name))
+                .map(|role| (role.id.0, role.name))
                 .collect();
             let mut exclusions = AccessGroupExclusion::Entity::find()
                 .filter(AccessGroupExclusion::Column::RoleId.is_in(group_ids.iter().copied()));
@@ -293,17 +295,17 @@ pub async fn effective_assignments(
                 .map(|e| ((e.role_id, e.user_id, e.target_id, e.account_key), e.id))
                 .collect();
             for grant in &grants {
-                for membership in memberships.iter().filter(|m| m.role_id == grant.role_id) {
+                for membership in memberships.iter().filter(|m| m.role_id.0 == grant.role_id) {
                     let exclusion_id = exclusions
                         .get(&(
                             grant.role_id,
-                            membership.user_id,
+                            membership.user_id.0,
                             grant.target_id,
                             grant.account_key.clone(),
                         ))
                         .copied();
                     candidates.push(Candidate {
-                        user_id: membership.user_id,
+                        user_id: membership.user_id.0,
                         target_id: grant.target_id,
                         account_id: grant.target_account_id,
                         source: AssignmentSource::Group {
@@ -331,7 +333,7 @@ pub async fn effective_assignments(
         .all(db)
         .await?
         .into_iter()
-        .map(|target| (target.id, protocol_of(target.kind)))
+        .map(|target| (target.id.0, protocol_of(target.kind)))
         .collect();
     let account_ids: HashSet<Uuid> = candidates.iter().filter_map(|c| c.account_id).collect();
     let accounts: HashMap<Uuid, TargetAccount::Model> = if account_ids.is_empty() {
@@ -351,7 +353,7 @@ pub async fn effective_assignments(
         .all(db)
         .await?
         .into_iter()
-        .map(|user| (user.id, (user.ldap_server_id, user.ldap_object_uuid)))
+        .map(|user| (user.id.0, (user.ldap_server_id, user.ldap_object_uuid)))
         .collect();
 
     Ok(candidates
@@ -484,12 +486,12 @@ pub async fn audit_expired(
     else {
         return Ok(());
     };
-    let username = User::Entity::find_by_id(user_id)
+    let username = User::Entity::find_by_id(UserId(user_id))
         .one(db)
         .await?
         .map(|user| user.username)
         .unwrap_or_default();
-    let target_name = warpgate_db_entities::Target::Entity::find_by_id(target_id)
+    let target_name = warpgate_db_entities::Target::Entity::find_by_id(TargetId(target_id))
         .one(db)
         .await?
         .map(|target| target.name)
@@ -707,7 +709,7 @@ pub async fn primary_account(
     db: &DatabaseConnection,
     target_id: Uuid,
 ) -> Result<Option<TargetAccount::Model>, sea_orm::DbErr> {
-    let Some(target) = warpgate_db_entities::Target::Entity::find_by_id(target_id)
+    let Some(target) = warpgate_db_entities::Target::Entity::find_by_id(TargetId(target_id))
         .one(db)
         .await?
     else {
@@ -793,14 +795,14 @@ pub async fn resolve_connection(
 ) -> Result<ConnectionAccess, AccessError> {
     let protocol = target.options.protocol();
     let result = if uses_accounts(protocol) {
-        match connection_accounts(db, user, target.id, via_ticket).await {
+        match connection_accounts(db, user, target.id.0, via_ticket).await {
             Ok(accounts) if accounts.is_empty() => Err(AccessError::NoAccess),
             Ok(accounts) => choose_account(db, user, accounts, request)
                 .await
                 .map(ConnectionAccess::Account),
             Err(error) => Err(error),
         }
-    } else if via_ticket || has_access(db, user.id, target.id).await? {
+    } else if via_ticket || has_access(db, user.id, target.id.0).await? {
         Ok(ConnectionAccess::Accountless)
     } else {
         Err(AccessError::NoAccess)
@@ -892,7 +894,7 @@ pub async fn admit_account<O: warpgate_common::TargetOptionsVariant>(
     let user_info = admitted.user_info().clone();
     let target = admitted.target().clone();
     let user = ConnectingUser {
-        id: user_info.id,
+        id: user_info.id.0,
         username: &user_info.username,
     };
     let access = resolve_connection(
@@ -952,7 +954,7 @@ pub fn refuse(
     AuditEvent::AccessAssignmentRefused {
         user_id: user.id,
         username: user.username.to_owned(),
-        target_id: target.id,
+        target_id: target.id.0,
         target_name: target.name.clone(),
         requested_account: request.map(|request| match request {
             AccountRequest::Id(id) => id.to_string(),
@@ -978,7 +980,7 @@ pub async fn close_sessions_on_target(
         .await?
         .into_iter()
         .filter_map(|(_, session)| session)
-        .filter(|session| session.user_id == Some(user_id) && session.ended.is_none())
+        .filter(|session| session.user_id == Some(UserId(user_id)) && session.ended.is_none())
         .map(|session| session.id)
         .collect();
     if live.is_empty() {

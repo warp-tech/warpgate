@@ -60,6 +60,10 @@
             options={[
                 { value: SSHClientKeyKind.Ed25519, label: 'Ed25519' },
                 { value: SSHClientKeyKind.Rsa, label: 'RSA' },
+                {
+                    value: SSHClientKeyKind.MlDsa44Ed25519,
+                    label: 'ML-DSA-44 + Ed25519 (post-quantum)',
+                },
             ]}
         />
     </form>

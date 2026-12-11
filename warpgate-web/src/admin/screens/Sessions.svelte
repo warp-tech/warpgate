@@ -25,6 +25,7 @@
     import { autosave } from 'common/autosave'
     import GettingStarted from 'common/GettingStarted.svelte'
     import type { LoadOptions, PaginatedResponse } from 'common/ItemList.svelte'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import ProtocolLabel from 'common/ProtocolLabel.svelte'
     import { sessionRecordingStatus } from 'common/recordings'
     import { formatDistanceStrict } from 'date-fns'
@@ -174,6 +175,11 @@
 {#if $serverInfo?.setupState}
     <GettingStarted setupState={$serverInfo.setupState} />
 {/if}
+
+<OnboardingHint>
+    This is the <em>admin area</em>. On this page you can see the connection
+    history between your users and your targets.
+</OnboardingHint>
 
 <PermissionGate
     perm="sessionsView"

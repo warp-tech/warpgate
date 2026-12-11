@@ -23,6 +23,8 @@ export const ICONS = {
     sliders: 'M2 5h8M12 5h2M2 11h2M6 11h8M10 3v4M4 9v4',
     directory: 'M2 3h5l1 2h6v8H2z',
     vault: 'M2 3h12v10H2zM8 6a2 2 0 100 4 2 2 0 000-4zM8 8h3M4 13v1M12 13v1',
+    /** Two chasing arrows: configuration synced from a repository. */
+    sync: 'M13 6a5.2 5.2 0 00-9.5-.7M3.2 2.5v3h3M3 10a5.2 5.2 0 009.5.7M12.8 13.5v-3h-3',
 
     // ---- access ----
     /** A shield with a check: who may connect (Access Control). */

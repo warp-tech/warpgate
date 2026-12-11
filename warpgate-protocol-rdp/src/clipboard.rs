@@ -45,7 +45,7 @@ fn announce(sink: &impl ClipboardSink, acks: &OfferAcks, formats: Vec<ClipboardF
 /// one in turn once it has applied it, and until then its clipboard still holds the previous
 /// contents.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct OfferAcks(Arc<AtomicUsize>);
+pub struct OfferAcks(Arc<AtomicUsize>);
 
 impl OfferAcks {
     pub(crate) fn announced(&self) {
@@ -80,13 +80,13 @@ fn preferred_text_format(formats: &[ClipboardFormat]) -> Option<ClipboardFormatI
 }
 
 /// Underlying sink for TextClipboard
-pub(crate) trait ClipboardSink: core::fmt::Debug + Send + 'static {
+pub trait ClipboardSink: core::fmt::Debug + Send + 'static {
     fn request(&self, message: ClipboardMessage);
     fn text_received(&self, text: String);
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ClipboardText(Arc<Mutex<String>>);
+pub struct ClipboardText(Arc<Mutex<String>>);
 
 impl ClipboardText {
     fn get(&self) -> String {
@@ -103,7 +103,7 @@ impl ClipboardText {
 
 /// THe "one" connection-side end of the clipboard bridge
 #[derive(Clone, Debug)]
-pub(crate) struct Clipboard<S> {
+pub struct Clipboard<S> {
     store: ClipboardText,
     ready: Arc<AtomicBool>,
     acks: OfferAcks,
@@ -134,7 +134,7 @@ impl<S: ClipboardSink + Clone> Clipboard<S> {
         }
     }
 
-    pub(crate) fn sink(&self) -> &S {
+    pub(crate) const fn sink(&self) -> &S {
         &self.sink
     }
 
@@ -164,7 +164,7 @@ impl<S: ClipboardSink + Clone> Clipboard<S> {
 
 /// The "many" per-channel side of the clipboard bridge
 #[derive(Debug)]
-pub(crate) struct TextClipboard<S> {
+pub struct TextClipboard<S> {
     store: ClipboardText,
     ready: Arc<AtomicBool>,
     acks: OfferAcks,

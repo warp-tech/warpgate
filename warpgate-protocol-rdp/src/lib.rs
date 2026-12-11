@@ -1,4 +1,5 @@
-#![feature(once_cell_try)]
+#![cfg_attr(feature = "openssl-tls", feature(once_cell_try))]
+#![recursion_limit = "256"]
 //! In-workspace RDP integration for Warpgate.
 //!
 //! [`client`] drives IronRDP against a target host; [`server`] runs IronRDP's server state
@@ -66,11 +67,7 @@ impl ProtocolServer for RdpProtocolServer {
             .into_iter()
             .next()
             .context("RDP requires a TLS certificate and key")?;
-        let cert_pem = String::from_utf8(certificate_and_key.certificate.bytes().to_vec())
-            .context("RDP TLS certificate is not valid UTF-8 PEM")?;
-        let key_pem = String::from_utf8(certificate_and_key.private_key.bytes().to_vec())
-            .context("RDP TLS private key is not valid UTF-8 PEM")?;
-        bind_server(self.services, address, proxy_protocol, cert_pem, key_pem).await
+        bind_server(self.services, address, proxy_protocol, certificate_and_key).await
     }
 
     fn name(&self) -> &'static str {
@@ -117,7 +114,7 @@ pub fn connect_with_keyboard_layout(
     // The sign-in was decided for this user and this target: checked here, where both the
     // browser and the native client connect, so neither can hand the client one decided for
     // someone else, or for another target.
-    if sign_in.user_id() != user_info.id || sign_in.target_id() != target.id {
+    if sign_in.user_id() != user_info.id.0 || sign_in.target_id() != target.id.0 {
         warn!(
             user = %user_info.username,
             target = %target.name,
@@ -196,10 +193,10 @@ pub fn connect_with_keyboard_layout(
         .instrument(span),
     );
 
-    Ok(DesktopClientHandles {
+    DesktopClientHandles {
         event_rx,
         input_tx,
         abort_tx,
         logon_state: sign_in,
-    })
+    }
 }

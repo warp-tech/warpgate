@@ -1,23 +1,24 @@
 use poem_openapi::param::{Path, Query};
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, OpenApi};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, EntityTrait, ExprTrait, QueryFilter, QueryOrder, TransactionSession};
 use tracing::warn;
-use uuid::Uuid;
 use warpgate_common::{
-    AdminPermission, Role as RoleConfig, StoredSecrets, Target as TargetConfig, TargetOptions,
-    TargetSSHOptions, WarpgateError,
+    AdminPermission, Role as RoleConfig, RoleId, StoredSecrets, Target as TargetConfig,
+    TargetGroupId, TargetId, TargetOptions, WarpgateError,
 };
 use warpgate_common_http::errors::invalid_field;
-use warpgate_core::resources::ResourceError;
-use warpgate_core::resources::target_accounts::show_primaries;
+use warpgate_core::logging::AuditEvent;
+use warpgate_core::resources::target_accounts::{attribute_primary, show_primaries};
 use warpgate_core::resources::targets::{self as store, TargetDataRequest};
+use warpgate_core::resources::{Actor, ResourceError};
 use warpgate_db_entities::Target::fuzzy_filter_targets;
-use warpgate_db_entities::{KnownHost, Role, Target, TargetGroup};
+use warpgate_db_entities::{KnownHost, Role, Target, TargetGroup, begin_write};
 
 use super::AdminContext;
+use super::common::audited;
 
-pub(crate) fn maybe_redacted_target(
+pub fn maybe_redacted_target(
     admin: &AdminContext,
     model: Target::Model,
 ) -> Result<TargetConfig, WarpgateError> {
@@ -40,9 +41,6 @@ enum CreateTargetResponse {
     #[oai(status = 201)]
     Created(Json<TargetConfig>),
 
-    #[oai(status = 409)]
-    Conflict(Json<String>),
-
     #[oai(status = 400)]
     BadRequest(Json<String>),
 }
@@ -56,7 +54,7 @@ impl ListApi {
         &self,
         admin: AdminContext,
         search: Query<Option<String>>,
-        group_id: Query<Option<Uuid>>,
+        group_id: Query<Option<TargetGroupId>>,
     ) -> Result<GetTargetsResponse, WarpgateError> {
         let db = &admin.services().db;
 
@@ -91,9 +89,17 @@ impl ListApi {
     ) -> Result<CreateTargetResponse, WarpgateError> {
         admin.require(AdminPermission::TargetsCreate)?;
 
+        // The target and the primary account its settings may name are written together.
         let db = &admin.services().db;
-        match store::create(db, &body, Some(admin.auth.user_id())).await {
+        let txn = begin_write(db).await.map_err(WarpgateError::from)?;
+        let result = store::create(&txn, Actor::Admin, &body).await;
+        match result {
             Ok(target) => {
+                txn.commit().await.map_err(WarpgateError::from)?;
+                let target = audited(&admin, target).await;
+                attribute_primary(db, target.id.0, admin.auth.user_id().0)
+                    .await
+                    .map_err(WarpgateError::from)?;
                 let mut target = [maybe_redacted_target(&admin, target)?];
                 show_primaries(db, &mut target).await?;
                 let [target] = target;
@@ -103,13 +109,13 @@ impl ListApi {
                 "name",
                 "target name is empty",
             ))),
-            Err(ResourceError::NameTaken) => Ok(CreateTargetResponse::Conflict(Json(
-                "Name already exists".into(),
-            ))),
             // The account its settings named cannot be an account of it (see Accounts).
             Err(ResourceError::Invalid(message)) => {
                 Ok(CreateTargetResponse::BadRequest(Json(message.into())))
             }
+            Err(err @ ResourceError::InvalidTlsCa(_)) => Ok(CreateTargetResponse::BadRequest(
+                invalid_field("options.tls.ca", &err.to_string()),
+            )),
             Err(err) => Err(err.into()),
         }
     }
@@ -130,7 +136,7 @@ enum UpdateTargetResponse {
     #[oai(status = 200)]
     Ok(Json<TargetConfig>),
     #[oai(status = 400)]
-    BadRequest,
+    BadRequest(Json<String>),
     #[oai(status = 409)]
     Conflict(Json<String>),
     #[oai(status = 404)]
@@ -141,6 +147,9 @@ enum UpdateTargetResponse {
 enum DeleteTargetResponse {
     #[oai(status = 204)]
     Deleted,
+
+    #[oai(status = 409)]
+    Conflict(Json<String>),
 
     #[oai(status = 404)]
     NotFound,
@@ -166,7 +175,7 @@ impl DetailApi {
     async fn api_get_target(
         &self,
         admin: AdminContext,
-        id: Path<Uuid>,
+        id: Path<TargetId>,
     ) -> Result<GetTargetResponse, WarpgateError> {
         let db = &admin.services().db;
 
@@ -180,37 +189,64 @@ impl DetailApi {
         Ok(GetTargetResponse::Ok(Json(target)))
     }
 
+    #[oai(
+        path = "/targets/:id/release",
+        method = "post",
+        operation_id = "release_target"
+    )]
+    async fn api_release_target(
+        &self,
+        admin: AdminContext,
+        id: Path<TargetId>,
+    ) -> Result<GetTargetResponse, WarpgateError> {
+        super::gitops::release_managed::<Target::Entity>(&admin, id.0).await?;
+        self.api_get_target(admin, id).await
+    }
+
     #[oai(path = "/targets/:id", method = "put", operation_id = "update_target")]
     async fn api_update_target(
         &self,
         admin: AdminContext,
         body: Json<TargetDataRequest>,
-        id: Path<Uuid>,
+        id: Path<TargetId>,
     ) -> Result<UpdateTargetResponse, WarpgateError> {
         admin.require(AdminPermission::TargetsEdit)?;
 
         let services = admin.services();
-        let target = match store::update(&services.db, id.0, &body, Some(admin.auth.user_id()))
+        let txn = begin_write(&services.db)
             .await
-        {
-            Ok(target) => target,
-            Err(ResourceError::EmptyName) => {
-                warn!("Rejecting request: target name is empty");
-                return Ok(UpdateTargetResponse::BadRequest);
+            .map_err(WarpgateError::from)?;
+        let result = store::update(&txn, Actor::Admin, id.0, &body).await;
+        let target = match result {
+            Ok(target) => {
+                txn.commit().await.map_err(WarpgateError::from)?;
+                audited(&admin, target).await
             }
-            Err(ResourceError::ProtocolChange) => {
-                warn!("Rejecting request: a target's protocol cannot be changed after creation");
-                return Ok(UpdateTargetResponse::BadRequest);
+            Err(err @ ResourceError::EmptyName) => {
+                return Ok(UpdateTargetResponse::BadRequest(invalid_field(
+                    "name",
+                    &err.to_string(),
+                )));
             }
-            Err(ResourceError::NameTaken) => {
-                return Ok(UpdateTargetResponse::Conflict(Json(
-                    "Name already exists".into(),
+            Err(err @ ResourceError::ProtocolChange) => {
+                return Ok(UpdateTargetResponse::BadRequest(invalid_field(
+                    "options",
+                    &err.to_string(),
+                )));
+            }
+            Err(err @ ResourceError::InvalidTlsCa(_)) => {
+                return Ok(UpdateTargetResponse::BadRequest(invalid_field(
+                    "options.tls.ca",
+                    &err.to_string(),
                 )));
             }
             Err(ResourceError::NotFound) => return Ok(UpdateTargetResponse::NotFound),
             Err(ResourceError::Invalid(message)) => {
                 warn!("Rejecting request: {message}");
-                return Ok(UpdateTargetResponse::BadRequest);
+                return Ok(UpdateTargetResponse::BadRequest(Json(message.into())));
+            }
+            Err(err @ ResourceError::OwnedBy(_)) => {
+                return Ok(UpdateTargetResponse::Conflict(Json(err.to_string())));
             }
             Err(err) => return Err(err.into()),
         };
@@ -235,17 +271,21 @@ impl DetailApi {
     async fn api_delete_target(
         &self,
         admin: AdminContext,
-        id: Path<Uuid>,
+        id: Path<TargetId>,
     ) -> Result<DeleteTargetResponse, WarpgateError> {
         admin.require(AdminPermission::TargetsDelete)?;
 
         let services = admin.services();
-        match store::delete(&services.db, id.0).await {
-            Ok(admitted) => {
+        match store::delete(&services.db, Actor::Admin, id.0).await {
+            Ok((target, admitted)) => {
+                audited(&admin, target).await;
                 services.close_admitted_sessions(admitted).await?;
                 Ok(DeleteTargetResponse::Deleted)
             }
             Err(ResourceError::NotFound) => Ok(DeleteTargetResponse::NotFound),
+            Err(err @ ResourceError::OwnedBy(_)) => {
+                Ok(DeleteTargetResponse::Conflict(Json(err.to_string())))
+            }
             Err(err) => Err(err.into()),
         }
     }
@@ -258,7 +298,7 @@ impl DetailApi {
     async fn get_ssh_target_known_ssh_host_keys(
         &self,
         admin: AdminContext,
-        id: Path<Uuid>,
+        id: Path<TargetId>,
     ) -> Result<TargetKnownSshHostKeysResponse, WarpgateError> {
         admin.require(AdminPermission::TargetsEdit)?;
 
@@ -270,12 +310,9 @@ impl DetailApi {
 
         let target: TargetConfig = target.try_into()?;
 
-        let options: TargetSSHOptions = match target.options {
-            TargetOptions::Ssh(x) => x,
-            _ => {
-                warn!("Rejecting request: known SSH host keys are only kept for SSH targets");
-                return Ok(TargetKnownSshHostKeysResponse::InvalidType);
-            }
+        let TargetOptions::Ssh(options) = target.options else {
+            warn!("Rejecting request: known SSH host keys are only kept for SSH targets");
+            return Ok(TargetKnownSshHostKeysResponse::InvalidType);
         };
 
         let known_hosts = KnownHost::Entity::find()
@@ -306,7 +343,7 @@ enum AddTargetRoleResponse {
     /// The role already grants the target; or the target has accounts and no primary one to
     /// grant, in which case grant one of its accounts in Access Control, Access groups.
     #[oai(status = 409)]
-    AlreadyExists(Json<String>),
+    Conflict(Json<String>),
     #[oai(status = 404)]
     NotFound,
 }
@@ -315,6 +352,8 @@ enum AddTargetRoleResponse {
 enum DeleteTargetRoleResponse {
     #[oai(status = 204)]
     Deleted,
+    #[oai(status = 409)]
+    Conflict(Json<String>),
     #[oai(status = 404)]
     NotFound,
 }
@@ -331,7 +370,7 @@ impl RolesApi {
     async fn api_get_target_roles(
         &self,
         admin: AdminContext,
-        id: Path<Uuid>,
+        id: Path<TargetId>,
     ) -> Result<GetTargetRolesResponse, WarpgateError> {
         let db = &admin.services().db;
 
@@ -358,8 +397,8 @@ impl RolesApi {
     async fn api_add_target_role(
         &self,
         admin: AdminContext,
-        id: Path<Uuid>,
-        role_id: Path<Uuid>,
+        id: Path<TargetId>,
+        role_id: Path<RoleId>,
     ) -> Result<AddTargetRoleResponse, WarpgateError> {
         admin.require(AdminPermission::AccessRolesAssign)?;
 
@@ -367,45 +406,52 @@ impl RolesApi {
         // primary account (or the target, on a protocol without accounts), and the change
         // is audited as any other grant.
         let db = &admin.services().db;
-        match store::add_role(db, id.0, role_id.0, Some(admin.auth.user_id())).await {
-            Ok(grant) => {
-                let group_name = Role::Entity::find_by_id(grant.role_id)
+        let txn = begin_write(db).await.map_err(WarpgateError::from)?;
+        let result = store::add_role(&txn, Actor::Admin, id.0, role_id.0).await;
+        match result {
+            Ok(change) => {
+                txn.commit().await.map_err(WarpgateError::from)?;
+                change.audit(admin.changed_by());
+                let group_name = Role::Entity::find_by_id(role_id.0)
                     .one(db)
-                    .await?
+                    .await
+                    .map_err(WarpgateError::from)?
                     .map(|role| role.name)
                     .unwrap_or_default();
-                let target_name = Target::Entity::find_by_id(grant.target_id)
+                let target_name = Target::Entity::find_by_id(id.0)
                     .one(db)
-                    .await?
+                    .await
+                    .map_err(WarpgateError::from)?
                     .map(|target| target.name)
                     .unwrap_or_default();
-                warpgate_common::audit::AuditEvent::AccessGroupGrantChanged {
-                    action: "added".into(),
-                    group_id: grant.role_id,
-                    group_name,
-                    target_id: grant.target_id,
-                    target_name,
-                    account: if grant.target_account_id.is_some() {
-                        "the target's primary account".into()
-                    } else {
-                        String::new()
-                    },
-                    account_id: grant.target_account_id,
-                    affected_users: "the group's members (legacy role API)".into(),
-                    actor_user_id: admin.auth.user_id(),
+                for grant in &change.grants {
+                    AuditEvent::AccessGroupGrantChanged {
+                        action: "added".into(),
+                        group_id: grant.role_id,
+                        group_name: group_name.clone(),
+                        target_id: grant.target_id,
+                        target_name: target_name.clone(),
+                        account: if grant.target_account_id.is_some() {
+                            "the target's primary account".into()
+                        } else {
+                            String::new()
+                        },
+                        account_id: grant.target_account_id,
+                        affected_users: "the group's members (legacy role API)".into(),
+                        actor_user_id: admin.auth.user_id().0,
+                    }
+                    .emit();
                 }
-                .emit();
                 Ok(AddTargetRoleResponse::Created)
             }
-            Err(ResourceError::RoleAlreadyAssigned) => Ok(AddTargetRoleResponse::AlreadyExists(
-                Json("The role already grants this target".into()),
-            )),
-            Err(ResourceError::NoPrimaryAccount) => Ok(AddTargetRoleResponse::AlreadyExists(Json(
-                ResourceError::NoPrimaryAccount.to_string(),
-            ))),
+            Err(
+                err @ (ResourceError::RoleAlreadyAssigned
+                | ResourceError::NoPrimaryAccount
+                | ResourceError::OwnedBy(_)),
+            ) => Ok(AddTargetRoleResponse::Conflict(Json(err.to_string()))),
             Err(ResourceError::NotFound) => Ok(AddTargetRoleResponse::NotFound),
             Err(ResourceError::Invalid(message)) => {
-                Ok(AddTargetRoleResponse::AlreadyExists(Json(message.into())))
+                Ok(AddTargetRoleResponse::Conflict(Json(message.into())))
             }
             Err(err) => Err(err.into()),
         }
@@ -419,16 +465,22 @@ impl RolesApi {
     async fn api_delete_target_role(
         &self,
         admin: AdminContext,
-        id: Path<Uuid>,
-        role_id: Path<Uuid>,
+        id: Path<TargetId>,
+        role_id: Path<RoleId>,
     ) -> Result<DeleteTargetRoleResponse, WarpgateError> {
         admin.require(AdminPermission::AccessRolesAssign)?;
 
         let services = admin.services();
-        match store::remove_role(&services.db, id.0, role_id.0).await {
-            Ok(grants) => {
-                for grant in &grants {
-                    warpgate_common::audit::AuditEvent::AccessGroupGrantChanged {
+        let txn = begin_write(&services.db)
+            .await
+            .map_err(WarpgateError::from)?;
+        let result = store::remove_role(&txn, Actor::Admin, id.0, role_id.0).await;
+        match result {
+            Ok(change) => {
+                txn.commit().await.map_err(WarpgateError::from)?;
+                change.audit(admin.changed_by());
+                for grant in &change.grants {
+                    AuditEvent::AccessGroupGrantChanged {
                         action: "removed".into(),
                         group_id: grant.role_id,
                         group_name: String::new(),
@@ -437,7 +489,7 @@ impl RolesApi {
                         account: String::new(),
                         account_id: grant.target_account_id,
                         affected_users: "the group's members (legacy role API)".into(),
-                        actor_user_id: admin.auth.user_id(),
+                        actor_user_id: admin.auth.user_id().0,
                     }
                     .emit();
                 }
@@ -446,6 +498,9 @@ impl RolesApi {
                 Ok(DeleteTargetRoleResponse::Deleted)
             }
             Err(ResourceError::NotFound) => Ok(DeleteTargetRoleResponse::NotFound),
+            Err(err @ ResourceError::OwnedBy(_)) => {
+                Ok(DeleteTargetRoleResponse::Conflict(Json(err.to_string())))
+            }
             Err(err) => Err(err.into()),
         }
     }

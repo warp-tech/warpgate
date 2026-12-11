@@ -23,8 +23,14 @@
     let { setupState }: Props = $props()
 
     async function dismiss() {
-        await api.dismissTutorial()
-        await reloadServerInfo()
+        if (
+            confirm(
+                'Dismissing the tutorial will hide the green hints throughout the UI',
+            )
+        ) {
+            await api.dismissTutorial()
+            await reloadServerInfo()
+        }
     }
 
     const steps = $derived([

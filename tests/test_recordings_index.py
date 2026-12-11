@@ -4,7 +4,7 @@ import time
 
 import requests
 
-from .api_client import admin_client, sdk
+from .api_client import admin_client
 from .conftest import ProcessManager
 from .test_recordings_s3 import _find_completed_terminal_recording
 from .test_ssh_proto import common_args, setup_user_and_target
@@ -28,12 +28,9 @@ class Test:
         timeout,
         wg_c_ed25519_pubkey,
     ):
-        wg = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        wg = processes.start_wg()
         wait_port(wg.http_port, recv=False)
         url = f"https://localhost:{wg.http_port}"
-
-        with admin_client(url) as api:
-            api.update_parameters(sdk.ParameterUpdate(recordings_enable=True))
 
         user, ssh_target = setup_user_and_target(processes, wg, wg_c_ed25519_pubkey)
 

@@ -9,10 +9,11 @@
 
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, Set,
-    TransactionTrait,
+    TransactionSession, TransactionTrait,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
+use warpgate_common::{RoleId, TargetId};
 use warpgate_db_entities::{
     AccessAssignment, AccessGroupExclusion, AccessGroupGrant, Role, TargetAccount,
     TargetRoleAssignment,
@@ -28,14 +29,14 @@ async fn mirror<C: ConnectionTrait>(
     role_id: Uuid,
     target_id: Uuid,
 ) -> Result<(), ResourceError> {
-    let present = TargetRoleAssignment::Entity::find_by_id((target_id, role_id))
+    let present = TargetRoleAssignment::Entity::find_by_id((TargetId(target_id), RoleId(role_id)))
         .one(db)
         .await?
         .is_some();
     if !present {
         TargetRoleAssignment::ActiveModel {
-            target_id: Set(target_id),
-            role_id: Set(role_id),
+            target_id: Set(TargetId(target_id)),
+            role_id: Set(RoleId(role_id)),
         }
         .insert(db)
         .await?;
@@ -55,7 +56,7 @@ pub(crate) async fn unmirror_if_last<C: ConnectionTrait>(
         .count(db)
         .await?;
     if left == 0 {
-        TargetRoleAssignment::Entity::delete_by_id((target_id, role_id))
+        TargetRoleAssignment::Entity::delete_by_id((TargetId(target_id), RoleId(role_id)))
             .exec(db)
             .await?;
     }
@@ -72,12 +73,26 @@ pub async fn add_grant<C: ConnectionTrait + TransactionTrait>(
     actor: Option<Uuid>,
 ) -> Result<AccessGroupGrant::Model, ResourceError> {
     let txn = db.begin().await?;
-    Role::Entity::find_by_id(role_id)
-        .one(&txn)
+    let grant = add_grant_on(&txn, role_id, target_id, account_id, actor).await?;
+    txn.commit().await?;
+    Ok(grant)
+}
+
+/// [`add_grant`] on a connection that is already in the caller's transaction (or does not
+/// need one).
+pub(crate) async fn add_grant_on<C: ConnectionTrait>(
+    db: &C,
+    role_id: Uuid,
+    target_id: Uuid,
+    account_id: Option<Uuid>,
+    actor: Option<Uuid>,
+) -> Result<AccessGroupGrant::Model, ResourceError> {
+    Role::Entity::find_by_id(RoleId(role_id))
+        .one(db)
         .await?
         .ok_or(ResourceError::NotFound)?;
-    let target = warpgate_db_entities::Target::Entity::find_by_id(target_id)
-        .one(&txn)
+    let target = warpgate_db_entities::Target::Entity::find_by_id(TargetId(target_id))
+        .one(db)
         .await?
         .ok_or(ResourceError::NotFound)?;
     let protocol = protocol_of(target.kind);
@@ -94,7 +109,7 @@ pub async fn add_grant<C: ConnectionTrait + TransactionTrait>(
         }
         (true, Some(account_id)) => {
             let account = TargetAccount::Entity::find_by_id(account_id)
-                .one(&txn)
+                .one(db)
                 .await?
                 .filter(|account| account.target_id == target_id)
                 .ok_or(ResourceError::Invalid(
@@ -113,7 +128,7 @@ pub async fn add_grant<C: ConnectionTrait + TransactionTrait>(
         created_by: Set(actor),
         created_at: Set(OffsetDateTime::now_utc()),
     }
-    .insert(&txn)
+    .insert(db)
     .await
     .map_err(|error| {
         if is_unique_violation(&error) {
@@ -122,8 +137,7 @@ pub async fn add_grant<C: ConnectionTrait + TransactionTrait>(
             error.into()
         }
     })?;
-    mirror(&txn, role_id, target_id).await?;
-    txn.commit().await?;
+    mirror(db, role_id, target_id).await?;
     Ok(grant)
 }
 
@@ -133,21 +147,30 @@ pub async fn remove_grant<C: ConnectionTrait + TransactionTrait>(
     grant_id: Uuid,
 ) -> Result<AccessGroupGrant::Model, ResourceError> {
     let txn = db.begin().await?;
+    let grant = remove_grant_on(&txn, grant_id).await?;
+    txn.commit().await?;
+    Ok(grant)
+}
+
+/// [`remove_grant`] on a connection that is already in the caller's transaction.
+pub(crate) async fn remove_grant_on<C: ConnectionTrait>(
+    db: &C,
+    grant_id: Uuid,
+) -> Result<AccessGroupGrant::Model, ResourceError> {
     let grant = AccessGroupGrant::Entity::find_by_id(grant_id)
-        .one(&txn)
+        .one(db)
         .await?
         .ok_or(ResourceError::NotFound)?;
     AccessGroupExclusion::Entity::delete_many()
         .filter(AccessGroupExclusion::Column::RoleId.eq(grant.role_id))
         .filter(AccessGroupExclusion::Column::TargetId.eq(grant.target_id))
         .filter(AccessGroupExclusion::Column::AccountKey.eq(grant.account_key.clone()))
-        .exec(&txn)
+        .exec(db)
         .await?;
     AccessGroupGrant::Entity::delete_by_id(grant_id)
-        .exec(&txn)
+        .exec(db)
         .await?;
-    unmirror_if_last(&txn, grant.role_id, grant.target_id).await?;
-    txn.commit().await?;
+    unmirror_if_last(db, grant.role_id, grant.target_id).await?;
     Ok(grant)
 }
 

@@ -4,11 +4,12 @@ use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::{ActiveModelTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, Set};
 use uuid::Uuid;
 use warpgate_common::{AdminPermission, AdminRole as AdminRoleConfig, WarpgateError};
-use warpgate_core::consts::BUILTIN_ADMIN_ROLE_NAME;
+use warpgate_common_http::errors::invalid_field;
+use warpgate_core::resources::audit;
 use warpgate_db_entities::{AdminRole, User};
 
 use super::AdminContext;
-use crate::api::common::case_insensitive_search;
+use crate::api::common::{case_insensitive_search, is_unique_violation};
 
 #[derive(Object)]
 struct AdminRoleDataRequest {
@@ -42,6 +43,47 @@ struct AdminRoleDataRequest {
     admin_roles_manage: bool,
 
     ticket_requests_manage: bool,
+
+    gitops_manage: Option<bool>,
+    ssh_keys_create: Option<bool>,
+    ssh_keys_edit: Option<bool>,
+    ssh_keys_delete: Option<bool>,
+}
+
+impl AdminRoleDataRequest {
+    fn write(&self, role: &mut AdminRole::ActiveModel) {
+        role.name = Set(self.name.clone());
+        role.description = Set(self.description.clone().unwrap_or_default());
+        role.targets_create = Set(self.targets_create);
+        role.targets_edit = Set(self.targets_edit);
+        role.targets_delete = Set(self.targets_delete);
+        role.users_create = Set(self.users_create);
+        role.users_edit = Set(self.users_edit);
+        role.users_delete = Set(self.users_delete);
+        role.access_roles_create = Set(self.access_roles_create);
+        role.access_roles_edit = Set(self.access_roles_edit);
+        role.access_roles_delete = Set(self.access_roles_delete);
+        role.access_roles_assign = Set(self.access_roles_assign);
+        role.sessions_view = Set(self.sessions_view);
+        role.sessions_terminate = Set(self.sessions_terminate);
+        role.approve_sessions = Set(self.approve_sessions);
+        role.recordings_view = Set(self.recordings_view);
+        role.tickets_create = Set(self.tickets_create);
+        role.tickets_delete = Set(self.tickets_delete);
+        role.config_edit = Set(self.config_edit);
+        role.admin_roles_manage = Set(self.admin_roles_manage);
+        role.ticket_requests_manage = Set(self.ticket_requests_manage);
+        for (stored, requested) in [
+            (&mut role.gitops_manage, self.gitops_manage),
+            (&mut role.ssh_keys_create, self.ssh_keys_create),
+            (&mut role.ssh_keys_edit, self.ssh_keys_edit),
+            (&mut role.ssh_keys_delete, self.ssh_keys_delete),
+        ] {
+            if let Some(granted) = requested {
+                *stored = Set(granted);
+            }
+        }
+    }
 }
 
 #[derive(ApiResponse)]
@@ -54,6 +96,8 @@ enum GetAdminRolesResponse {
 enum CreateAdminRoleResponse {
     #[oai(status = 201)]
     Created(Json<AdminRoleConfig>),
+    #[oai(status = 400)]
+    BadRequest(Json<String>),
 }
 
 #[derive(ApiResponse)]
@@ -68,6 +112,10 @@ enum GetAdminRoleResponse {
 enum UpdateAdminRoleResponse {
     #[oai(status = 200)]
     Ok(Json<AdminRoleConfig>),
+    #[oai(status = 400)]
+    BadRequest(Json<String>),
+    #[oai(status = 403)]
+    Forbidden,
     #[oai(status = 404)]
     NotFound,
 }
@@ -130,35 +178,33 @@ impl ListApi {
     ) -> Result<CreateAdminRoleResponse, WarpgateError> {
         admin.require(AdminPermission::AdminRolesManage)?;
 
-        let db = &admin.services().db;
-        let values = AdminRole::ActiveModel {
-            id: Set(Uuid::new_v4()),
-            name: Set(body.name.clone()),
-            description: Set(body.description.clone().unwrap_or_default()),
-            targets_create: Set(body.targets_create),
-            targets_edit: Set(body.targets_edit),
-            targets_delete: Set(body.targets_delete),
-            users_create: Set(body.users_create),
-            users_edit: Set(body.users_edit),
-            users_delete: Set(body.users_delete),
-            access_roles_create: Set(body.access_roles_create),
-            access_roles_edit: Set(body.access_roles_edit),
-            access_roles_delete: Set(body.access_roles_delete),
-            access_roles_assign: Set(body.access_roles_assign),
-            sessions_view: Set(body.sessions_view),
-            sessions_terminate: Set(body.sessions_terminate),
-            approve_sessions: Set(body.approve_sessions),
-            recordings_view: Set(body.recordings_view),
-            tickets_create: Set(body.tickets_create),
-            tickets_delete: Set(body.tickets_delete),
-            config_edit: Set(body.config_edit),
-            admin_roles_manage: Set(body.admin_roles_manage),
-            ticket_requests_manage: Set(body.ticket_requests_manage),
-        };
+        if body.name.is_empty() {
+            return Ok(CreateAdminRoleResponse::BadRequest(invalid_field(
+                "name",
+                "admin role name is empty",
+            )));
+        }
 
-        let role = values.insert(db).await?;
-        let role_config: AdminRoleConfig = role.into();
-        Ok(CreateAdminRoleResponse::Created(Json(role_config)))
+        let db = &admin.services().db;
+        let mut values = AdminRole::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            builtin: Set(false),
+            gitops_manage: Set(false),
+            ssh_keys_create: Set(false),
+            ssh_keys_edit: Set(false),
+            ssh_keys_delete: Set(false),
+            ..Default::default()
+        };
+        body.write(&mut values);
+
+        match values.insert(db).await {
+            Ok(role) => {
+                audit::created(db, admin.changed_by(), &role).await;
+                Ok(CreateAdminRoleResponse::Created(Json(role.into())))
+            }
+            Err(err) if is_unique_violation(&err) => Err(WarpgateError::NameTaken),
+            Err(err) => Err(err.into()),
+        }
     }
 }
 
@@ -197,35 +243,33 @@ impl DetailApi {
     ) -> Result<UpdateAdminRoleResponse, WarpgateError> {
         admin.require(AdminPermission::AdminRolesManage)?;
 
+        if body.name.is_empty() {
+            return Ok(UpdateAdminRoleResponse::BadRequest(invalid_field(
+                "name",
+                "admin role name is empty",
+            )));
+        }
+
         let db = &admin.services().db;
         let Some(role) = AdminRole::Entity::find_by_id(id.0).one(db).await? else {
             return Ok(UpdateAdminRoleResponse::NotFound);
         };
 
-        let mut model: AdminRole::ActiveModel = role.into();
-        model.name = Set(body.name.clone());
-        model.description = Set(body.description.clone().unwrap_or_default());
-        model.targets_create = Set(body.targets_create);
-        model.targets_edit = Set(body.targets_edit);
-        model.targets_delete = Set(body.targets_delete);
-        model.users_create = Set(body.users_create);
-        model.users_edit = Set(body.users_edit);
-        model.users_delete = Set(body.users_delete);
-        model.access_roles_create = Set(body.access_roles_create);
-        model.access_roles_edit = Set(body.access_roles_edit);
-        model.access_roles_delete = Set(body.access_roles_delete);
-        model.access_roles_assign = Set(body.access_roles_assign);
-        model.sessions_view = Set(body.sessions_view);
-        model.sessions_terminate = Set(body.sessions_terminate);
-        model.approve_sessions = Set(body.approve_sessions);
-        model.recordings_view = Set(body.recordings_view);
-        model.tickets_create = Set(body.tickets_create);
-        model.tickets_delete = Set(body.tickets_delete);
-        model.config_edit = Set(body.config_edit);
-        model.admin_roles_manage = Set(body.admin_roles_manage);
-        model.ticket_requests_manage = Set(body.ticket_requests_manage);
-        let role = model.update(db).await?;
-        Ok(UpdateAdminRoleResponse::Ok(Json(role.into())))
+        // `create-user --role` and SSO admin role mappings find it by name.
+        if role.builtin && body.name != role.name {
+            return Ok(UpdateAdminRoleResponse::Forbidden);
+        }
+
+        let mut model: AdminRole::ActiveModel = role.clone().into();
+        body.write(&mut model);
+        match model.update(db).await {
+            Ok(updated) => {
+                audit::updated(db, admin.changed_by(), &role, &updated).await;
+                Ok(UpdateAdminRoleResponse::Ok(Json(updated.into())))
+            }
+            Err(err) if is_unique_violation(&err) => Err(WarpgateError::NameTaken),
+            Err(err) => Err(err.into()),
+        }
     }
 
     #[oai(
@@ -245,12 +289,13 @@ impl DetailApi {
             return Ok(DeleteAdminRoleResponse::NotFound);
         };
 
-        // don't allow deleting builtin admin role
-        if role.name == BUILTIN_ADMIN_ROLE_NAME {
+        if role.builtin {
             return Ok(DeleteAdminRoleResponse::Forbidden);
         }
 
-        role.delete(db).await?;
+        role.clone().delete(db).await?;
+        audit::deleted(admin.changed_by(), &role);
+
         Ok(DeleteAdminRoleResponse::Deleted)
     }
 

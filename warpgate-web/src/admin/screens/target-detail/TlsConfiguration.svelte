@@ -19,7 +19,15 @@
      * 2. "Verify certificate" becomes a Checkbox. It binds into `value` and is
      *    written when the parent form saves — a deferred write.
      */
-    import { type Tls, TlsMode } from 'admin/lib/api'
+    import {
+        type PostQuantumTargetProtocol,
+        type Tls,
+        TlsCryptoLevel,
+        TlsMode,
+    } from 'admin/lib/api'
+    import PostQuantumOverride from 'admin/lib/PostQuantumOverride.svelte'
+    import TlsCaModal from 'admin/TlsCaModal.svelte'
+    import Button from 'ui/Button.svelte'
     import Callout from 'ui/Callout.svelte'
     import Checkbox from 'ui/Checkbox.svelte'
     import Select from 'ui/Select.svelte'
@@ -28,14 +36,30 @@
         value: Tls
         /** Names the thing being connected to, for the warning copy. */
         subject?: string
+        /**
+         * The target protocol. Only for target connections, which honour
+         * `Tls.cryptoLevel` and `Tls.ca`; an LDAP server's TLS does not.
+         */
+        protocol?: PostQuantumTargetProtocol
         class?: string
     }
 
     let {
         value = $bindable(),
         subject = 'this target',
+        protocol,
         class: className = '',
     }: Props = $props()
+
+    const CRYPTO_LEVELS = [
+        { value: TlsCryptoLevel.Normal, label: 'Normal' },
+        {
+            value: TlsCryptoLevel.PostQuantumOnly,
+            label: 'Post-quantum key exchange only',
+        },
+    ]
+
+    let caModalOpen = $state(false)
 
     const MODES = [
         { value: TlsMode.Required, label: 'Required' },
@@ -49,9 +73,39 @@
 
 <div class="tls {className}">
     <div class="tls-row">
-        <Select label="TLS mode" options={MODES} bind:value={value.mode} />
+        <Select
+            label="TLS mode"
+            options={MODES}
+            bind:value={value.mode}
+            onchange={e => {
+                // A post-quantum requirement is meaningless without TLS
+                const mode = (e.currentTarget as HTMLSelectElement).value
+                if (protocol && mode === TlsMode.Disabled) {
+                    value.cryptoLevel = TlsCryptoLevel.Normal
+                }
+            }}
+        />
         {#if !disabled}
+            {#if protocol}
+                <Select
+                    label="Crypto level"
+                    options={CRYPTO_LEVELS}
+                    value={value.cryptoLevel ?? TlsCryptoLevel.Normal}
+                    onchange={e => {
+                        value.cryptoLevel = (
+                            e.currentTarget as HTMLSelectElement
+                        ).value as TlsCryptoLevel
+                    }}
+                />
+            {/if}
             <Checkbox label="Verify certificate" bind:checked={value.verify} />
+            {#if protocol && value.verify}
+                <Button size="compact" onclick={() => (caModalOpen = true)}>
+                    {value.ca
+                        ? 'Edit custom CA certificate'
+                        : 'Add custom CA certificate'}
+                </Button>
+            {/if}
         {/if}
     </div>
 
@@ -73,7 +127,15 @@
             than turning verification off.
         </Callout>
     {/if}
+
+    {#if protocol}
+        <PostQuantumOverride {protocol} />
+    {/if}
 </div>
+
+{#if protocol}
+    <TlsCaModal bind:isOpen={caModalOpen} bind:value={value.ca} />
+{/if}
 
 <style>
     .tls {

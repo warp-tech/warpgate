@@ -9,7 +9,11 @@
      * `externalHost` is normalised to undefined on save by the parent, which
      * is why an empty string here is fine.
      */
-    import type { TargetOptionsTargetHTTPOptions } from 'admin/lib/api'
+    import {
+        PostQuantumTargetProtocol,
+        type TargetOptionsTargetHTTPOptions,
+    } from 'admin/lib/api'
+    import InfoBox from 'common/InfoBox.svelte'
     import { serverInfo } from 'gateway/lib/store'
     import Input from 'ui/Input.svelte'
     import TlsConfiguration from '../TlsConfiguration.svelte'
@@ -31,17 +35,42 @@
     bind:value={options.url}
 />
 
-<TlsConfiguration bind:value={options.tls} subject="this target" />
+<TlsConfiguration
+    bind:value={options.tls}
+    subject="this target"
+    protocol={PostQuantumTargetProtocol.Http}
+/>
 
-{#if $serverInfo?.externalHost}
-    <Input
-        label="Bind to a domain"
-        mono
-        placeholder={`foo.${$serverInfo.externalHost}`}
-        hint="Serve this target on its own hostname instead of a path under the portal."
-        bind:value={options.externalHost}
-    />
+<h5>Domain binding</h5>
+
+<Input
+    label="Bind to a domain"
+    mono
+    disabled={!$serverInfo?.externalHost}
+    placeholder={$serverInfo?.externalHost
+        ? `foo.${$serverInfo.externalHost}`
+        : undefined}
+    hint="Serve this target on its own hostname instead of a path under the portal."
+    bind:value={options.externalHost}
+/>
+
+{#if !$serverInfo?.externalHost}
+    <InfoBox>
+        Domain binding requires either the <code>external_host</code> option to
+        be set, or a usable <code>Host</code> header.
+    </InfoBox>
 {/if}
+
+<InfoBox variant="warning">
+    Unless you fully trust this target, you should use
+    <a
+        href="https://warpgate.null.page/http-domain-binding/"
+        target="_blank"
+        rel="noreferrer"
+        >domain binding</a
+    >. It protects you from untrusted JavaScript sending API requests to
+    Warpgate's own API on the same HTTP origin.
+</InfoBox>
 
 <h5>Additional headers</h5>
 

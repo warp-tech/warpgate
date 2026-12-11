@@ -283,14 +283,12 @@ impl russh::server::Handler for ServerHandler {
         response: Option<russh::server::Response<'a>>,
     ) -> Result<Auth, Self::Error> {
         let user = Secret::new(user.to_string());
-        let response = response
-            .map(|response| {
-                response
-                    .filter_map(|b| String::from_utf8(b.to_vec()).ok())
-                    .map(Secret::new)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let response = response.map_or_default(|response| {
+            response
+                .filter_map(|b| String::from_utf8(b.to_vec()).ok())
+                .map(Secret::new)
+                .collect::<Vec<_>>()
+        });
 
         let (tx, rx) = oneshot::channel();
 
@@ -433,7 +431,7 @@ impl russh::server::Handler for ServerHandler {
         channel: ChannelId,
         variable_name: &str,
         variable_value: &str,
-        _session: &mut Session,
+        session: &mut Session,
     ) -> Result<(), Self::Error> {
         let variable_name = variable_name.to_string();
         let variable_value = variable_value.to_string();
@@ -445,6 +443,7 @@ impl russh::server::Handler for ServerHandler {
             tx,
         ))?;
         let _ = rx.await;
+        session.channel_success(channel)?;
         Ok(())
     }
 
@@ -496,7 +495,7 @@ impl russh::server::Handler for ServerHandler {
         x11_auth_protocol: &str,
         x11_auth_cookie: &str,
         x11_screen_number: u32,
-        _session: &mut Session,
+        session: &mut Session,
     ) -> Result<(), Self::Error> {
         let x11_auth_protocol = x11_auth_protocol.to_string();
         let x11_auth_cookie = x11_auth_cookie.to_string();
@@ -512,6 +511,7 @@ impl russh::server::Handler for ServerHandler {
             tx,
         ))?;
         let _ = rx.await;
+        session.channel_success(channel)?;
         Ok(())
     }
 
@@ -592,20 +592,14 @@ impl russh::server::Handler for ServerHandler {
     async fn agent_request(
         &mut self,
         channel: ChannelId,
-        session: &mut Session,
+        _session: &mut Session,
     ) -> Result<bool, Self::Error> {
         let (tx, rx) = oneshot::channel();
         self.send_event(ServerHandlerEvent::AgentForward(
             ServerChannelId(channel),
             tx,
         ))?;
-        let allowed = rx.await.unwrap_or(false);
-        if allowed {
-            session.request_success();
-        } else {
-            session.request_failure();
-        }
-        Ok(allowed)
+        Ok(rx.await.unwrap_or(false))
     }
 }
 

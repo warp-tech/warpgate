@@ -7,23 +7,24 @@ use poem::Request;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use time::OffsetDateTime;
 use tokio::sync::Mutex;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 use uuid::Uuid;
 use warpgate_aws::EksClusterInfo;
 use warpgate_ca::{deserialize_certificate, serialize_certificate_serial};
 use warpgate_common::auth::{AuthResult, AuthState, AuthStateUserInfo, CredentialKind};
 use warpgate_common::{
-    Protocol, Secret, Target, TargetKubernetesOptions, TargetOptions, User, UserSessionId,
-    WarpgateError,
+    PostQuantumService, Protocol, Secret, Target, TargetKubernetesOptions, TargetOptions, User,
+    UserSessionId, WarpgateError,
 };
 use warpgate_common_http::authorization_token;
 use warpgate_common_http::logging::get_client_ip_addr;
-use warpgate_core::login_protection::FailedAttemptInfo;
+use warpgate_core::logging::AuditEvent;
 use warpgate_core::{
     AuthorizedIdentity, ConfigProvider, Services, TargetAuthorization, ValidatedTicket,
     authorize_for_target, validate_ticket, vet_credential_bearer, wait_for_auth_completion,
 };
 use warpgate_db_entities::{CertificateCredential, CertificateRevocation, Parameters};
+use warpgate_tls::{TlsCryptoLevel, configure_http_tls_connector, set_client_certificate};
 
 use crate::server::client_certs::RequestCertificateExt;
 
@@ -54,6 +55,7 @@ impl TransportCredential {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum KubernetesIdentity {
     User {
         user: User,
@@ -101,17 +103,14 @@ fn presented_credential_kind(req: &Request) -> Option<&'static str> {
 /// Emit the shared `UserAuthenticationFailed1` audit event. A failed Kubernetes
 /// auth has no established session, so a fresh id tags this attempt.
 fn emit_authentication_failed(client_ip: Option<IpAddr>, credential_type: &str, reason: &str) {
-    let client_ip = client_ip.map_or_else(|| "<unknown>".to_string(), |ip| ip.to_string());
-    info!(
-        target: "audit",
-        _type = "UserAuthenticationFailed1",
-        session = %Uuid::new_v4(),
-        client_ip = %client_ip,
-        username = "",
-        credentials = %credential_type,
-        reason = %reason,
-        "Authentication failed",
-    );
+    AuditEvent::UserAuthenticationFailed {
+        session_id: UserSessionId(Uuid::new_v4()),
+        client_ip,
+        username: String::new(),
+        credentials: credential_type.to_owned(),
+        reason: reason.to_owned(),
+    }
+    .emit();
 }
 
 /// Resolve and vet the caller's identity from the request's transport credentials
@@ -147,6 +146,7 @@ pub async fn authenticate_kubernetes_user(
             &Secret::new(secret.to_owned()),
             client_ip,
             crate::PROTOCOL_NAME,
+            &services.post_quantum_policy().await?,
         )
         .await?
         .map(KubernetesIdentity::Ticket)
@@ -159,14 +159,9 @@ pub async fn authenticate_kubernetes_user(
         // protection and is audited; a request with no credential at all is a
         // plain unauthenticated probe and is neither recorded nor audited.
         if let (Some(ip), Some(kind)) = (client_ip, credential_kind) {
-            let _ = services
+            services
                 .login_protection
-                .record_failed_attempt(FailedAttemptInfo {
-                    username: String::new(),
-                    remote_ip: ip,
-                    protocol: crate::PROTOCOL_NAME,
-                    credential_type: kind.to_string(),
-                })
+                .note_failed_login(ip, "", crate::PROTOCOL_NAME, kind)
                 .await;
             emit_authentication_failed(client_ip, kind, "no matching credential");
         }
@@ -385,7 +380,12 @@ async fn authenticate(
                 continue;
             }
 
-            let client = match warpgate_sso::SsoClient::new(provider_config.provider.clone()) {
+            let client = match warpgate_sso::SsoClient::new(
+                provider_config.provider.clone(),
+                services
+                    .service_crypto_level(PostQuantumService::Sso)
+                    .await?,
+            ) {
                 Ok(c) => c,
                 Err(e) => {
                     debug!(provider = %provider_config.name, error = %e, "Skipping SSO provider (client init failed)");
@@ -502,6 +502,7 @@ async fn user_for_username(services: &Services, username: &str) -> poem::Result<
 pub async fn create_authenticated_client(
     k8s_options: &TargetKubernetesOptions,
     services: &Services,
+    http1_only: bool,
 ) -> anyhow::Result<reqwest::ClientBuilder> {
     debug!(
         server_url = ?k8s_options.cluster_url,
@@ -511,9 +512,22 @@ pub async fn create_authenticated_client(
     );
 
     let mut client_builder = upstream_client_builder(&k8s_options.cluster_url);
+    if http1_only {
+        client_builder = client_builder.http1_only();
+    }
 
-    if !k8s_options.tls.verify {
-        client_builder = client_builder.danger_accept_invalid_certs(true);
+    // This config replaces reqwest's own TLS setup. Certificate checking and
+    // the client certificate must be set on it, not on the builder
+    let mut tls = configure_http_tls_connector(
+        k8s_options.tls.verification(),
+        k8s_options.tls.crypto_level,
+        http1_only,
+    )
+    .context("setting up TLS for the Kubernetes upstream")?;
+
+    // A plain-HTTP cluster URL has no key exchange at all
+    if k8s_options.tls.crypto_level == TlsCryptoLevel::PostQuantumOnly {
+        client_builder = client_builder.https_only(true);
     }
 
     match &k8s_options.auth {
@@ -534,27 +548,26 @@ pub async fn create_authenticated_client(
         }
         warpgate_common::KubernetesTargetAuth::Certificate(auth) => {
             // Expect PEM certificate and PEM private key in the auth config
-            // Combine into a single PEM bundle for reqwest::Identity
             let cert_pem = auth.certificate.expose_secret();
             let key_pem = auth.private_key.resolve(&*services.secret_backends).await?;
-            let pem_bundle = format!(
-                "{}\n{}\n",
-                cert_pem.trim_end_matches('\n'),
-                key_pem.expose_secret().trim_end_matches('\n')
-            );
-
-            let identity = reqwest::Identity::from_pem(pem_bundle.as_bytes())
-                .context("Invalid client certificate/key for Kubernetes upstream")?;
-            client_builder = client_builder.identity(identity);
+            set_client_certificate(
+                &mut tls,
+                cert_pem.as_bytes(),
+                key_pem.expose_secret().as_bytes(),
+            )
+            .context("Invalid client certificate/key for Kubernetes upstream")?;
         }
         warpgate_common::KubernetesTargetAuth::IamRole(_) => {
             // EKS IAM role authentication: generate a token from the cluster URL
+            let aws_crypto_level = services
+                .service_crypto_level(PostQuantumService::Aws)
+                .await?;
             let EksClusterInfo { name, region } =
-                warpgate_aws::find_eks_cluster_by_url(&k8s_options.cluster_url)
+                warpgate_aws::find_eks_cluster_by_url(&k8s_options.cluster_url, aws_crypto_level)
                     .await
                     .context("EKS cluster lookup")?;
 
-            let token = warpgate_aws::generate_eks_token(&name, &region)
+            let token = warpgate_aws::generate_eks_token(&name, &region, aws_crypto_level)
                 .await
                 .context("EKS token generation")?;
 
@@ -568,7 +581,7 @@ pub async fn create_authenticated_client(
         }
     }
 
-    Ok(client_builder)
+    Ok(client_builder.tls_backend_preconfigured(tls))
 }
 
 /// Retry policy for requests to the Kubernetes API server.
@@ -581,9 +594,17 @@ pub async fn create_authenticated_client(
 /// SNI-routing front ends can miss a ClientHello that spans two TCP segments
 /// and answer with their default certificate (kubernetes/ingress-nginx#11491),
 /// and a ClientHello with a post-quantum key share is big enough to do that.
-fn upstream_client_builder(cluster_url: &str) -> reqwest::ClientBuilder {
-    // never follow untrusted redirects
-    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+pub(super) fn upstream_client_builder(cluster_url: &str) -> reqwest::ClientBuilder {
+    // Never follow untrusted redirects. Responses pass through still encoded:
+    // reqwest's gzip decoder stops after the first gzip member, and Kubernetes
+    // (WatchListCompression) gzips a WatchList response as one member per flush.
+    #[allow(clippy::disallowed_methods)] // `create_authenticated_client` sets its TLS
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd();
     match url::Url::parse(cluster_url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))

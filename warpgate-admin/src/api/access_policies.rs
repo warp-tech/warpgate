@@ -21,12 +21,12 @@ use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::{DatabaseConnection, EntityTrait, QueryOrder, QuerySelect};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use warpgate_common::audit::AuditEvent;
 use warpgate_common::auth::ApprovalKind;
 use warpgate_common::{AccessRules, AdminPermission, RuleAction, WarpgateError};
 use warpgate_core::access_policy::{
     self, AccessApprovalStatus, PolicyData, PolicyError, PolicyScope, approval_status,
 };
+use warpgate_core::logging::AuditEvent;
 use warpgate_db_entities::{
     AccessApprovalContext, AccessPolicy, Role, SessionApprovalRequest, Target, TargetAccount, User,
 };
@@ -156,19 +156,19 @@ impl Names {
                 .all(db)
                 .await?
                 .into_iter()
-                .map(|user| (user.id, user.username))
+                .map(|user| (user.id.0, user.username))
                 .collect(),
             roles: Role::Entity::find()
                 .all(db)
                 .await?
                 .into_iter()
-                .map(|role| (role.id, role.name))
+                .map(|role| (role.id.0, role.name))
                 .collect(),
             targets: Target::Entity::find()
                 .all(db)
                 .await?
                 .into_iter()
-                .map(|target| (target.id, target.name))
+                .map(|target| (target.id.0, target.name))
                 .collect(),
             accounts: TargetAccount::Entity::find()
                 .all(db)
@@ -306,13 +306,13 @@ impl AccessPoliciesApi {
         admin.require(AdminPermission::AccessRolesAssign)?;
         let db = &admin.services().db;
         let created =
-            match access_policy::create_policy(db, data_of(body.0), Some(admin.auth.user_id()))
+            match access_policy::create_policy(db, data_of(body.0), Some(admin.auth.user_id().0))
                 .await
             {
                 Ok(created) => created,
                 Err(error) => return failure(error),
             };
-        audit_changed(db, "created", &created, Some(admin.auth.user_id())).await;
+        audit_changed(db, "created", &created, Some(admin.auth.user_id().0)).await;
         let names = Names::load(db).await?;
         Ok(SaveAccessPolicyResponse::Ok(Json(present(
             &names, &created,
@@ -337,14 +337,14 @@ impl AccessPoliciesApi {
             db,
             id.0,
             data_of(body.0),
-            Some(admin.auth.user_id()),
+            Some(admin.auth.user_id().0),
         )
         .await
         {
             Ok(updated) => updated,
             Err(error) => return failure(error),
         };
-        audit_changed(db, "updated", &updated, Some(admin.auth.user_id())).await;
+        audit_changed(db, "updated", &updated, Some(admin.auth.user_id().0)).await;
         let names = Names::load(db).await?;
         Ok(SaveAccessPolicyResponse::Ok(Json(present(
             &names, &updated,
@@ -366,7 +366,7 @@ impl AccessPoliciesApi {
         let db = &admin.services().db;
         match access_policy::delete_policy(db, id.0).await {
             Ok(deleted) => {
-                audit_changed(db, "deleted", &deleted, Some(admin.auth.user_id())).await;
+                audit_changed(db, "deleted", &deleted, Some(admin.auth.user_id().0)).await;
                 Ok(DeleteAccessPolicyResponse::Deleted)
             }
             Err(PolicyError::NotFound) => Ok(DeleteAccessPolicyResponse::NotFound),

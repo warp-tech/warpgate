@@ -177,9 +177,7 @@ impl Model {
     /// The account as people write it, for lists and the audit log.
     pub fn display_name(&self) -> String {
         match self.kind {
-            TargetAccountKind::Directory => {
-                "Linked directory account (each user's own)".to_owned()
-            }
+            TargetAccountKind::Directory => "Linked directory account (each user's own)".to_owned(),
             TargetAccountKind::Local | TargetAccountKind::Domain if self.name.is_empty() => {
                 "The user's Warpgate username".to_owned()
             }

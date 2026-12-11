@@ -372,10 +372,10 @@ pub(crate) async fn find_user_by_uuid_on(
 
 #[cfg(test)]
 mod tests {
-    use warpgate_tls::TlsMode;
+    use warpgate_tls::{TlsCryptoLevel, TlsMode};
 
     use super::username_filter;
-    use crate::types::{LdapConfig, LdapUsernameAttribute};
+    use crate::types::{LdapConfig, LdapTls, LdapUsernameAttribute};
 
     fn config() -> LdapConfig {
         LdapConfig {
@@ -383,7 +383,7 @@ mod tests {
             port: 389,
             bind_dn: String::new(),
             bind_password: String::new(),
-            tls_mode: TlsMode::Preferred,
+            tls: LdapTls::new(TlsMode::Preferred, TlsCryptoLevel::Normal),
             tls_verify: true,
             base_dns: vec!["dc=example,dc=com".into()],
             user_filter: "(objectClass=person)".into(),

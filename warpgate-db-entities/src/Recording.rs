@@ -4,7 +4,7 @@ use sea_orm::sea_query::ForeignKeyAction;
 use serde::Serialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use warpgate_common::TargetSessionId;
+use warpgate_common::{NodeId, TargetSessionId};
 
 #[derive(Debug, Clone, PartialEq, Eq, EnumIter, Enum, DeriveActiveEnum, Serialize)]
 #[sea_orm(rs_type = "String", db_type = "String(StringLen::N(16))")]
@@ -34,9 +34,15 @@ pub struct Model {
     pub metadata: String,
     /// Storage layout: 1 = single legacy file, 2 = folder (`data.ndjson`, plus an
     /// `index.ndjson` for desktop recordings), 3 = folder with an `index.ndjson` for
-    /// terminal recordings too. Defaults to 1 for rows created before the folder layout.
+    /// terminal recordings too, 4 = for Kubernetes API recordings too. Defaults to 1
+    /// for rows created before the folder layout.
     #[sea_orm(default_value = 1)]
     pub generation: i32,
+    /// The node writing the recording. It serves live views until the
+    /// recording ends. `None` on rows older than the column, which their
+    /// session's node wrote
+    #[oai(skip)]
+    pub node_id: Option<NodeId>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter)]

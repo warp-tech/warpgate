@@ -5,17 +5,18 @@ use sea_orm::ActiveValue::Set;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, TransactionTrait,
+    QueryOrder,
 };
 use time::{Duration, OffsetDateTime};
 use tracing::*;
 use uuid::Uuid;
-use warpgate_common::audit::AuditEvent;
 use warpgate_common::helpers::hash::{generate_ticket_secret, hash_secret};
-use warpgate_common::{Secret, WarpgateError};
+use warpgate_common::{Secret, TargetId, UserId, WarpgateError};
+use warpgate_db_entities::Ticket::TicketOrigin;
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
-use warpgate_db_entities::{Parameters, Target, Ticket, TicketRequest};
+use warpgate_db_entities::{Parameters, Target, Ticket, TicketRequest, begin_write};
 
+use crate::logging::AuditEvent;
 use crate::{ConfigProvider, ConfigProviderEnum};
 
 pub struct TicketRequestResult {
@@ -31,7 +32,7 @@ pub struct ActivatedTicket {
 }
 
 pub struct CreateTicketRequestParams {
-    pub user_id: Uuid,
+    pub user_id: UserId,
     pub username: String,
     pub target_name: String,
     pub duration_seconds: Option<i64>,
@@ -156,7 +157,7 @@ pub async fn create_ticket_request(
         has_access && policy.ticket_auto_approve_existing_access && !target.ticket_require_approval;
 
     if auto_approve {
-        let txn = db_conn.begin().await?;
+        let txn = begin_write(db_conn).await?;
 
         let (ticket_id, secret) = insert_self_service_ticket(
             &txn,
@@ -165,6 +166,7 @@ pub async fn create_ticket_request(
             effective_duration,
             effective_uses,
             &params.description,
+            TicketOrigin::RoleAccess,
         )
         .await?;
 
@@ -234,7 +236,7 @@ pub async fn create_ticket_request(
 
 /// A self-service ticket is a working credential, so it is audited like an admin-issued one;
 /// the user it was issued to is the actor. Emitted only after the minting transaction commits.
-fn audit_self_service_ticket(ticket_id: Uuid, user_id: Uuid, username: String, target: String) {
+fn audit_self_service_ticket(ticket_id: Uuid, user_id: UserId, username: String, target: String) {
     AuditEvent::TicketCreated {
         ticket_id,
         user_id,
@@ -247,11 +249,12 @@ fn audit_self_service_ticket(ticket_id: Uuid, user_id: Uuid, username: String, t
 
 async fn insert_self_service_ticket(
     db_conn: &impl ConnectionTrait,
-    user_id: Uuid,
-    target_id: Uuid,
+    user_id: UserId,
+    target_id: TargetId,
     duration_seconds: Option<i64>,
     uses: Option<i16>,
     description: &str,
+    origin: TicketOrigin,
 ) -> Result<(Uuid, Secret<String>), WarpgateError> {
     let secret = generate_ticket_secret();
     let ticket_id = Uuid::new_v4();
@@ -266,7 +269,7 @@ async fn insert_self_service_ticket(
         expiry: Set(expiry),
         uses_left: Set(uses),
         description: Set(description.to_string()),
-        self_service: Set(true),
+        origin: Set(origin),
     };
     ticket.insert(db_conn).await?;
 
@@ -276,7 +279,7 @@ async fn insert_self_service_ticket(
 pub async fn approve_ticket_request(
     db: &sea_orm::DatabaseConnection,
     request_id: Uuid,
-    admin_user_id: Option<Uuid>,
+    admin_user_id: Option<UserId>,
 ) -> Result<Option<TicketRequest::Model>, WarpgateError> {
     let db_conn = db;
 
@@ -341,7 +344,7 @@ impl From<sea_orm::DbErr> for ActivateTicketRequestError {
 pub async fn activate_ticket_request(
     db: &sea_orm::DatabaseConnection,
     request_id: Uuid,
-    user_id: Uuid,
+    user_id: UserId,
 ) -> Result<ActivatedTicket, ActivateTicketRequestError> {
     let db_conn = db;
 
@@ -386,10 +389,9 @@ pub async fn activate_ticket_request(
     let username = warpgate_db_entities::User::Entity::find_by_id(user_id)
         .one(db_conn)
         .await?
-        .map(|user| user.username)
-        .unwrap_or_default();
+        .map_or_default(|user| user.username);
 
-    let txn = db_conn.begin().await?;
+    let txn = begin_write(db_conn).await?;
 
     let (ticket_id, secret) = insert_self_service_ticket(
         &txn,
@@ -398,6 +400,7 @@ pub async fn activate_ticket_request(
         effective_duration,
         max_uses,
         &request.description,
+        TicketOrigin::AdminApproved,
     )
     .await?;
 
@@ -436,7 +439,7 @@ pub async fn activate_ticket_request(
 pub async fn deny_ticket_request(
     db: &sea_orm::DatabaseConnection,
     request_id: Uuid,
-    admin_user_id: Option<Uuid>,
+    admin_user_id: Option<UserId>,
     reason: Option<String>,
 ) -> Result<Option<TicketRequest::Model>, WarpgateError> {
     let db_conn = db;

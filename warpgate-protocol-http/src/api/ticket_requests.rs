@@ -4,7 +4,7 @@ use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::{ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use warpgate_common::{Secret, Target as TargetConfig, WarpgateError};
+use warpgate_common::{Secret, Target as TargetConfig, TargetId, UserId, WarpgateError};
 use warpgate_common_http::SessionAuthorization;
 use warpgate_common_http::auth::AuthenticatedRequestContext;
 use warpgate_common_http::errors::bad_request;
@@ -75,13 +75,13 @@ struct TicketRequestResponse {
 #[derive(Object)]
 struct TicketRequestModel {
     pub id: Uuid,
-    pub user_id: Uuid,
-    pub target_id: Uuid,
+    pub user_id: UserId,
+    pub target_id: TargetId,
     pub target_name: String,
     pub requested_duration_seconds: Option<i64>,
     pub description: String,
     pub status: warpgate_db_entities::TicketRequest::TicketRequestStatus,
-    pub resolved_by_user_id: Option<Uuid>,
+    pub resolved_by_user_id: Option<UserId>,
     pub ticket_id: Option<Uuid>,
     pub created: OffsetDateTime,
     pub resolved_at: Option<OffsetDateTime>,
@@ -106,6 +106,7 @@ struct CreatedRequest {
 }
 
 #[derive(ApiResponse)]
+#[allow(clippy::large_enum_variant)]
 enum CreateTicketRequestResponse {
     #[oai(status = 201)]
     Created(Json<CreatedRequest>),
@@ -138,6 +139,7 @@ enum GetMyTicketsResponse {
 }
 
 #[derive(ApiResponse)]
+#[allow(clippy::large_enum_variant)]
 enum ActivateTicketRequestResponse {
     #[oai(status = 200)]
     Ok(Json<ActivatedTicketModel>),
@@ -240,8 +242,7 @@ impl Api {
                 .find_related(Target::Entity)
                 .one(db)
                 .await?
-                .map(|t| t.name)
-                .unwrap_or_default();
+                .map_or_default(|t| t.name);
             views.push(TicketRequestModel {
                 id: req.id,
                 user_id: req.user_id,
@@ -333,7 +334,7 @@ impl Api {
         // Only show self-service tickets — admin-created tickets are not visible to the user
         let tickets = Ticket::Entity::find()
             .filter(Ticket::Column::UserId.eq(user_model.id))
-            .filter(Ticket::Column::SelfService.eq(true))
+            .filter(Ticket::Column::Origin.ne(Ticket::TicketOrigin::AdminIssued))
             .order_by_desc(Ticket::Column::Created)
             .all(db)
             .await?;
@@ -344,8 +345,7 @@ impl Api {
                 .find_related(Target::Entity)
                 .one(db)
                 .await?
-                .map(|t| t.name)
-                .unwrap_or_default();
+                .map_or_default(|t| t.name);
             result.push(MyTicketModel {
                 id: ticket.id,
                 target_name,
@@ -375,7 +375,7 @@ impl Api {
         // Users can only delete their own self-service tickets, not admin-issued ones
         let Some(ticket) = Ticket::Entity::find_by_id(id.0)
             .filter(Ticket::Column::UserId.eq(user_model.id))
-            .filter(Ticket::Column::SelfService.eq(true))
+            .filter(Ticket::Column::Origin.ne(Ticket::TicketOrigin::AdminIssued))
             .one(db)
             .await?
         else {

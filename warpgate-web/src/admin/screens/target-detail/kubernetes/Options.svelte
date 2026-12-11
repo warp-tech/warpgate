@@ -11,9 +11,14 @@
      * found the same markup and the same CSS in PublicKeyCredentialModal, so
      * both moved onto the ui/Textarea primitive.
      */
-    import type { TargetOptionsTargetKubernetesOptions } from 'admin/lib/api'
+    import {
+        KubernetesImpersonation,
+        PostQuantumTargetProtocol,
+        type TargetOptionsTargetKubernetesOptions,
+    } from 'admin/lib/api'
     import { serverInfo } from 'gateway/lib/store'
     import { adminPermissions } from 'admin/lib/store'
+    import InfoBox from 'common/InfoBox.svelte'
     import SecretRefInput from 'common/SecretRefInput.svelte'
     import Input from 'ui/Input.svelte'
     import Select from 'ui/Select.svelte'
@@ -25,6 +30,21 @@
     }
 
     let { options = $bindable() }: Props = $props()
+
+    const IMPERSONATION = [
+        {
+            value: KubernetesImpersonation.Off,
+            label: 'Off (strip client headers)',
+        },
+        {
+            value: KubernetesImpersonation.AllowAll,
+            label: 'Allow all (forward client headers as-is)',
+        },
+        {
+            value: KubernetesImpersonation.WarpgateUsername,
+            label: 'Auto-impersonate under Warpgate username',
+        },
+    ]
 
     const authOptions = $derived([
         { value: 'Certificate', label: 'Client certificate' },
@@ -81,9 +101,31 @@
     />
 {/if}
 
+<Select
+    label="Impersonate-* headers"
+    options={IMPERSONATION}
+    bind:value={options.impersonation}
+/>
+
+{#if options.impersonation === KubernetesImpersonation.AllowAll}
+    <InfoBox variant="warning">
+        Lets users act under any identity the target credential can impersonate.
+    </InfoBox>
+{/if}
+{#if options.impersonation === KubernetesImpersonation.WarpgateUsername}
+    <InfoBox>
+        Sets Impersonate-User to the user's username. The target credential
+        needs the impersonate RBAC verb.
+    </InfoBox>
+{/if}
+
 <h5>Transport</h5>
 
-<TlsConfiguration bind:value={options.tls} subject="this cluster" />
+<TlsConfiguration
+    bind:value={options.tls}
+    subject="this cluster"
+    protocol={PostQuantumTargetProtocol.Kubernetes}
+/>
 
 <style>
     h5 {

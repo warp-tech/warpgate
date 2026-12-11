@@ -2,13 +2,14 @@ use std::sync::Arc;
 
 use poem::Request;
 use poem::session::Session;
-use poem::web::{Data, RemoteAddr};
+use poem::web::Data;
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use tracing::warn;
 use uuid::Uuid;
-use warpgate_common::{TargetOptions, UserSessionId};
+use warpgate_common::{TargetId, TargetOptions, UserSessionId};
+use warpgate_common_http::logging::get_client_socket_addr;
 use warpgate_core::access_control::{
     AccountRequest, ConnectingUser, TargetAccountKind, connection_accounts, remote_username,
 };
@@ -26,7 +27,7 @@ pub struct Api;
 
 #[derive(Object)]
 struct CreateWebSshSessionBody {
-    target_id: Uuid,
+    target_id: TargetId,
     /// The target account to sign in as, among those Access Control authorized for the user
     /// there (see `get_target_accounts`): only ever one of their own. Needed when they have
     /// several.
@@ -81,7 +82,7 @@ impl Api {
         &self,
         session: &Session,
         ctx: AuthedSession,
-        Path(target_id): Path<Uuid>,
+        Path(target_id): Path<TargetId>,
     ) -> poem::Result<GetTargetAccountsResponse> {
         let authorization = match authorize_web_client_target(&ctx, session, target_id).await? {
             WebClientTargetAccess::Authorized(authorization) => authorization,
@@ -95,13 +96,13 @@ impl Api {
         let user_info = authorization.user_info();
         let target = authorization.target();
         let user = ConnectingUser {
-            id: user_info.id,
+            id: user_info.id.0,
             username: &user_info.username,
         };
         let via_ticket = authorization.ticket_id().is_some();
         let accounts: Result<Vec<TargetAccount>, String> = match authorization.options() {
             TargetOptions::Ssh(_) => {
-                match connection_accounts(db, user, target.id, via_ticket).await {
+                match connection_accounts(db, user, target.id.0, via_ticket).await {
                     Ok(authorized) => {
                         let mut accounts = vec![];
                         for authorized in authorized {
@@ -128,7 +129,7 @@ impl Api {
                     Err(error) => Err(error.user_message(&target.name)),
                 }
             }
-            TargetOptions::Rdp(_) => plan_sign_in(db, user, target.id, &target.name, via_ticket)
+            TargetOptions::Rdp(_) => plan_sign_in(db, user, target.id.0, &target.name, via_ticket)
                 .await
                 .map(|plan| {
                     plan.choices()
@@ -159,18 +160,19 @@ impl Api {
     )]
     async fn api_create_web_ssh_session(
         &self,
-        remote_addr: &RemoteAddr,
+        req: &Request,
         session: &Session,
         ctx: AuthedSession,
         body: Json<CreateWebSshSessionBody>,
         manager: Data<&Arc<WebSshClientManager>>,
     ) -> poem::Result<CreateWebClientSessionResponse> {
         let account = body.account_id.map(AccountRequest::Id);
+        let remote_address = get_client_socket_addr(req, ctx.services()).await;
         create_web_client_session(&ctx, session, body.target_id, |authorization| {
             manager.create_session(
                 ctx.services(),
                 authorization.with_account_request(account),
-                remote_addr.0.as_socket_addr().copied(),
+                remote_address,
             )
         })
         .await

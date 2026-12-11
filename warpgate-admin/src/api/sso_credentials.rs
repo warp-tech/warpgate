@@ -3,23 +3,28 @@ use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, Set};
 use uuid::Uuid;
-use warpgate_common::{AdminPermission, UserSsoCredential, WarpgateError};
-use warpgate_core::logging::{AuditEvent, CredentialChangedVia};
+use warpgate_common::{AdminPermission, UserId, UserSsoCredential, WarpgateError};
+use warpgate_core::logging::CredentialChange;
 use warpgate_db_entities::{SsoCredential, User};
 
+use super::common::{audit_credential, is_unique_violation};
 use super::{AdminContext, guard_user_mutation};
 
 #[derive(Object)]
 struct ExistingSsoCredential {
     id: Uuid,
     provider: Option<String>,
-    email: String,
+    email: Option<String>,
+    subject: Option<String>,
 }
 
 #[derive(Object)]
 struct NewSsoCredential {
     provider: Option<String>,
-    email: String,
+    #[oai(validator(min_length = 1, max_length = 255))]
+    email: Option<String>,
+    #[oai(validator(min_length = 1, max_length = 255))]
+    subject: Option<String>,
 }
 
 impl From<SsoCredential::Model> for ExistingSsoCredential {
@@ -28,6 +33,7 @@ impl From<SsoCredential::Model> for ExistingSsoCredential {
             id: credential.id,
             email: credential.email,
             provider: credential.provider,
+            subject: credential.subject,
         }
     }
 }
@@ -37,6 +43,7 @@ impl From<&NewSsoCredential> for UserSsoCredential {
         Self {
             email: credential.email.clone(),
             provider: credential.provider.clone(),
+            subject: credential.subject.clone(),
         }
     }
 }
@@ -51,17 +58,28 @@ enum GetSsoCredentialsResponse {
 enum CreateSsoCredentialResponse {
     #[oai(status = 201)]
     Created(Json<ExistingSsoCredential>),
+    #[oai(status = 400)]
+    BadRequest(Json<String>),
     #[oai(status = 404)]
     NotFound,
+    #[oai(status = 409)]
+    Conflict(Json<String>),
 }
 
 #[derive(ApiResponse)]
 enum UpdateSsoCredentialResponse {
     #[oai(status = 200)]
     Updated(Json<ExistingSsoCredential>),
+    #[oai(status = 400)]
+    BadRequest(Json<String>),
     #[oai(status = 404)]
     NotFound,
+    #[oai(status = 409)]
+    Conflict(Json<String>),
 }
+
+const SUBJECT_TAKEN: &str = "Another SSO credential has this subject at this provider";
+const NOTHING_TO_MATCH: &str = "An SSO credential needs an e-mail or a subject";
 
 pub struct ListApi;
 
@@ -75,7 +93,7 @@ impl ListApi {
     async fn api_get_all(
         &self,
         admin: AdminContext,
-        user_id: Path<Uuid>,
+        user_id: Path<UserId>,
     ) -> Result<GetSsoCredentialsResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
 
@@ -101,35 +119,45 @@ impl ListApi {
         &self,
         admin: AdminContext,
         body: Json<NewSsoCredential>,
-        user_id: Path<Uuid>,
+        user_id: Path<UserId>,
     ) -> Result<CreateSsoCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
+        if body.email.is_none() && body.subject.is_none() {
+            return Ok(CreateSsoCredentialResponse::BadRequest(Json(
+                NOTHING_TO_MATCH.into(),
+            )));
+        }
 
         let db = &admin.services().db;
 
-        let object = SsoCredential::ActiveModel {
+        let object = match (SsoCredential::ActiveModel {
             id: Set(Uuid::new_v4()),
             user_id: Set(*user_id),
             ..SsoCredential::ActiveModel::from(UserSsoCredential::from(&*body))
-        }
+        })
         .insert(db)
         .await
-        .map_err(WarpgateError::from)?;
+        {
+            Ok(object) => object,
+            Err(e) if is_unique_violation(&e) => {
+                return Ok(CreateSsoCredentialResponse::Conflict(Json(
+                    SUBJECT_TAKEN.into(),
+                )));
+            }
+            Err(e) => return Err(e.into()),
+        };
 
         let Some(user) = User::Entity::find_by_id(*user_id).one(db).await? else {
             return Ok(CreateSsoCredentialResponse::NotFound);
         };
 
-        let credential_name = body.email.clone();
-        AuditEvent::CredentialCreated {
-            credential_type: "sso".to_string(),
-            credential_name: Some(credential_name),
-            via: CredentialChangedVia::Admin,
-            user_id: *user_id,
-            username: user.username,
-            actor_user_id: admin.auth.user_id(),
-        }
-        .emit();
+        audit_credential(
+            &admin,
+            CredentialChange::Created,
+            "sso",
+            Some(object.label()),
+            &user,
+        );
 
         Ok(CreateSsoCredentialResponse::Created(Json(object.into())))
     }
@@ -157,21 +185,39 @@ impl DetailApi {
         &self,
         admin: AdminContext,
         body: Json<NewSsoCredential>,
-        user_id: Path<Uuid>,
+        user_id: Path<UserId>,
         id: Path<Uuid>,
     ) -> Result<UpdateSsoCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
+        if body.email.is_none() && body.subject.is_none() {
+            return Ok(UpdateSsoCredentialResponse::BadRequest(Json(
+                NOTHING_TO_MATCH.into(),
+            )));
+        }
 
         let db = &admin.services().db;
 
-        let updated = SsoCredential::Entity::update_many()
+        let Some(user) = User::Entity::find_by_id(*user_id).one(db).await? else {
+            return Ok(UpdateSsoCredentialResponse::NotFound);
+        };
+
+        let updated = match SsoCredential::Entity::update_many()
             .set(SsoCredential::ActiveModel::from(UserSsoCredential::from(
                 &*body,
             )))
             .filter(SsoCredential::Column::Id.eq(id.0))
             .filter(SsoCredential::Column::UserId.eq(*user_id))
             .exec(db)
-            .await?;
+            .await
+        {
+            Ok(updated) => updated,
+            Err(e) if is_unique_violation(&e) => {
+                return Ok(UpdateSsoCredentialResponse::Conflict(Json(
+                    SUBJECT_TAKEN.into(),
+                )));
+            }
+            Err(e) => return Err(e.into()),
+        };
 
         if updated.rows_affected == 0 {
             return Ok(UpdateSsoCredentialResponse::NotFound);
@@ -179,6 +225,14 @@ impl DetailApi {
         let Some(model) = SsoCredential::Entity::find_by_id(id.0).one(db).await? else {
             return Ok(UpdateSsoCredentialResponse::NotFound);
         };
+
+        audit_credential(
+            &admin,
+            CredentialChange::Updated,
+            "sso",
+            Some(model.label()),
+            &user,
+        );
 
         Ok(UpdateSsoCredentialResponse::Updated(Json(model.into())))
     }
@@ -192,7 +246,7 @@ impl DetailApi {
     async fn api_delete(
         &self,
         admin: AdminContext,
-        user_id: Path<Uuid>,
+        user_id: Path<UserId>,
         id: Path<Uuid>,
     ) -> Result<DeleteCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
@@ -211,19 +265,17 @@ impl DetailApi {
             return Ok(DeleteCredentialResponse::NotFound);
         };
 
-        let credential_name = role.email.clone();
+        let credential_name = role.label().to_owned();
 
         role.delete(db).await?;
 
-        AuditEvent::CredentialDeleted {
-            credential_type: "sso".to_string(),
-            credential_name: Some(credential_name.clone()),
-            via: CredentialChangedVia::Admin,
-            user_id: *user_id,
-            username: user.username.clone(),
-            actor_user_id: admin.auth.user_id(),
-        }
-        .emit();
+        audit_credential(
+            &admin,
+            CredentialChange::Deleted,
+            "sso",
+            Some(&credential_name),
+            &user,
+        );
 
         Ok(DeleteCredentialResponse::Deleted)
     }

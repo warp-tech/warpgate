@@ -6,7 +6,7 @@
      * role grants nothing until permissions are ticked on the detail page, and
      * createAdminRole is followed by replace() to that page.
      */
-    import { type AdminRole, api } from 'admin/lib/api'
+    import { type AdminRoleDataRequest, api } from 'admin/lib/api'
     import PermissionGate from 'admin/lib/PermissionGate.svelte'
     import { stringifyError } from 'common/errors'
     import { replace } from 'svelte-spa-router'
@@ -17,8 +17,7 @@
     import { emptyPermissions } from '../lib/store'
 
     let error: string | null = $state(null)
-    let role: AdminRole = $state({
-        id: '',
+    let role: AdminRoleDataRequest = $state({
         name: '',
         description: '',
         ...emptyPermissions(),

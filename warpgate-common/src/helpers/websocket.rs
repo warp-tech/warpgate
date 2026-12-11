@@ -67,7 +67,7 @@ impl TungsteniteCompatibleWebsocketMessage for reqwest_websocket::Message {
                     .map_or(reqwest_websocket::CloseCode::Normal, |data| {
                         u16::from(data.code).into()
                     }),
-                reason: data.map(|data| data.reason.to_string()).unwrap_or_default(),
+                reason: data.map_or_default(|data| data.reason.to_string()),
             },
             tungstenite::Message::Frame(_) => unreachable!(),
         }

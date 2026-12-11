@@ -35,9 +35,11 @@
     import {
         AccessAssignmentStatus,
         api,
+        SshCryptoLevel,
         type Target,
         type TargetGroup,
     } from 'admin/lib/api'
+    import ManagedObjectStatus from 'admin/lib/ManagedObjectStatus.svelte'
     import Section from 'admin/lib/Section.svelte'
     import SectionedForm from 'admin/lib/SectionedForm.svelte'
     import { adminPermissions } from 'admin/lib/store'
@@ -67,6 +69,7 @@
     import Select from 'ui/Select.svelte'
     import Toggle from 'ui/Toggle.svelte'
     import { toast } from 'ui/toasts.svelte'
+    import 'ui/layout.css'
     import TargetDatabaseOptions from './database/Options.svelte'
     import TargetHttpOptions from './http/Options.svelte'
     import TargetKubernetesOptions from './kubernetes/Options.svelte'
@@ -176,6 +179,12 @@
                 target.options.externalHost =
                     target.options.externalHost || undefined
             }
+            if (target.options.kind === 'Ssh' && target.options.cryptoLevel) {
+                // Deprecated but still required; a server that predates
+                // cryptoLevel reads only this
+                target.options.allowInsecureAlgos =
+                    target.options.cryptoLevel === SshCryptoLevel.AllowLegacy
+            }
             target = await api.updateTarget({
                 id: params.id,
                 targetDataRequest: withoutAccountFields(target),
@@ -184,6 +193,11 @@
         } catch (err) {
             error = await stringifyError(err)
         }
+    }
+
+    /** Takes a GitOps-managed target back so it can be edited here. */
+    async function release() {
+        target = await api.releaseTarget({ id: params.id })
     }
 
     async function remove() {
@@ -250,59 +264,65 @@
                 <p class="subtitle">
                     {PROTOCOL_LABELS[target.options.kind] ?? target.options.kind}
                 </p>
+                <ManagedObjectStatus provider={target.provider} {release} />
             </div>
         </div>
 
         <div class="layout">
             <div class="form-column">
                 <SectionedForm>
-                    <Section id="general" title="General">
-                        <div class="grid">
-                            <Input label="Name" bind:value={target.name} />
-                            {#if groups.length > 0}
-                                <Select
-                                    label="Group"
-                                    options={groupOptions}
-                                    value={target.groupId ?? ''}
-                                    onchange={e => {
-                                        const v = (e.target as HTMLSelectElement)
-                                            .value
-                                        target.groupId = v || undefined
-                                    }}
+                    <fieldset
+                        class="wg-managed-fields wg-managed-sections"
+                        disabled={!!target.provider}
+                    >
+                        <Section id="general" title="General">
+                            <div class="grid">
+                                <Input label="Name" bind:value={target.name} />
+                                {#if groups.length > 0}
+                                    <Select
+                                        label="Group"
+                                        options={groupOptions}
+                                        value={target.groupId ?? ''}
+                                        onchange={e => {
+                                            const v = (e.target as HTMLSelectElement)
+                                                .value
+                                            target.groupId = v || undefined
+                                        }}
+                                    />
+                                {/if}
+                            </div>
+                            <Input
+                                label="Description"
+                                bind:value={target.description}
+                                hint="Shown to users in the portal target list."
+                            />
+                        </Section>
+
+                        <!-- 4b–4f replace the contents of this section, one
+                             protocol at a time. -->
+                        <Section id="target-options" title="Target options">
+                            {#if target.options.kind === 'Ssh'}
+                                <TargetSshOptions
+                                    id={target.id}
+                                    options={target.options}
+                                />
+                            {:else if target.options.kind === 'Vnc'}
+                                <TargetVncOptions bind:options={target.options} />
+                            {:else if target.options.kind === 'Rdp'}
+                                <TargetRdpOptions bind:options={target.options} />
+                            {:else if target.options.kind === 'Http'}
+                                <TargetHttpOptions bind:options={target.options} />
+                            {:else if target.options.kind === 'MySql' || target.options.kind === 'Postgres'}
+                                <TargetDatabaseOptions
+                                    bind:options={target.options}
+                                />
+                            {:else if target.options.kind === 'Kubernetes'}
+                                <TargetKubernetesOptions
+                                    bind:options={target.options}
                                 />
                             {/if}
-                        </div>
-                        <Input
-                            label="Description"
-                            bind:value={target.description}
-                            hint="Shown to users in the portal target list."
-                        />
-                    </Section>
-
-                    <!-- 4b–4f replace the contents of this section, one
-                         protocol at a time. -->
-                    <Section id="target-options" title="Target options">
-                        {#if target.options.kind === 'Ssh'}
-                            <TargetSshOptions
-                                id={target.id}
-                                options={target.options}
-                            />
-                        {:else if target.options.kind === 'Vnc'}
-                            <TargetVncOptions bind:options={target.options} />
-                        {:else if target.options.kind === 'Rdp'}
-                            <TargetRdpOptions bind:options={target.options} />
-                        {:else if target.options.kind === 'Http'}
-                            <TargetHttpOptions bind:options={target.options} />
-                        {:else if target.options.kind === 'MySql' || target.options.kind === 'Postgres'}
-                            <TargetDatabaseOptions
-                                bind:options={target.options}
-                            />
-                        {:else if target.options.kind === 'Kubernetes'}
-                            <TargetKubernetesOptions
-                                bind:options={target.options}
-                            />
-                        {/if}
-                    </Section>
+                        </Section>
+                    </fieldset>
 
                     {#if target.options.kind === 'Rdp' || target.options.kind === 'Ssh' || target.options.kind === 'MySql' || target.options.kind === 'Postgres'}
                         <Section id="accounts" title="Accounts">
@@ -342,133 +362,139 @@
                         </Loadable>
                     </Section>
 
-                    <Section id="network" title="Network">
-                        <label
-                            class="field-label"
-                            for="rateLimitBytesPerSecond"
-                        >
-                            Global bandwidth limit
-                        </label>
-                        <RateLimitInput
-                            id="rateLimitBytesPerSecond"
-                            bind:value={target.rateLimitBytesPerSecond}
-                        />
-                    </Section>
+                    <fieldset
+                        class="wg-managed-fields wg-managed-sections"
+                        disabled={!!target.provider}
+                    >
+                        <Section id="network" title="Network">
+                            <label
+                                class="field-label"
+                                for="rateLimitBytesPerSecond"
+                            >
+                                Global bandwidth limit
+                            </label>
+                            <RateLimitInput
+                                id="rateLimitBytesPerSecond"
+                                bind:value={target.rateLimitBytesPerSecond}
+                            />
+                        </Section>
 
-                    <!--
-                      Restored in 4f. These three fields were dropped when 4a
-                      rewrote the page shell; they are Postgres/MySQL-only and
-                      live outside the protocol options component because the
-                      original kept them in their own section.
-                    -->
-                    {#if target.options.kind === 'MySql' || target.options.kind === 'Postgres'}
-                        <Section id="advanced" title="Advanced">
-                            {#if target.options.kind === 'Postgres'}
-                                <Select
-                                    label="Protocol version"
-                                    options={PG_PROTOCOL_VERSIONS}
-                                    bind:value={target.options.protocolVersion}
-                                    hint="Some non-compliant Postgres proxies do not implement automatic version negotiation and need 3.0."
-                                />
+                        <!--
+                          Restored in 4f. These three fields were dropped when 4a
+                          rewrote the page shell; they are Postgres/MySQL-only and
+                          live outside the protocol options component because the
+                          original kept them in their own section.
+                        -->
+                        {#if target.options.kind === 'MySql' || target.options.kind === 'Postgres'}
+                            <Section id="advanced" title="Advanced">
+                                {#if target.options.kind === 'Postgres'}
+                                    <Select
+                                        label="Protocol version"
+                                        options={PG_PROTOCOL_VERSIONS}
+                                        bind:value={target.options.protocolVersion}
+                                        hint="Some non-compliant Postgres proxies do not implement automatic version negotiation and need 3.0."
+                                    />
+
+                                    <Input
+                                        label="Idle timeout"
+                                        placeholder="10m"
+                                        bind:value={target.options.idleTimeout}
+                                        hint="How long an authenticated session can idle before re-authenticating. Examples: 30m, 1h, 2h30m. Empty uses the default of 10m."
+                                    />
+                                {/if}
 
                                 <Input
-                                    label="Idle timeout"
-                                    placeholder="10m"
-                                    bind:value={target.options.idleTimeout}
-                                    hint="How long an authenticated session can idle before re-authenticating. Examples: 30m, 1h, 2h30m. Empty uses the default of 10m."
+                                    label="Default database name for connection examples"
+                                    mono
+                                    placeholder="database-name"
+                                    bind:value={target.options.defaultDatabaseName}
+                                    hint="Display only — it does not restrict which databases users can reach. Empty uses the global default."
                                 />
-                            {/if}
+                            </Section>
+                        {/if}
 
-                            <Input
-                                label="Default database name for connection examples"
-                                mono
-                                placeholder="database-name"
-                                bind:value={target.options.defaultDatabaseName}
-                                hint="Display only — it does not restrict which databases users can reach. Empty uses the global default."
+                        <Section id="access-control" title="Access control">
+                            <!-- Writes through on change, so a switch is honest here -->
+                            <Toggle
+                                label="Require administrator approval for each connection"
+                                checked={target.requireApproval}
+                                hint="Sessions are held after authentication — including ticket connections — until an administrator approves them. HTTP and Kubernetes requests are refused with a retryable response until then."
+                                onchange={() => {
+                                    target.requireApproval = !target.requireApproval
+                                    update()
+                                }}
                             />
                         </Section>
-                    {/if}
 
-                    <Section id="access-control" title="Access control">
-                        <!-- Writes through on change, so a switch is honest here -->
-                        <Toggle
-                            label="Require administrator approval for each connection"
-                            checked={target.requireApproval}
-                            hint="Sessions are held after authentication — including ticket connections — until an administrator approves them. HTTP and Kubernetes requests are refused with a retryable response until then."
-                            onchange={() => {
-                                target.requireApproval = !target.requireApproval
-                                update()
-                            }}
-                        />
-                    </Section>
-
-                    {#if $serverInfo?.ticketSelfServiceEnabled}
-                        <Section
-                            id="self-service-tickets"
-                            title="Self-service tickets"
-                        >
-                            <Toggle
-                                label="Disable ticket requests for this target"
-                                checked={target.ticketRequestsDisabled}
-                                onchange={() => {
-                                    target.ticketRequestsDisabled =
-                                        !target.ticketRequestsDisabled
-                                    update()
-                                }}
-                            />
-                            <Toggle
-                                label="Always require admin approval"
-                                checked={target.ticketRequireApproval}
-                                onchange={() => {
-                                    target.ticketRequireApproval =
-                                        !target.ticketRequireApproval
-                                    update()
-                                }}
-                            />
-                            <div class="field">
-                                <label
-                                    class="field-label"
-                                    for="ticketMaxDuration"
-                                >
-                                    Max self-service ticket duration
-                                </label>
-                                <input
-                                    id="ticketMaxDuration"
-                                    class="raw-input"
-                                    type="text"
-                                    placeholder="Use global default"
-                                    use:humantimeDuration={{
-                                        seconds: target.ticketMaxDurationSeconds,
-                                        onChange: v => {
-                                            target.ticketMaxDurationSeconds = v
-                                            update()
-                                        },
+                        {#if $serverInfo?.ticketSelfServiceEnabled}
+                            <Section
+                                id="self-service-tickets"
+                                title="Self-service tickets"
+                            >
+                                <Toggle
+                                    label="Disable ticket requests for this target"
+                                    checked={target.ticketRequestsDisabled}
+                                    onchange={() => {
+                                        target.ticketRequestsDisabled =
+                                            !target.ticketRequestsDisabled
+                                        update()
                                     }}
-                                >
-                                <p class="field-hint">
-                                    Examples: 30m, 8h, 1d. Leave empty to use
-                                    the global default.
-                                </p>
-                            </div>
+                                />
+                                <Toggle
+                                    label="Always require admin approval"
+                                    checked={target.ticketRequireApproval}
+                                    onchange={() => {
+                                        target.ticketRequireApproval =
+                                            !target.ticketRequireApproval
+                                        update()
+                                    }}
+                                />
+                                <div class="field">
+                                    <label
+                                        class="field-label"
+                                        for="ticketMaxDuration"
+                                    >
+                                        Max self-service ticket duration
+                                    </label>
+                                    <input
+                                        id="ticketMaxDuration"
+                                        class="raw-input"
+                                        type="text"
+                                        placeholder="Use global default"
+                                        use:humantimeDuration={{
+                                            seconds: target.ticketMaxDurationSeconds,
+                                            onChange: v => {
+                                                target.ticketMaxDurationSeconds = v
+                                                update()
+                                            },
+                                        }}
+                                    >
+                                    <p class="field-hint">
+                                        Examples: 30m, 8h, 1d. Leave empty to use
+                                        the global default.
+                                    </p>
+                                </div>
 
-                            <Input
-                                label="Max uses per ticket"
-                                type="number"
-                                value={target.ticketMaxUses?.toString() ?? ''}
-                                hint="Leave empty to use the global default."
-                                oninput={e => {
-                                    const v = Number.parseInt(
-                                        (e.target as HTMLInputElement).value,
-                                        10,
-                                    )
-                                    target.ticketMaxUses = Number.isNaN(v)
-                                        ? undefined
-                                        : v
-                                    update()
-                                }}
-                            />
-                        </Section>
-                    {/if}
+                                <Input
+                                    label="Max uses per ticket"
+                                    type="number"
+                                    value={target.ticketMaxUses?.toString() ?? ''}
+                                    hint="Leave empty to use the global default."
+                                    oninput={e => {
+                                        const v = Number.parseInt(
+                                            (e.target as HTMLInputElement).value,
+                                            10,
+                                        )
+                                        target.ticketMaxUses = Number.isNaN(v)
+                                            ? undefined
+                                            : v
+                                        update()
+                                    }}
+                                />
+                            </Section>
+                        {/if}
+                    </fieldset>
+
                 </SectionedForm>
             </div>
 
@@ -495,14 +521,14 @@
             <Button
                 variant="primary"
                 click={update}
-                disabled={!$adminPermissions.targetsEdit}
+                disabled={!$adminPermissions.targetsEdit || !!target.provider}
             >
                 Update configuration
             </Button>
             <Button
                 icon="trash"
                 variant="destructive"
-                disabled={!$adminPermissions.targetsDelete}
+                disabled={!$adminPermissions.targetsDelete || !!target.provider}
                 onclick={() => (deleteOpen = true)}
             >
                 Remove

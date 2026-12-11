@@ -1,5 +1,6 @@
 <script lang="ts">
     import { api, type Role, type Target, type User } from 'admin/lib/api'
+    import ManagedObjectStatus from 'admin/lib/ManagedObjectStatus.svelte'
     import { stringifyError } from 'common/errors'
     import ItemList, { type PaginatedResponse } from 'common/ItemList.svelte'
     import Loadable from 'common/Loadable.svelte'
@@ -10,6 +11,7 @@
     import ConfirmDialog from 'ui/ConfirmDialog.svelte'
     import Input from 'ui/Input.svelte'
     import Toggle from 'ui/Toggle.svelte'
+    import 'ui/layout.css'
     import { adminPermissions } from '../lib/store'
 
     interface Props {
@@ -71,6 +73,10 @@
         }
     }
 
+    async function release() {
+        role = await api.releaseRole({ id: params.id })
+    }
+
     let removing = $state(false)
 
     async function confirmRemove() {
@@ -89,20 +95,23 @@
                 <div>
                     <h1>{role.name}</h1>
                     <div class="text-muted">access group</div>
+                    <ManagedObjectStatus provider={role.provider} {release} />
                 </div>
             </div>
 
-            <Input label="Name" bind:value={role.name} />
+            <fieldset class="wg-managed-fields" disabled={!!role.provider}>
+                <Input label="Name" bind:value={role.name} />
 
-            <Input label="Description" bind:value={role.description} />
+                <Input label="Description" bind:value={role.description} />
 
-            <div class="mb-4">
-                <Toggle
-                    id="isDefault"
-                    label="Automatically assign to all new users"
-                    bind:checked={role.isDefault}
-                />
-            </div>
+                <div class="mb-4">
+                    <Toggle
+                        id="isDefault"
+                        label="Automatically assign to all new users"
+                        bind:checked={role.isDefault}
+                    />
+                </div>
+            </fieldset>
         {/snippet}
     </Loadable>
 
@@ -121,7 +130,8 @@
 
         <Button
             variant="primary"
-            disabled={!$adminPermissions.accessRolesEdit}
+            disabled={!$adminPermissions.accessRolesEdit ||
+                !!role?.provider}
             class="ms-auto"
             click={update}
         >
@@ -130,7 +140,8 @@
 
         <Button
             class="ms-2"
-            disabled={!$adminPermissions.accessRolesDelete}
+            disabled={!$adminPermissions.accessRolesDelete ||
+                !!role?.provider}
             variant="destructive"
             onclick={() => (removing = true)}
         >
@@ -196,6 +207,40 @@
             <Callout>This group grants no target</Callout>
         {/snippet}
     </ItemList>
+
+    <StickyActionBar>
+        {#snippet start()}
+            <a
+                href="/log/access-role/{params.id}"
+                use:link
+                class="btn btn-secondary"
+            >
+                Audit log
+            </a>
+        {/snippet}
+
+        {#snippet children()}
+            <AsyncButton
+                color="primary"
+                disabled={!$adminPermissions.accessRolesEdit ||
+                    !!role?.provider}
+                class="ms-auto"
+                click={update}
+            >
+                Update
+            </AsyncButton>
+
+            <AsyncButton
+                class="ms-2"
+                disabled={!$adminPermissions.accessRolesDelete ||
+                    !!role?.provider}
+                color="danger"
+                click={remove}
+            >
+                Remove
+            </AsyncButton>
+        {/snippet}
+    </StickyActionBar>
 </div>
 
 <ConfirmDialog

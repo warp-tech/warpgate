@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.30.3-37-g5aca27f8-modified"
+    "version": "v0.31.1-20-g2ad9d52f0-modified"
   },
   "servers": [
     {
@@ -235,9 +235,6 @@
         },
         "security": [
           {
-            "TokenSecurityScheme": []
-          },
-          {
             "CookieSecurityScheme": []
           },
           {
@@ -437,7 +434,7 @@
       }
     },
     "/sso/logout": {
-      "get": {
+      "post": {
         "responses": {
           "200": {
             "description": "",
@@ -1679,7 +1676,11 @@
           "tickets_delete",
           "config_edit",
           "admin_roles_manage",
-          "ticket_requests_manage"
+          "ticket_requests_manage",
+          "gitops_manage",
+          "ssh_keys_create",
+          "ssh_keys_edit",
+          "ssh_keys_delete"
         ],
         "properties": {
           "targets_create": {
@@ -1737,6 +1738,18 @@
             "type": "boolean"
           },
           "ticket_requests_manage": {
+            "type": "boolean"
+          },
+          "gitops_manage": {
+            "type": "boolean"
+          },
+          "ssh_keys_create": {
+            "type": "boolean"
+          },
+          "ssh_keys_edit": {
+            "type": "boolean"
+          },
+          "ssh_keys_delete": {
             "type": "boolean"
           }
         }
@@ -2088,8 +2101,7 @@
         "type": "object",
         "title": "ExistingSsoCredential",
         "required": [
-          "id",
-          "email"
+          "id"
         ],
         "properties": {
           "id": {
@@ -2100,6 +2112,9 @@
             "type": "string"
           },
           "email": {
+            "type": "string"
+          },
+          "subject": {
             "type": "string"
           }
         }
@@ -2127,6 +2142,27 @@
             "type": "string"
           },
           "rdp": {
+            "type": "string"
+          }
+        }
+      },
+      "GitopsSyncInfo": {
+        "type": "object",
+        "title": "GitopsSyncInfo",
+        "description": "The latest GitOps sync",
+        "required": [
+          "status",
+          "started_at"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/SyncStatus"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error": {
             "type": "string"
           }
         }
@@ -2277,6 +2313,17 @@
             "items": {
               "type": "string"
             }
+          },
+          "gitops_sync": {
+            "description": "For admins, while a GitOps source is configured or files are pushed\nthrough the API",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GitopsSyncInfo"
+              },
+              {
+                "description": "For admins, while a GitOps source is configured or files are pushed\nthrough the API"
+              }
+            ]
           }
         }
       },
@@ -2614,6 +2661,9 @@
           },
           "kind": {
             "$ref": "#/components/schemas/SsoProviderKind"
+          },
+          "supports_subject_matching": {
+            "type": "boolean"
           }
         }
       },
@@ -2683,6 +2733,14 @@
           "directory"
         ]
       },
+      "SyncStatus": {
+        "type": "string",
+        "enum": [
+          "Applied",
+          "Unchanged",
+          "Failed"
+        ]
+      },
       "TargetClickAction": {
         "type": "string",
         "enum": [
@@ -2727,6 +2785,10 @@
           },
           "external_host": {
             "type": "string"
+          },
+          "default_http_path": {
+            "type": "string",
+            "description": "Initial HTTP path, query and fragment, omitted for the bare root path."
           },
           "group": {
             "$ref": "#/components/schemas/GroupInfo"
@@ -2888,6 +2950,10 @@
           },
           "kind": {
             "$ref": "#/components/schemas/TargetKind"
+          },
+          "ticket_max_duration_seconds": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },

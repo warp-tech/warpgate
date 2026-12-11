@@ -1,20 +1,24 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use sea_orm::sea_query::IntoCondition;
+use async_trait::async_trait;
+use sea_orm::sea_query::{ExprTrait, IntoCondition};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
-    PaginatorTrait, QueryFilter, Set, TransactionTrait,
+    PaginatorTrait, QueryFilter, SelectExt, Set,
 };
 use time::OffsetDateTime;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
-use warpgate_common::{Protocol, WarpgateError};
+use warpgate_common::helpers::net::{PreAuthLimits, PreAuthPolicy};
+use warpgate_common::{LoginRefusal, Protocol, WarpgateError};
 use warpgate_db_entities::{
     FailedLoginAttempt, IpBlock, Parameters, User, UserAdminRoleAssignment, UserLockout,
+    begin_write,
 };
 
-use super::cache::{IpBlockInfo, LoginProtectionCache, UserLockInfo};
+use super::cache::{IpBlockInfo, LoginProtectionCache, UserLockInfo, lockout_active};
+use crate::CachedParameter;
 
 /// IP rate-limiting thresholds, read from the `parameters` table. All durations
 /// are stored as seconds.
@@ -52,11 +56,11 @@ struct LoginProtectionConfig {
 
 /// Information about a failed login attempt.
 #[derive(Clone, Debug)]
-pub struct FailedAttemptInfo {
-    pub username: String,
-    pub remote_ip: IpAddr,
-    pub protocol: Protocol,
-    pub credential_type: String,
+struct FailedAttemptInfo {
+    username: String,
+    remote_ip: IpAddr,
+    protocol: Protocol,
+    credential_type: String,
 }
 
 /// Security status for the admin dashboard.
@@ -84,12 +88,40 @@ pub struct CleanupStats {
 /// (ssh_client_auth_*, ticket_*, record_scp, …). An admin saving new settings
 /// takes effect on the very next login attempt with no restart.
 ///
+/// The accept path is the exception. Every accepted connection reads
+/// [`PreAuthParameters`] through a [`CachedParameter`].
+///
 /// Active blocks/lockouts are mirrored in an in-memory [`LoginProtectionCache`]
 /// for the read path; the cache is warmed on startup and updated incrementally
 /// as blocks/lockouts are created or cleared.
 pub struct LoginProtectionService {
     db: DatabaseConnection,
     cache: LoginProtectionCache,
+    pre_auth: CachedParameter<PreAuthParameters>,
+}
+
+#[derive(Clone, Copy)]
+struct PreAuthParameters {
+    limits: PreAuthLimits,
+    login_protection_enabled: bool,
+}
+
+impl PreAuthParameters {
+    fn from_params(params: &Parameters::Model) -> Self {
+        // A zero would refuse every connection
+        let at_least_one = |value: i32| Ord::max(u32::try_from(value).unwrap_or(0), 1);
+        Self {
+            limits: PreAuthLimits {
+                slots: at_least_one(params.lp_preauth_max_connections) as usize,
+                slots_per_source: at_least_one(params.lp_preauth_max_connections_per_source)
+                    as usize,
+                timeout: Duration::from_secs(
+                    at_least_one(params.lp_preauth_timeout_seconds).into(),
+                ),
+            },
+            login_protection_enabled: params.login_protection_enabled,
+        }
+    }
 }
 
 impl LoginProtectionService {
@@ -155,7 +187,17 @@ impl LoginProtectionService {
                 cache.load_from_db(db_conn).await?;
             }
         }
-        Ok(Self { db, cache })
+        Ok(Self {
+            pre_auth: CachedParameter::new(db.clone(), |db| {
+                Box::pin(async move {
+                    Ok(PreAuthParameters::from_params(
+                        &Parameters::Entity::get(db).await?,
+                    ))
+                })
+            }),
+            db,
+            cache,
+        })
     }
 
     /// Check whether `ip` is currently blocked.
@@ -196,6 +238,27 @@ impl LoginProtectionService {
         Ok(Some(info))
     }
 
+    /// Decides whether login protection refuses a login. A refused login is
+    /// not evaluated and is not counted as a failed attempt. Counting it would
+    /// lengthen the block that caused the refusal
+    pub async fn ensure_login_allowed(
+        &self,
+        ip: Option<IpAddr>,
+        username: &str,
+    ) -> Result<(), WarpgateError> {
+        if let Some(ip) = ip
+            && self.check_ip_blocked(&ip).await?.is_some()
+        {
+            warn!(%ip, "Login from a blocked IP");
+            return Err(WarpgateError::LoginRefused(LoginRefusal::IpBlocked));
+        }
+        if self.check_user_locked(username).await?.is_some() {
+            warn!(%username, "Login for a locked user");
+            return Err(WarpgateError::LoginRefused(LoginRefusal::UserLocked));
+        }
+        Ok(())
+    }
+
     /// Check whether `username` is currently locked. When admin exemption is
     /// enabled, admins are never reported as locked.
     pub async fn check_user_locked(
@@ -216,7 +279,7 @@ impl LoginProtectionService {
                 .filter(UserLockout::Entity::username_eq_ci(username))
                 .one(db)
                 .await?
-                .filter(|l| l.expires_at.is_none_or(|e| e > now));
+                .filter(|l| lockout_active(l.expires_at, now));
             match lockout {
                 Some(lockout) => {
                     let info = UserLockInfo {
@@ -248,11 +311,28 @@ impl LoginProtectionService {
         Ok(info)
     }
 
-    /// Record a failed login attempt; may trigger an IP block or user lockout.
-    pub async fn record_failed_attempt(
+    /// Counts a failed login toward the IP block and the user lockout. An
+    /// error is logged and not returned. The caller denies the login either way
+    pub async fn note_failed_login(
         &self,
-        attempt: FailedAttemptInfo,
-    ) -> Result<(), WarpgateError> {
+        remote_ip: IpAddr,
+        username: &str,
+        protocol: Protocol,
+        credential_type: &str,
+    ) {
+        let attempt = FailedAttemptInfo {
+            username: username.to_owned(),
+            remote_ip,
+            protocol,
+            credential_type: credential_type.to_owned(),
+        };
+        if let Err(error) = self.record_failed_attempt(attempt).await {
+            warn!(%error, ip = %remote_ip, "Could not record a failed login");
+        }
+    }
+
+    /// Record a failed login attempt; may trigger an IP block or user lockout.
+    async fn record_failed_attempt(&self, attempt: FailedAttemptInfo) -> Result<(), WarpgateError> {
         let remote_ip = attempt.remote_ip.to_canonical();
         let db = &self.db;
         let config = Self::read_config(db).await?;
@@ -260,7 +340,7 @@ impl LoginProtectionService {
             return Ok(());
         }
 
-        let txn = db.begin().await?;
+        let txn = begin_write(db).await?;
         let now = OffsetDateTime::now_utc();
 
         FailedLoginAttempt::ActiveModel {
@@ -406,12 +486,16 @@ impl LoginProtectionService {
         now: OffsetDateTime,
         config: &LoginProtectionConfig,
     ) -> Result<Option<UserLockInfo>, WarpgateError> {
-        let already_locked = UserLockout::Entity::find()
+        // An expired row lingers until `cleanup_expired` and gets overwritten
+        // in place, since `username` is unique.
+        let existing = UserLockout::Entity::find()
             .filter(UserLockout::Entity::username_eq_ci(username))
             .one(db)
-            .await?
-            .is_some();
-        if already_locked {
+            .await?;
+        if existing
+            .as_ref()
+            .is_some_and(|l| lockout_active(l.expires_at, now))
+        {
             return Ok(None);
         }
 
@@ -423,16 +507,19 @@ impl LoginProtectionService {
             config.user_lockout.max_attempts
         );
 
-        UserLockout::ActiveModel {
-            id: Set(Uuid::new_v4()),
+        let model = UserLockout::ActiveModel {
+            id: Set(existing.as_ref().map_or_else(Uuid::new_v4, |e| e.id)),
             username: Set(username.to_string()),
             locked_at: Set(now),
             expires_at: Set(expires_at),
             reason: Set(reason.clone()),
             failed_attempt_count: Set(failed_count),
+        };
+        if existing.is_some() {
+            UserLockout::Entity::update(model).exec(db).await?;
+        } else {
+            model.insert(db).await?;
         }
-        .insert(db)
-        .await?;
 
         info!(
             username = %username,
@@ -662,7 +749,24 @@ fn calculate_block_duration(block_count: u32, config: &IpRateLimitConfig) -> Dur
         .powi(block_count.saturating_sub(1).cast_signed());
     #[allow(clippy::cast_precision_loss)]
     let duration_secs = (base_secs as f32 * factor) as u64;
-    Duration::from_secs(duration_secs.min(max_secs))
+    Duration::from_secs(std::cmp::min(duration_secs, max_secs))
+}
+
+#[async_trait]
+impl PreAuthPolicy for LoginProtectionService {
+    async fn limits(&self) -> Result<PreAuthLimits, WarpgateError> {
+        Ok(self.pre_auth.get().await?.limits)
+    }
+
+    /// Consults only this node's cache, so that a connection flood costs no
+    /// queries. A block made on another node is enforced at the login,
+    /// through [`Self::ensure_login_allowed`]
+    async fn is_blocked(&self, ip: IpAddr) -> Result<bool, WarpgateError> {
+        if !self.pre_auth.get().await?.login_protection_enabled {
+            return Ok(false);
+        }
+        Ok(self.cache.is_ip_blocked(&ip.to_canonical()).await.is_some())
+    }
 }
 
 #[cfg(test)]
@@ -689,27 +793,14 @@ mod tests {
     }
 
     #[test]
-    fn test_calculate_block_duration_second_block() {
-        assert_eq!(
-            calculate_block_duration(2, &default_config()).as_secs(),
-            3600
-        );
-    }
-
-    #[test]
-    fn test_calculate_block_duration_third_block() {
-        assert_eq!(
-            calculate_block_duration(3, &default_config()).as_secs(),
-            7200
-        );
-    }
-
-    #[test]
-    fn test_calculate_block_duration_fifth_block() {
-        assert_eq!(
-            calculate_block_duration(5, &default_config()).as_secs(),
-            28800
-        );
+    fn test_calculate_block_duration_doubles_per_block() {
+        for (block_count, expected) in [(2, 3600), (3, 7200), (5, 28800)] {
+            assert_eq!(
+                calculate_block_duration(block_count, &default_config()).as_secs(),
+                expected,
+                "block_count {block_count}"
+            );
+        }
     }
 
     #[test]
@@ -778,6 +869,31 @@ mod db_tests {
     }
 
     #[tokio::test]
+    async fn pre_auth_limits_come_from_the_parameters() {
+        let limits = service(2).await.limits().await.unwrap();
+        assert_eq!(
+            (limits.slots, limits.slots_per_source, limits.timeout),
+            (256, 32, Duration::from_secs(120))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blocked_ip_is_refused_and_others_are_not() {
+        let lp = service(2).await;
+        let allowed =
+            |ip: &'static str| lp.ensure_login_allowed(Some(ip.parse().unwrap()), "victim");
+        assert!(allowed("10.0.0.1").await.is_ok());
+
+        fail(&lp, "10.0.0.1", "victim").await;
+        fail(&lp, "10.0.0.1", "victim").await;
+        assert!(matches!(
+            allowed("10.0.0.1").await,
+            Err(WarpgateError::LoginRefused(LoginRefusal::IpBlocked))
+        ));
+        assert!(allowed("10.0.0.2").await.is_ok());
+    }
+
+    #[tokio::test]
     async fn other_users_login_keeps_ip_counter() {
         let lp = service(3).await;
         fail(&lp, "10.0.0.1", "victim").await;
@@ -802,5 +918,32 @@ mod db_tests {
             .await
             .unwrap();
         assert!(!blocked(&lp, "10.0.0.1").await);
+    }
+
+    #[tokio::test]
+    async fn expired_lockout_is_replaced_on_relock() {
+        let lp = service(100).await;
+        let mut config = LoginProtectionService::read_config(&lp.db).await.unwrap();
+        config.user_lockout.auto_unlock = true;
+        config.user_lockout.lockout_duration_seconds = 60;
+        let lock = |username: &'static str, now| {
+            LoginProtectionService::create_user_lockout(&lp.db, username, 5, now, &config)
+        };
+
+        let t0 = OffsetDateTime::now_utc();
+        assert!(lock("Victim", t0).await.unwrap().is_some());
+        assert!(
+            lock("Victim", t0 + time::Duration::seconds(30))
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Auto-unlocked but not yet purged by cleanup_expired.
+        let t1 = t0 + time::Duration::seconds(61);
+        let relock = lock("victim", t1).await.unwrap().unwrap();
+        assert_eq!(relock.expires_at, Some(t1 + time::Duration::seconds(60)));
+        assert_eq!(UserLockout::Entity::find().count(&lp.db).await.unwrap(), 1);
+        assert!(lp.check_user_locked("VICTIM").await.unwrap().is_some());
     }
 }

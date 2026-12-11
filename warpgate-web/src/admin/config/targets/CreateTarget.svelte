@@ -5,15 +5,18 @@
     import 'ui/layout.css'
     import {
         api,
+        KubernetesImpersonation,
         RdpTargetCompression,
         RdpTlsSecurity,
+        SshCryptoLevel,
         type TargetGroup,
         type TargetOptions,
         TlsMode,
     } from 'admin/lib/api'
-    import { adminPermissions } from 'admin/lib/store'
+    import PermissionGate from 'admin/lib/PermissionGate.svelte'
     import { DEFAULT_PORTS } from 'admin/lib/targetAddress'
     import { stringifyError } from 'common/errors'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import { TargetKind } from 'gateway/lib/api'
     import { onMount } from 'svelte'
     import { replace } from 'svelte-spa-router'
@@ -43,6 +46,7 @@
                     // assigned to users in Access Control.
                     username: '',
                     allowInsecureAlgos: false,
+                    cryptoLevel: SshCryptoLevel.Modern,
                     auth: {
                         kind: 'PublicKey' as const,
                     },
@@ -97,6 +101,7 @@
                         certificate: '',
                         privateKey: '',
                     },
+                    impersonation: KubernetesImpersonation.Off,
                 },
                 Vnc: {
                     kind: TargetKind.Vnc,
@@ -149,59 +154,58 @@
     })
 </script>
 
-<div class="wg-page-narrow">
-    <div class="wg-page-head">
-        <h1>Add a target</h1>
-    </div>
-
-    {#if !$adminPermissions.targetsCreate}
-        <div class="notice">
-            <Callout tone="warning" title="Not available to your role">
-                You do not have permission to create targets.
-            </Callout>
+<PermissionGate
+    perm="targetsCreate"
+    message="You have no permission to manage targets."
+>
+    <div class="wg-page-narrow">
+        <div class="wg-page-head">
+            <h1>Add a target</h1>
         </div>
-    {/if}
 
-    {#if error}
-        <div class="notice">
-            <Callout tone="danger" title="Could not create the target">
-                {error}
-            </Callout>
-        </div>
-    {/if}
-
-    <form
-        class="wg-field-stack"
-        onsubmit={e => {
-            e.preventDefault()
-            create()
-        }}
-    >
-        <Input label="Name" required autofocus bind:value={name} />
-
-        {#if groups.length > 0}
-            <Select
-                label="Group"
-                bind:value={selectedGroupId}
-                options={[
-                    { value: '', label: 'No group' },
-                    ...groups.map(g => ({ value: g.id, label: g.name })),
-                ]}
-            />
+        {#if error}
+            <div class="notice">
+                <Callout tone="danger" title="Could not create the target">
+                    {error}
+                </Callout>
+            </div>
         {/if}
 
-        <div class="actions">
-            <Button
-                variant="primary"
-                type="submit"
-                disabled={!$adminPermissions.targetsCreate || !name.trim()}
-                click={create}
-            >
-                Create target
-            </Button>
-        </div>
-    </form>
-</div>
+        <OnboardingHint>Your users will see this name</OnboardingHint>
+
+        <form
+            class="wg-field-stack"
+            onsubmit={e => {
+                e.preventDefault()
+                create()
+            }}
+        >
+            <Input label="Name" required autofocus bind:value={name} />
+
+            {#if groups.length > 0}
+                <Select
+                    label="Group"
+                    bind:value={selectedGroupId}
+                    options={[
+                        { value: '', label: 'No group' },
+                        ...groups.map(g => ({ value: g.id, label: g.name })),
+                    ]}
+                />
+            {/if}
+
+            <div class="actions">
+                <Button
+                    variant="primary"
+                    type="submit"
+                    disabled={!name.trim()}
+                    click={create}
+                >
+                    Create target
+                </Button>
+            </div>
+        </form>
+    </div>
+</PermissionGate>
 
 <style>
     .notice {

@@ -20,21 +20,23 @@
      * are the target's Accounts; who may use which is Access Control. When this
      * target is another's jump host, the hop signs in as its primary account.
      *
-     * `allowInsecureAlgos` is a **Checkbox**, not a Toggle. It binds into
-     * `options` and is written when the form saves — a deferred write, so
-     * "this will be true when you save" is the honest announcement. The
-     * switches on the parent page write through on change and stay switches.
+     * The cryptography level replaced the "allow insecure algorithms" box
+     * (upstream's crypto levels). The deprecated boolean is kept in step by
+     * the parent when it saves.
      */
     import {
         api,
+        PostQuantumTargetProtocol,
+        SshCryptoLevel,
         type Target,
         type TargetOptionsTargetSSHOptions,
     } from 'admin/lib/api'
+    import PostQuantumOverride from 'admin/lib/PostQuantumOverride.svelte'
     import { adminPermissions } from 'admin/lib/store'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import { TargetKind } from 'gateway/lib/api'
     import { untrack } from 'svelte'
     import Callout from 'ui/Callout.svelte'
-    import Checkbox from 'ui/Checkbox.svelte'
     import Input from 'ui/Input.svelte'
     import Select from 'ui/Select.svelte'
     import TargetSshHostKeyChecker from './KeyChecker.svelte'
@@ -82,9 +84,25 @@
         { value: '', label: 'Direct connection' },
         ...sshTargets.map(t => ({ value: t.id, label: t.name })),
     ])
+
+    const CRYPTO_LEVELS = [
+        {
+            value: SshCryptoLevel.AllowLegacy,
+            label: 'Allow legacy algorithms (SHA-1, CBC, 3DES, DSA)',
+        },
+        { value: SshCryptoLevel.Modern, label: 'Modern' },
+        {
+            value: SshCryptoLevel.PostQuantumOnly,
+            label: 'Post-quantum key exchange only',
+        },
+    ]
 </script>
 
 <h5>Connection</h5>
+
+<OnboardingHint>
+    This is how Warpgate itself should connect to this target.
+</OnboardingHint>
 
 <div class="row">
     {#if sshTargets.length}
@@ -128,14 +146,23 @@
     </div>
 {/if}
 
-<div class="insecure">
-    <Checkbox
-        label="Allow insecure SSH algorithms"
-        hint="Needed by some older network devices. Saved with the rest of the form."
-        bind:checked={options.allowInsecureAlgos}
-    />
-</div>
+<h5>Security</h5>
 
+<Select
+    label="Cryptography level"
+    options={CRYPTO_LEVELS}
+    value={options.cryptoLevel ??
+        (options.allowInsecureAlgos
+            ? SshCryptoLevel.AllowLegacy
+            : SshCryptoLevel.Modern)}
+    onchange={e => {
+        options.cryptoLevel = (e.currentTarget as HTMLSelectElement)
+            .value as SshCryptoLevel
+    }}
+    hint="Legacy algorithms are needed by some older network devices."
+/>
+
+<PostQuantumOverride protocol={PostQuantumTargetProtocol.Ssh} />
 
 <style>
     h5 {
@@ -169,7 +196,4 @@
         margin-bottom: var(--wg-space-lg);
     }
 
-    .insecure {
-        margin-top: var(--wg-space-lg);
-    }
 </style>

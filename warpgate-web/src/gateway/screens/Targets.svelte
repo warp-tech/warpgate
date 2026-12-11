@@ -10,8 +10,9 @@
      * Gates:    canEditTargets from serverInfo.adminPermissions.targetsEdit;
      *           webClientsEnabled from serverInfo.webClientsEnabled, default
      *           true.
-     * urlForTarget: HTTP -> externalHost carrying location.port, else
-     *           `/?warpgate-target=<name>`; SSH -> #/web-ssh/start/<id>;
+     * urlForTarget: HTTP -> the target's default path on externalHost
+     *           (carrying location.port), else on this origin with
+     *           `warpgate-target=<name>`; SSH -> #/web-ssh/start/<id>;
      *           VNC and RDP -> #/web-desktop/start/<id>.
      * selectTarget: HTTP navigates; SSH shows instructions when web clients
      *           are off OR targetClickAction is ShowInstructions, otherwise
@@ -87,6 +88,7 @@
         type PaginatedResponse,
     } from 'common/ItemList.svelte'
     import ListOverflowMenu from 'common/ListOverflowMenu.svelte'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import { TARGET_KIND_ICONS, TARGET_KIND_LABELS } from 'common/targetKinds'
     import {
         api,
@@ -199,12 +201,25 @@
 
     function urlForTarget(target: TargetSnapshot): string | undefined {
         if (target.kind === TargetKind.Http) {
+            const url = new URL(location.origin)
             if (target.externalHost) {
-                const port = location.port ? `:${location.port}` : ''
-                return `${location.protocol}//${target.externalHost}${port}`
-            } else {
-                return `/?warpgate-target=${encodeURIComponent(target.name)}`
+                url.hostname = target.externalHost
             }
+            // Keep the configured path on the portal origin, even if it starts with //.
+            const defaultHttpPath = target.defaultHttpPath ?? '/'
+            const parsedDefaultHttpPath = new URL(
+                defaultHttpPath.startsWith('//')
+                    ? `.${defaultHttpPath}`
+                    : defaultHttpPath,
+                location.origin,
+            )
+            url.pathname = parsedDefaultHttpPath.pathname
+            url.search = parsedDefaultHttpPath.search
+            url.hash = parsedDefaultHttpPath.hash
+            if (!target.externalHost) {
+                url.searchParams.set('warpgate-target', target.name)
+            }
+            return url.href
         } else if (target.kind === TargetKind.Ssh) {
             return `/@warpgate/#/web-ssh/start/${target.id}`
         } else if (
@@ -577,6 +592,19 @@
         bind:collapsedGroups={$collapsedTargetGroups}
     >
         {#snippet empty()}
+            {#if $serverInfo?.setupState && kindFilter === 'all'}
+                {#if $serverInfo.setupState.hasTargets}
+                    <OnboardingHint>
+                        You have created a target, but have no access to it.
+                        Grant your user an account on it in Access Control.
+                    </OnboardingHint>
+                {:else}
+                    <OnboardingHint>
+                        This is your <em>user's homepage</em>. Targets that your
+                        user is allowed to access will appear here.
+                    </OnboardingHint>
+                {/if}
+            {/if}
             <EmptyState
                 icon="target"
                 title={kindFilter === 'all'

@@ -9,7 +9,7 @@ use tracing::error;
 use warpgate_aws::{S3MultipartUpload, S3Storage};
 use warpgate_azure::{AzureBlobStorage, AzureBlockUpload};
 use warpgate_common::helpers::fs::secure_file;
-use warpgate_common::{GlobalParams, TargetSessionId};
+use warpgate_common::{GlobalParams, PostQuantumService, TargetSessionId};
 use warpgate_db_entities::Parameters::RecordingsStorageConfig;
 use warpgate_db_entities::{Parameters, Recording};
 
@@ -125,6 +125,7 @@ pub enum FileAccess {
 
 /// The destination for a RawRecordingWriter
 /// On remote storage, the scratch file is removed once the recording is marked ended
+#[allow(clippy::large_enum_variant)]
 pub enum RecordingSink {
     Disk(File),
     Remote {
@@ -232,7 +233,6 @@ impl FileAccess {
 /// config change takes effect on the next recording / read. Owns the disk-vs-S3
 /// decisions so callers never inspect the backend themselves.
 pub struct Storage {
-    enable: bool,
     /// Absolute local root — final location for disk storage, scratch for S3.
     local_root: PathBuf,
     backend: Backend,
@@ -243,30 +243,30 @@ impl Storage {
         let p = Parameters::Entity::get(db).await?;
         let mut local_root = params.paths_relative_to().clone();
 
-        let backend = match p.recordings_storage_config()? {
+        let policy = p.post_quantum_policy();
+        let crypto_level = policy.service_level(PostQuantumService::RecordingStorage);
+        let backend = match p.recordings_storage_config()?.for_connection(&policy) {
             RecordingsStorageConfig::Disk(disk) => {
                 local_root.push(&disk.path);
                 Backend::Disk
             }
             RecordingsStorageConfig::S3(s3) => {
                 local_root.push(s3.scratch_path.as_deref().unwrap_or(SCRATCH_SUBDIR));
-                Backend::Remote(RemoteStorage::S3(S3Storage::new(&s3).await?))
+                Backend::Remote(RemoteStorage::S3(S3Storage::new(&s3, crypto_level).await?))
             }
             RecordingsStorageConfig::Azure(azure) => {
-                local_root.push(SCRATCH_SUBDIR);
-                Backend::Remote(RemoteStorage::Azure(AzureBlobStorage::new(&azure).await?))
+                local_root.push(azure.scratch_path.as_deref().unwrap_or(SCRATCH_SUBDIR));
+                Backend::Remote(RemoteStorage::Azure(AzureBlobStorage::new(
+                    &azure,
+                    crypto_level,
+                )?))
             }
         };
 
         Ok(Self {
-            enable: p.recordings_enable,
             local_root,
             backend,
         })
-    }
-
-    pub(crate) const fn enabled(&self) -> bool {
-        self.enable
     }
 
     /// Local folder holding a recording's files (final on disk, scratch on S3).
@@ -397,6 +397,7 @@ mod tests {
             kind: RecordingKind::Terminal,
             metadata: "{}".into(),
             generation,
+            node_id: None,
         }
     }
 

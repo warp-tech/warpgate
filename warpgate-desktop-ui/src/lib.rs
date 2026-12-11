@@ -5,7 +5,6 @@ mod bouncy_ball;
 mod framebuffer;
 mod logo;
 
-use std::convert::Infallible;
 use std::fmt::Write;
 
 use embedded_graphics::image::Image;
@@ -45,11 +44,11 @@ impl Default for Screen {
 const BG: Rgb888 = Rgb888::new(0x14, 0x14, 0x1a);
 const FG: Rgb888 = Rgb888::new(0xc1, 0xc9, 0xe4);
 
-pub fn render_connecting(screen: Screen, tick: u64) -> Result<Vec<u8>, Infallible> {
+pub fn render_connecting(screen: Screen, tick: u64) -> Vec<u8> {
     render(screen, tick, "Connecting", None)
 }
 
-pub fn render_awaiting_approval(screen: Screen, tick: u64) -> Result<Vec<u8>, Infallible> {
+pub fn render_awaiting_approval(screen: Screen, tick: u64) -> Vec<u8> {
     render(
         screen,
         tick,
@@ -59,7 +58,7 @@ pub fn render_awaiting_approval(screen: Screen, tick: u64) -> Result<Vec<u8>, In
 }
 
 /// The login banner, shown until the viewer acknowledges it with any key or click.
-pub fn render_banner(screen: Screen, tick: u64, banner: &str) -> Result<Vec<u8>, Infallible> {
+pub fn render_banner(screen: Screen, tick: u64, banner: &str) -> Vec<u8> {
     render(
         screen,
         tick,
@@ -78,11 +77,7 @@ pub enum AuthPrompt {
     },
 }
 
-pub fn render_authentication(
-    screen: Screen,
-    tick: u64,
-    prompt: &AuthPrompt,
-) -> Result<Vec<u8>, Infallible> {
+pub fn render_authentication(screen: Screen, tick: u64, prompt: &AuthPrompt) -> Vec<u8> {
     match prompt {
         AuthPrompt::WebApproval { url, security_key } => {
             let mut text = String::new();
@@ -327,7 +322,7 @@ pub fn sign_in_field_center(screen: Screen, field: SignInField) -> (u16, u16) {
 
 /// The sign-in form, see [`SignInPrompt`]. It has no animation, unlike the other screens:
 /// it is shown before the viewer has signed in, so it is repainted only when it changes.
-pub fn render_sign_in(screen: Screen, prompt: &SignInPrompt) -> Result<Vec<u8>, Infallible> {
+pub fn render_sign_in(screen: Screen, prompt: &SignInPrompt) -> Vec<u8> {
     render_form(
         screen,
         &FormContent {
@@ -345,10 +340,7 @@ pub fn render_sign_in(screen: Screen, prompt: &SignInPrompt) -> Result<Vec<u8>, 
 /// The account password prompt, see [`AccountPasswordPrompt`]. Laid out as the sign-in
 /// form, so a click lands where [`sign_in_field_at`] says; the account field is drawn
 /// dimmed, as it never takes the focus.
-pub fn render_account_password(
-    screen: Screen,
-    prompt: &AccountPasswordPrompt,
-) -> Result<Vec<u8>, Infallible> {
+pub fn render_account_password(screen: Screen, prompt: &AccountPasswordPrompt) -> Vec<u8> {
     let title = format!("Connect to {}", prompt.target);
     // The count goes last: a long account name is cut at its start, so it stays in view.
     let account = match prompt.choice {
@@ -381,19 +373,23 @@ pub fn render_account_password(
     )
 }
 
-fn render_form(screen: Screen, content: &FormContent) -> Result<Vec<u8>, Infallible> {
+fn render_form(screen: Screen, content: &FormContent) -> Vec<u8> {
     let layout = SignInLayout::new(screen);
     let mut fb = Framebuffer::new(u32::from(screen.width), u32::from(screen.height), BG);
 
-    Image::new(logo(), layout.logo).draw(&mut fb)?;
+    Image::new(logo(), layout.logo).draw(&mut fb).into_ok();
 
     let text = MonoTextStyle::new(&FONT_10X20, FG);
     let [username_label, password_label] = content.labels;
-    Text::with_alignment(content.title, layout.title, text, Alignment::Center).draw(&mut fb)?;
+    Text::with_alignment(content.title, layout.title, text, Alignment::Center)
+        .draw(&mut fb)
+        .into_ok();
     Text::with_alignment(username_label, layout.username_label, text, Alignment::Left)
-        .draw(&mut fb)?;
+        .draw(&mut fb)
+        .into_ok();
     Text::with_alignment(password_label, layout.password_label, text, Alignment::Left)
-        .draw(&mut fb)?;
+        .draw(&mut fb)
+        .into_ok();
 
     let password = "*".repeat(content.password_len);
     for (field, value) in [
@@ -421,17 +417,21 @@ fn render_form(screen: Screen, content: &FormContent) -> Result<Vec<u8>, Infalli
                 at.y += LINE_H;
                 hint.y += LINE_H;
             }
-            Text::with_alignment(line, at, style, Alignment::Center).draw(&mut fb)?;
+            Text::with_alignment(line, at, style, Alignment::Center)
+                .draw(&mut fb)
+                .into_ok();
         }
     }
 
     let dim = MonoTextStyle::new(&FONT_10X20, DIM);
     for line in content.hints {
-        Text::with_alignment(line, hint, dim, Alignment::Center).draw(&mut fb)?;
+        Text::with_alignment(line, hint, dim, Alignment::Center)
+            .draw(&mut fb)
+            .into_ok();
         hint.y += LINE_H;
     }
 
-    Ok(fb.take_pixels())
+    fb.take_pixels()
 }
 
 /// `text` in lines of at most `room` characters, broken between words. A word longer than a
@@ -499,12 +499,7 @@ const LOGO_GAP: i32 = 40;
 /// Logo offset from the top on a screen with room to spare.
 const LOGO_Y: i32 = 60;
 
-fn render(
-    screen: Screen,
-    tick: u64,
-    text: &str,
-    boxes: Option<CharBoxes>,
-) -> Result<Vec<u8>, Infallible> {
+fn render(screen: Screen, tick: u64, text: &str, boxes: Option<CharBoxes>) -> Vec<u8> {
     let (w, h) = (i32::from(screen.width), i32::from(screen.height));
     let mut fb = Framebuffer::new(u32::from(screen.width), u32::from(screen.height), BG);
 
@@ -517,16 +512,21 @@ fn render(
     let logo_y = LOGO_Y
         .min(cy - image.size().height.cast_signed() - LOGO_GAP)
         .max(0);
-    Image::new(image, Point::new(x0, logo_y)).draw(&mut fb)?;
+    Image::new(image, Point::new(x0, logo_y))
+        .draw(&mut fb)
+        .into_ok();
 
     bouncy_ball::bouncy_ball(tick, cx, cy)
         .into_styled(PrimitiveStyle::with_fill(FG))
-        .draw(&mut fb)?;
+        .draw(&mut fb)
+        .into_ok();
 
     let style = MonoTextStyle::new(&FONT_10X20, FG);
     let mut y = cy + 88;
     for line in text.split('\n') {
-        Text::with_alignment(line, Point::new(cx, y), style, Alignment::Center).draw(&mut fb)?;
+        Text::with_alignment(line, Point::new(cx, y), style, Alignment::Center)
+            .draw(&mut fb)
+            .into_ok();
         y += 26;
     }
 
@@ -535,7 +535,7 @@ fn render(
         draw_char_boxes(&mut fb, cx, y + 8, boxes.text, boxes.slots, style);
     }
 
-    Ok(fb.take_pixels())
+    fb.take_pixels()
 }
 
 mod char_boxes {
@@ -631,8 +631,7 @@ mod sign_in_tests {
                     focus: SignInField::Password,
                     notice: Some(SignInNotice::Error("The username or password is incorrect")),
                 },
-            )
-            .unwrap();
+            );
             assert_eq!(
                 pixels.len(),
                 usize::from(screen.width) * usize::from(screen.height) * 3
@@ -655,8 +654,7 @@ mod sign_in_tests {
                         password_len: 256,
                         notice: Some(SignInNotice::Error("The domain account is locked out")),
                     },
-                )
-                .unwrap();
+                );
                 assert_eq!(
                     pixels.len(),
                     usize::from(screen.width) * usize::from(screen.height) * 3

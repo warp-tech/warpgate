@@ -20,7 +20,6 @@
 
 use sea_orm::{ActiveModelTrait, Set, SqlErr};
 use uuid::Uuid;
-use warpgate_common::audit::AuditEvent;
 use warpgate_common::auth::ApprovalKind;
 use warpgate_db_entities::AccessApprovalContext;
 
@@ -28,6 +27,7 @@ use super::*;
 use crate::access_control::{AccessError, ConnectingUser, uses_accounts};
 use crate::access_policy::{self, ApprovalRequirement, PolicyDecision};
 use crate::config_providers::TargetAuthorization;
+use crate::logging::AuditEvent;
 use crate::services::Services;
 
 /// What the gate asks of a connection.
@@ -74,9 +74,9 @@ pub(crate) async fn requirement_for<O>(
         PolicyDecision::Allow => Ok(fallback()),
         PolicyDecision::Deny(refusal) => {
             AuditEvent::AccessPolicyDenied {
-                user_id: user.id,
+                user_id: user.id.0,
                 username: user.username.clone(),
-                target_id: target.id,
+                target_id: target.id.0,
                 target_name: target.name.clone(),
                 account: account_label,
                 policy_name: refusal.policy_name,
@@ -101,7 +101,7 @@ pub(crate) async fn requirement_for<O>(
             Ok(Requirement::Policy(Box::new(PolicyAsk {
                 requirement,
                 account: evaluated.account,
-                target_id: target.id,
+                target_id: target.id.0,
             })))
         }
     }
@@ -120,9 +120,9 @@ fn emit_refused<O>(authorization: &TargetAuthorization<O>, account: Option<Strin
     let user = authorization.user_info();
     let target = authorization.target();
     AuditEvent::AccessApprovalRefused {
-        user_id: user.id,
+        user_id: user.id.0,
         username: user.username.clone(),
-        target_id: target.id,
+        target_id: target.id.0,
         target_name: target.name.clone(),
         account,
         reason: reason.to_owned(),
@@ -202,7 +202,7 @@ impl Services {
             policy_id: Set(ask.requirement.policy_id),
             policy_name: Set(ask.requirement.policy_name.clone()),
             reason: Set(ask.requirement.reason.clone()),
-            user_id: Set(subject.user_info.id),
+            user_id: Set(subject.user_info.id.0),
             target_id: Set(ask.target_id),
             target_account_id: Set(ask.account.as_ref().map(|(id, _)| *id)),
             account_name: Set(ask.account.as_ref().map(|(_, name)| name.clone())),
@@ -258,7 +258,7 @@ impl Services {
         .await?;
         let user = authorization.user_info();
         AuditEvent::AccessApprovalRequested {
-            user_id: user.id,
+            user_id: user.id.0,
             username: user.username.clone(),
             target_id: ask.target_id,
             target_name: authorization.target().name.clone(),
@@ -334,7 +334,7 @@ impl Services {
         let still_authorized = access_policy::still_authorized(
             db,
             ConnectingUser {
-                id: user.id,
+                id: user.id.0,
                 username: &user.username,
             },
             target,
@@ -355,8 +355,8 @@ impl Services {
             session_id: subject.session_id,
             kind: ApprovalKind::Admin,
             target: &subject.target_name,
-            user_id: user.id,
-            target_id: target.id,
+            user_id: user.id.0,
+            target_id: target.id.0,
             target_account_id: account_id,
         };
         if !AccessApprovalContext::consume(db, &claim, now).await? {
@@ -384,9 +384,9 @@ impl Services {
         .await?
         .and_then(|row| row.resolved_by_username);
         AuditEvent::AccessApprovalConsumed {
-            user_id: user.id,
+            user_id: user.id.0,
             username: user.username.clone(),
-            target_id: target.id,
+            target_id: target.id.0,
             target_name: target.name.clone(),
             account: account_label,
             policy_name: context

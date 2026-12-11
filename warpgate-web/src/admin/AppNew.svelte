@@ -7,10 +7,15 @@
     import Loadable from 'common/Loadable.svelte'
     import RequestsButton from 'common/RequestsButton.svelte'
     import ThemeSwitcher from 'common/ThemeSwitcher.svelte'
+    import { SyncStatus } from 'gateway/lib/api'
     import { reloadServerInfo, serverInfo } from 'gateway/lib/store'
     import AppShell from 'shell/AppShell.svelte'
     import { get } from 'svelte/store'
-    import Router, { router, type WrappedComponent } from 'svelte-spa-router'
+    import Router, {
+        link,
+        router,
+        type WrappedComponent,
+    } from 'svelte-spa-router'
     import { wrap } from 'svelte-spa-router/wrap'
     import Callout from 'ui/Callout.svelte'
     import AnalyticsConsentModal from './AnalyticsConsentModal.svelte'
@@ -89,6 +94,9 @@
         // ---- status ----
         '/status/requests': wrap({
             asyncComponent: () => import('./status/Requests.svelte'),
+        }),
+        '/status/gitops': wrap({
+            asyncComponent: () => import('./status/GitopsHistory.svelte'),
         }),
         '/status/login-protection': wrap({
             asyncComponent: () => import('./screens/LoginProtection.svelte'),
@@ -219,6 +227,14 @@
             asyncComponent: () => import('./config/ldap/LdapServer.svelte'),
         }),
 
+        // ---- gitops ----
+        '/config/gitops': wrap({
+            asyncComponent: () => import('./config/GitopsSettings.svelte'),
+        }),
+        '/config/gitops/schema': wrap({
+            asyncComponent: () => import('./config/GitopsSchema.svelte'),
+        }),
+
         // ---- global config ----
         '/config/ssh': wrap({
             asyncComponent: () => import('./config/SSHKeys.svelte'),
@@ -275,6 +291,17 @@
                         <li>{warning}</li>
                     {/each}
                 </ul>
+            </Callout>
+        {/if}
+
+        {#if $serverInfo?.gitopsSync?.status === SyncStatus.Failed}
+            <Callout
+                tone="danger"
+                title="GitOps sync is failing"
+                class="config-warnings"
+            >
+                {$serverInfo.gitopsSync.error?.split('\n')[0]}
+                <a href="/status/gitops" use:link>Details</a>
             </Callout>
         {/if}
 

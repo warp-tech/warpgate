@@ -131,3 +131,20 @@
     font: var(--wg-text-body-md);
     color: var(--wg-text-muted);
 }
+
+/* Fields of an object that something else manages (GitOps): a <fieldset> so that
+   `disabled` reaches every control inside, laid out like the stack it sits in. */
+.wg-managed-fields {
+    display: flex;
+    flex-direction: column;
+    gap: var(--wg-space-lg);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+/* The same lock around whole form Sections, which space themselves. */
+.wg-managed-fields.wg-managed-sections {
+    display: block;
+}

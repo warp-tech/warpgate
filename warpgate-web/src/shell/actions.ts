@@ -61,6 +61,13 @@ export const NAVIGATION_ACTIONS: PaletteAction[] = [
         requires: 'approveSessions',
     },
     {
+        id: 'nav.gitops',
+        label: 'GitOps',
+        group: 'Go to',
+        keywords: 'sync history declarative config drift',
+        href: '#/status/gitops',
+    },
+    {
         id: 'nav.login-protection',
         label: 'Login protection',
         group: 'Go to',
@@ -162,6 +169,14 @@ export const NAVIGATION_ACTIONS: PaletteAction[] = [
         keywords: 'vault openbao secrets references credentials',
         href: '#/config/secret-backends',
         requires: 'configEdit',
+    },
+    {
+        id: 'nav.gitopsSettings',
+        label: 'GitOps settings',
+        group: 'Go to',
+        keywords: 'repository webhook sync source yaml',
+        href: '#/config/gitops',
+        requires: 'gitopsManage',
     },
     {
         id: 'nav.parameters',

@@ -38,6 +38,7 @@
     import TargetBadge from 'admin/log-viewer/TargetBadge.svelte'
     import UserBadge from 'admin/log-viewer/UserBadge.svelte'
     import { stringifyError } from 'common/errors'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import { PROTOCOL_PROPERTIES } from 'common/protocols'
     import {
         canOpen,
@@ -179,6 +180,10 @@
 {:else if !session}
     <SkeletonRow rows={6} columns={[1, 4, 2]} />
 {:else}
+    <OnboardingHint>
+        This page shows the overview and the log of a single user's session.
+    </OnboardingHint>
+
     <div class="head">
         <div class="head-main">
             <div class="head-title">

@@ -66,6 +66,15 @@ export const NAV_SECTIONS: NavSection[] = [
                 requires: 'approveSessions',
             },
             {
+                // Sync status and history are readable by any admin; only
+                // syncing and configuring need gitopsManage.
+                id: 'gitops',
+                label: 'GitOps',
+                href: '#/status/gitops',
+                match: '/status/gitops',
+                icon: ICONS.sync,
+            },
+            {
                 id: 'login-protection',
                 label: 'Login protection',
                 href: '#/status/login-protection',
@@ -184,6 +193,14 @@ export const NAV_SECTIONS: NavSection[] = [
                 match: '/config/secret-backends',
                 icon: ICONS.vault,
                 requires: 'configEdit',
+            },
+            {
+                id: 'gitops-settings',
+                label: 'GitOps settings',
+                href: '#/config/gitops',
+                match: '/config/gitops',
+                icon: ICONS.sync,
+                requires: 'gitopsManage',
             },
             {
                 id: 'parameters',

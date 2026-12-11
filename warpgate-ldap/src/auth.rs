@@ -38,7 +38,7 @@ pub async fn authenticate_user(
     object_uuid: &Uuid,
     password: &str,
 ) -> Result<LdapAuthOutcome> {
-    if matches!(config.tls_mode, TlsMode::Disabled) {
+    if matches!(config.tls.mode(), TlsMode::Disabled) {
         return Err(LdapError::InsecureTransport);
     }
 
@@ -155,11 +155,13 @@ fn active_directory_sub_code(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use uuid::Uuid;
-    use warpgate_tls::TlsMode;
+    use warpgate_tls::{TlsCryptoLevel, TlsMode};
 
     use super::{BindVerdict, active_directory_sub_code, authenticate_user, classify_bind_result};
     use crate::LdapError;
-    use crate::types::{LdapAuthOutcome, LdapBindRejection, LdapConfig, LdapUsernameAttribute};
+    use crate::types::{
+        LdapAuthOutcome, LdapBindRejection, LdapConfig, LdapTls, LdapUsernameAttribute,
+    };
 
     fn ad_text(data: &str) -> String {
         format!(
@@ -175,7 +177,7 @@ mod tests {
             port: 636,
             bind_dn: String::new(),
             bind_password: String::new(),
-            tls_mode,
+            tls: LdapTls::new(tls_mode, TlsCryptoLevel::Normal),
             tls_verify: true,
             base_dns: vec!["dc=example,dc=com".into()],
             user_filter: "(objectClass=person)".into(),

@@ -20,10 +20,13 @@
      * with" modes and the per-user account assignments moved there.
      */
     import {
+        PostQuantumTargetProtocol,
         RdpTargetCompression,
         RdpTlsSecurity,
         type TargetOptionsTargetRdpOptions,
+        TlsCryptoLevel,
     } from 'admin/lib/api'
+    import PostQuantumOverride from 'admin/lib/PostQuantumOverride.svelte'
     import Callout from 'ui/Callout.svelte'
     import Checkbox from 'ui/Checkbox.svelte'
     import Input from 'ui/Input.svelte'
@@ -55,6 +58,14 @@
         {
             value: RdpTargetCompression.GraphicsPipeline,
             label: 'Graphics pipeline (experimental)',
+        },
+    ]
+
+    const CRYPTO_LEVELS = [
+        { value: TlsCryptoLevel.Normal, label: 'Normal' },
+        {
+            value: TlsCryptoLevel.PostQuantumOnly,
+            label: 'Post-quantum key exchange only',
         },
     ]
 
@@ -112,11 +123,32 @@
 
 <h5>TLS</h5>
 
+<!-- The OpenSSL profiles have no TLS 1.3, and the server would switch a
+     post-quantum only target back to TLS 1.2 -->
 <Select
     label="Security level"
     options={SECURITY_LEVELS}
     bind:value={options.tlsSecurity}
+    onchange={e => {
+        const level = (e.currentTarget as HTMLSelectElement).value
+        if (level !== RdpTlsSecurity.Tls12) {
+            options.cryptoLevel = TlsCryptoLevel.Normal
+        }
+    }}
 />
+
+{#if options.tlsSecurity === RdpTlsSecurity.Tls12}
+    <Select
+        label="Crypto level"
+        options={CRYPTO_LEVELS}
+        value={options.cryptoLevel ?? TlsCryptoLevel.Normal}
+        onchange={e => {
+            options.cryptoLevel = (e.currentTarget as HTMLSelectElement)
+                .value as TlsCryptoLevel
+        }}
+    />
+{/if}
+<PostQuantumOverride protocol={PostQuantumTargetProtocol.Rdp} />
 
 {#if unsafeTls}
     <Callout tone="warning" title="TLS 1.0 with unsafe ciphers">

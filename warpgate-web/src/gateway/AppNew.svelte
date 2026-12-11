@@ -20,7 +20,7 @@
      *          RequestsButton and the pending web-auth request list, both
      *          hidden when the route sets doNotShowAuthRequests or MFA setup
      *          is pending.
-     * Routes:  all eight, with their conditions and userData unchanged.
+     * Routes:  all nine, with their conditions and userData unchanged.
      *
      * ── No sidebar, deliberately ─────────────────────────────────────────
      * The portal mockups render the ADMIN navigation rail — Users, Roles,
@@ -127,6 +127,13 @@
         '/profile/credentials': wrap({
             asyncComponent: () => import('./ProfileCredentials.svelte'),
             conditions: [requireLogin],
+        }),
+        '/authorize-terminal': wrap({
+            asyncComponent: () => import('./AuthorizeTerminal.svelte'),
+            conditions: [requireLogin],
+            userData: {
+                doNotShowAuthRequests: true,
+            },
         }),
         '/ticket-requests': wrap({
             asyncComponent: () => import('./TicketRequests.svelte'),

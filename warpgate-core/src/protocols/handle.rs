@@ -7,13 +7,15 @@ use tracing::{Instrument, info_span};
 use uuid::Uuid;
 use warpgate_common::auth::AuthStateUserInfo;
 use warpgate_common::{
-    NodeId, Protocol, TargetOptionsVariant, TargetSessionId, UserSessionId, WarpgateError,
+    FromTargetOptions, NodeId, PostQuantumPolicy, Protocol, TargetOptionsVariant, TargetSessionId,
+    UserSessionId, WarpgateError,
 };
 use warpgate_db_entities::TargetSession::TargetSessionOpenOutcome;
 use warpgate_db_entities::{TargetSession, UserSession};
 
+use crate::logging::AuditEvent;
 use crate::rate_limiting::{RateLimiterRegistry, stack_rate_limiters};
-use crate::{ApprovedTarget, State, TargetAuthorization, UserSessionState};
+use crate::{ApprovedTarget, CachedParameter, State, TargetAuthorization, UserSessionState};
 
 pub trait SessionHandle {
     fn close(&mut self);
@@ -34,11 +36,12 @@ pub struct WarpgateServerHandle {
     node_owned: bool,
     node_id: NodeId,
     provisional: bool,
+    post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
 }
 
 impl WarpgateServerHandle {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub const fn new(
         user_session_id: UserSessionId,
         db: DatabaseConnection,
         state: Arc<Mutex<State>>,
@@ -47,6 +50,7 @@ impl WarpgateServerHandle {
         protocol: Protocol,
         node_owned: bool,
         node_id: NodeId,
+        post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
     ) -> Self {
         Self {
             user_session_id,
@@ -58,6 +62,7 @@ impl WarpgateServerHandle {
             node_owned,
             node_id,
             provisional: false,
+            post_quantum_policy,
         }
     }
 
@@ -102,6 +107,12 @@ impl WarpgateServerHandle {
     ) -> Result<(), WarpgateError> {
         use sea_orm::ActiveValue::Set;
 
+        // Only a completed authentication gives a session an identity. A ticket
+        // login has no auth state and ends its unauthenticated phase here
+        if let Some(pre_auth) = state.pre_auth() {
+            pre_auth.credential_accepted();
+        }
+
         if state.user_info.as_ref() == Some(&user_info) {
             return Ok(());
         }
@@ -133,8 +144,8 @@ impl WarpgateServerHandle {
         Ok(())
     }
 
-    pub async fn start_target_session<O>(
-        &mut self,
+    pub async fn start_target_session<O: FromTargetOptions>(
+        &self,
         authorization: TargetAuthorization<O>,
     ) -> Result<TargetSessionStart<O>, WarpgateError> {
         self.stamp_target_session_identity(&authorization).await?;
@@ -143,19 +154,27 @@ impl WarpgateServerHandle {
             return Ok(TargetSessionStart::NeedsApproval(authorization));
         }
 
-        let id = self.open_target_session_row(&authorization).await?;
-        Ok(TargetSessionStart::Started(AdmittedTarget {
-            id,
-            approved: ApprovedTarget::new(authorization),
-        }))
+        Ok(TargetSessionStart::Started(
+            self.admit(ApprovedTarget::new(authorization)).await?,
+        ))
     }
 
     /// Register the target session in the DB and issue an ID
-    pub async fn register_approved_target_session<O>(
+    pub async fn register_approved_target_session<O: FromTargetOptions>(
         &self,
         approved: ApprovedTarget<O>,
     ) -> Result<AdmittedTarget<O>, WarpgateError> {
         self.stamp_target_session_identity(&approved).await?;
+        self.admit(approved).await
+    }
+
+    /// The target was resolved earlier, possibly before a wait for approval.
+    /// The post-quantum policy may have changed since, and is applied here
+    async fn admit<O: FromTargetOptions>(
+        &self,
+        approved: ApprovedTarget<O>,
+    ) -> Result<AdmittedTarget<O>, WarpgateError> {
+        let approved = approved.for_connection(&self.post_quantum_policy.get().await?)?;
         let id = self.open_target_session_row(&approved).await?;
         Ok(AdmittedTarget { id, approved })
     }
@@ -189,19 +208,28 @@ impl WarpgateServerHandle {
         &self,
         authorization: &TargetAuthorization<O>,
     ) -> Result<TargetSessionId, WarpgateError> {
+        let target = authorization.target();
         let outcome = TargetSession::open_or_lookup(
             &self.db,
             TargetSessionId(Uuid::new_v4()),
             self.user_session_id,
-            authorization.target(),
+            target,
             self.node_owned.then_some(self.node_id),
             authorization.ticket_id(),
-            authorization.user_info(),
         )
         .await?;
 
         let target_session = match outcome {
             TargetSessionOpenOutcome::Created(model) => {
+                let user_info = authorization.user_info();
+                AuditEvent::TargetSessionStarted {
+                    session_id: model.id.0,
+                    target_id: target.id,
+                    target_name: target.name.clone(),
+                    user_id: user_info.id,
+                    username: user_info.username.clone(),
+                }
+                .emit();
                 self.user_session_state.lock().await.emit_change();
 
                 model

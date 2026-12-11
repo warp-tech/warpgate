@@ -4,9 +4,11 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
+use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ServerConfig};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use crate::PostQuantumPreferringServerConfig;
 
 #[derive(thiserror::Error, Debug)]
 pub enum MaybeTlsStreamError {
@@ -62,6 +64,18 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<S> {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -212,15 +226,16 @@ impl<S> UpgradableStream<tokio_rustls::server::TlsStream<PrefixedStream<S>>> for
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    type UpgradeConfig = Arc<ServerConfig>;
+    type UpgradeConfig = PostQuantumPreferringServerConfig;
 
     async fn upgrade(
         self,
         tls_config: Self::UpgradeConfig,
         leftover: Bytes,
     ) -> Result<tokio_rustls::server::TlsStream<PrefixedStream<S>>, MaybeTlsStreamError> {
-        let acceptor = tokio_rustls::TlsAcceptor::from(tls_config);
-        Ok(acceptor.accept(PrefixedStream::new(self, leftover)).await?)
+        Ok(tls_config
+            .accept(PrefixedStream::new(self, leftover))
+            .await?)
     }
 }
 

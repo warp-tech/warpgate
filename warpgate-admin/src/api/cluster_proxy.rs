@@ -306,8 +306,7 @@ pub async fn forward_websocket(
 fn path_and_query(req: &Request) -> String {
     req.original_uri()
         .path_and_query()
-        .map(|p| p.as_str().to_string())
-        .unwrap_or_default()
+        .map_or_default(|p| p.as_str().to_string())
 }
 
 /// Cluster-hop header filter: everything the general proxy deny-list blocks
@@ -359,6 +358,7 @@ impl ReparseForwardedResponse for Response {
 #[cfg(test)]
 mod tests {
     use uuid::Uuid;
+    use warpgate_common::UserId;
     use warpgate_common_http::auth::SessionAuthorization;
     use warpgate_common_http::{
         RequestAuthorization, X_WARPGATE_CLUSTER_IDENTITY, X_WARPGATE_CLUSTER_IDENTITY_TOKEN,
@@ -371,13 +371,13 @@ mod tests {
         let names = |auth| -> Vec<_> { headers(&auth).into_iter().map(|(name, _)| name).collect() };
 
         let session = RequestAuthorization::Session(SessionAuthorization::User {
-            user_id: Uuid::nil(),
+            user_id: UserId(Uuid::nil()),
             username: "alice".into(),
         });
         assert_eq!(names(session), [X_WARPGATE_CLUSTER_IDENTITY.clone()]);
 
         let token = RequestAuthorization::UserToken {
-            user_id: Uuid::nil(),
+            user_id: UserId(Uuid::nil()),
             username: "alice".into(),
         };
         assert_eq!(

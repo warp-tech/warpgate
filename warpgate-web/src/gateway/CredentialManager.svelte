@@ -412,7 +412,7 @@
                     {#each c.sso as credential (credential.id)}
                         <li>
                             <span class="cred-label">
-                                {credential.email}
+                                {credential.email ?? credential.subject}
                                 {#if credential.provider}
                                     ({credential.provider})
                                 {/if}

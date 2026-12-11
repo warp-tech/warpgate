@@ -39,6 +39,21 @@
 .flex-grow-1 {
     flex-grow: 1;
 }
+.flex-wrap {
+    flex-wrap: wrap;
+}
+.align-items-baseline {
+    align-items: baseline;
+}
+.column-gap-2 {
+    column-gap: var(--wg-space-sm);
+}
+.invisible {
+    visibility: hidden;
+}
+.border-start {
+    border-left: var(--wg-border-width) solid var(--wg-border);
+}
 .flex-shrink-0 {
     flex-shrink: 0;
 }

@@ -23,7 +23,7 @@ use warpgate_admin::api::cluster_proxy::{
 use warpgate_admin::approvals::{Approver, PendingApproval, resolve_pending_approval};
 use warpgate_common::auth::{ApprovalKind, AuthCredential, AuthResult, AuthState, CredentialKind};
 use warpgate_common::helpers::username::username_eq_ci;
-use warpgate_common::{Secret, UserSessionId, WarpgateError};
+use warpgate_common::{LoginRefusal, Secret, UserSessionId, WarpgateError};
 use warpgate_common_http::auth::{AuthenticatedRequestContext, UnauthenticatedRequestContext};
 use warpgate_common_http::logging::get_client_ip_addr;
 use warpgate_common_http::{RequestAuthorization, SessionAuthorization};
@@ -31,11 +31,10 @@ use warpgate_core::Services;
 use warpgate_core::approvals::{ApprovalDecision, ApprovalScope};
 use warpgate_core::auth::submit_credential;
 use warpgate_core::cluster::{ClusterNotification, refresh_notification_stream};
-use warpgate_core::login_protection::FailedAttemptInfo;
 use warpgate_db_entities::{Parameters, SessionApprovalRequest as SAR, UserSession};
 
 use super::common::{emit_unknown_authentication_failed_event, local_logout_disabled, logout};
-use crate::api::auth_scheme::AuthedSession;
+use crate::api::auth_scheme::{AuthedSession, WebSessionUser};
 use crate::common::{
     SessionExt, authorize_session, get_auth_state_for_request,
     get_or_create_auth_state_for_request, session_id_for_request,
@@ -78,6 +77,15 @@ struct LoginFailureResponse {
     /// "incorrect credentials" message and avoid auto-advancing to another
     /// authentication method.
     credential_rejected: bool,
+}
+
+impl From<LoginRefusal> for LoginResponse {
+    fn from(refusal: LoginRefusal) -> Self {
+        Self::Failure(Json(LoginFailureResponse::state(match refusal {
+            LoginRefusal::IpBlocked => ApiAuthState::IpBlocked,
+            LoginRefusal::UserLocked => ApiAuthState::UserLocked,
+        })))
+    }
 }
 
 impl LoginFailureResponse {
@@ -362,7 +370,7 @@ impl Api {
     )]
     async fn api_approve_auth(
         &self,
-        ctx: AuthedSession,
+        ctx: WebSessionUser,
         id: Path<Uuid>,
         body: Json<ApproveAuthRequest>,
     ) -> poem::Result<ApprovalActionResponse> {
@@ -429,24 +437,6 @@ async fn resolve_own_approval(
     Ok(ApprovalActionResponse::Ok)
 }
 
-pub(crate) async fn record_failed_login_attempt(
-    services: &Services,
-    client_ip: Option<std::net::IpAddr>,
-    username: &str,
-    credential_type: &str,
-) {
-    let Some(ip) = client_ip else { return };
-    let _ = services
-        .login_protection
-        .record_failed_attempt(FailedAttemptInfo {
-            username: username.to_string(),
-            remote_ip: ip,
-            protocol: crate::common::PROTOCOL_NAME,
-            credential_type: credential_type.to_string(),
-        })
-        .await;
-}
-
 /// The password step of a login, on the node that owns the browser session.
 async fn serve_login(
     req: &Request,
@@ -456,41 +446,27 @@ async fn serve_login(
     let services = ctx.services();
     let client_ip = get_client_ip_addr(req, services).await;
 
-    // Check if IP is blocked
-    if let Some(ip) = client_ip
-        && let Some(block_info) = services.login_protection.check_ip_blocked(&ip).await?
+    // Runs before the disabled-password branch, which counts a failed attempt
+    match services
+        .login_protection
+        .ensure_login_allowed(client_ip, &body.username)
+        .await
     {
-        warn!(
-            ip = %ip,
-            expires_at = %block_info.expires_at,
-            "Login attempt from blocked IP"
-        );
-        return Ok(LoginResponse::Failure(Json(LoginFailureResponse::state(
-            ApiAuthState::IpBlocked,
-        ))));
+        Err(WarpgateError::LoginRefused(refusal)) => return Ok(refusal.into()),
+        other => other?,
     }
 
     // Password login can be disabled globally (e.g. SSO-only deployments).
     if ctx.parameters().await?.password_login_mode == Parameters::PasswordLoginMode::Disabled {
         warn!(username = %body.username, "Password login attempt while disabled");
-        record_failed_login_attempt(services, client_ip, &body.username, "password").await;
+        if let Some(ip) = client_ip {
+            services
+                .login_protection
+                .note_failed_login(ip, &body.username, crate::common::PROTOCOL_NAME, "password")
+                .await;
+        }
         return Ok(LoginResponse::Failure(Json(LoginFailureResponse::state(
             ApiAuthState::Failed,
-        ))));
-    }
-
-    // Check if user is locked
-    if let Some(_lock_info) = services
-        .login_protection
-        .check_user_locked(&body.username)
-        .await?
-    {
-        warn!(
-            username = %body.username,
-            "Login attempt for locked user"
-        );
-        return Ok(LoginResponse::Failure(Json(LoginFailureResponse::state(
-            ApiAuthState::UserLocked,
         ))));
     }
 
@@ -536,34 +512,35 @@ async fn serve_login(
         ctx,
         &mut state,
         AuthCredential::Password(Secret::new(body.password.clone())),
-        "password",
     )
     .await
 }
 
 /// The shared tail of every login step: submits the credential and applies the
 /// one login-outcome policy — authorize the browser session and clear failed
-/// attempts on success; record a failed attempt when the credential itself was
-/// rejected (a valid credential that merely needs another factor is not a
-/// failure); and mask an overall-`Accepted` state left by an invalid extra
-/// credential as a failure to the client.
+/// attempts on success; report a login-protection refusal as its own state;
+/// and mask an overall-`Accepted` state left by an invalid extra credential as
+/// a failure to the client.
 async fn submit_and_finalize(
     req: &Request,
     ctx: &UnauthenticatedRequestContext,
     state: &mut warpgate_common::auth::AuthState,
     credential: AuthCredential,
-    credential_type: &str,
 ) -> poem::Result<LoginResponse> {
     let services = ctx.services();
     let client_ip = get_client_ip_addr(req, services).await;
 
-    let outcome = submit_credential(
+    let outcome = match submit_credential(
         state,
         credential,
         services.config_provider.as_ref(),
         &services.login_protection,
     )
-    .await?;
+    .await
+    {
+        Err(WarpgateError::LoginRefused(refusal)) => return Ok(refusal.into()),
+        other => other?,
+    };
 
     match outcome.into_accepted() {
         Ok(user_info) => {
@@ -578,24 +555,13 @@ async fn submit_and_finalize(
             }
             Ok(LoginResponse::Success)
         }
-        Err(rejection) => {
-            if rejection.credential_rejected {
-                record_failed_login_attempt(
-                    services,
-                    client_ip,
-                    &state.user_info().username,
-                    credential_type,
-                )
-                .await;
-            }
-            Ok(LoginResponse::Failure(Json(LoginFailureResponse {
-                state: match rejection.state {
-                    AuthResult::Accepted { .. } => ApiAuthState::Failed,
-                    other => other.into(),
-                },
-                credential_rejected: rejection.credential_rejected,
-            })))
-        }
+        Err(rejection) => Ok(LoginResponse::Failure(Json(LoginFailureResponse {
+            state: match rejection.state {
+                AuthResult::Accepted { .. } => ApiAuthState::Failed,
+                other => other.into(),
+            },
+            credential_rejected: rejection.credential_rejected,
+        }))),
     }
 }
 
@@ -605,23 +571,6 @@ async fn serve_otp_login(
     ctx: &UnauthenticatedRequestContext,
     otp: &str,
 ) -> poem::Result<LoginResponse> {
-    let services = ctx.services();
-    let client_ip = get_client_ip_addr(req, services).await;
-
-    // Check if IP is blocked
-    if let Some(ip) = client_ip
-        && let Some(block_info) = services.login_protection.check_ip_blocked(&ip).await?
-    {
-        warn!(
-            ip = %ip,
-            expires_at = %block_info.expires_at,
-            "OTP login attempt from blocked IP"
-        );
-        return Ok(LoginResponse::Failure(Json(LoginFailureResponse::state(
-            ApiAuthState::IpBlocked,
-        ))));
-    }
-
     let Some(state_arc) = get_auth_state_for_request(req, ctx).await? else {
         return Ok(LoginResponse::Failure(Json(LoginFailureResponse::state(
             ApiAuthState::NotStarted,
@@ -630,27 +579,11 @@ async fn serve_otp_login(
 
     let mut state = state_arc.lock().await;
 
-    // Check if user is locked
-    if let Some(_lock_info) = services
-        .login_protection
-        .check_user_locked(&state.user_info().username)
-        .await?
-    {
-        warn!(
-            username = %state.user_info().username,
-            "OTP login attempt for locked user"
-        );
-        return Ok(LoginResponse::Failure(Json(LoginFailureResponse::state(
-            ApiAuthState::UserLocked,
-        ))));
-    }
-
     submit_and_finalize(
         req,
         ctx,
         &mut state,
         AuthCredential::Otp(otp.to_owned().into()),
-        "otp",
     )
     .await
 }
@@ -808,7 +741,7 @@ async fn serialize_auth_state_inner(
 #[handler]
 pub fn api_get_web_auth_requests_stream(
     ws: WebSocket,
-    ctx: Data<&AuthenticatedRequestContext>,
+    Data(ctx): Data<&AuthenticatedRequestContext>,
 ) -> anyhow::Result<impl IntoResponse> {
     let user_id = match &ctx.auth {
         RequestAuthorization::Session(SessionAuthorization::User { user_id, .. }) => *user_id,

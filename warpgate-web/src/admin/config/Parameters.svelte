@@ -5,8 +5,11 @@
         api,
         type MfaEnforcement,
         type OpenTargetsInNewTabMode,
+        type ParameterUpdate,
         type ParameterValues,
         type PasswordLoginMode,
+        PostQuantumService,
+        Protocol,
         type SshHostKeyVerificationMode,
         type TargetClickAction,
     } from 'admin/lib/api'
@@ -20,6 +23,7 @@
     import { stringifyError } from 'common/errors'
     import InfoBox from 'common/InfoBox.svelte'
     import Loadable from 'common/Loadable.svelte'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import RateLimitInput from 'common/RateLimitInput.svelte'
     import StickyActionBar from 'common/StickyActionBar.svelte'
     import { api as gatewayApi } from 'gateway/lib/api'
@@ -30,6 +34,8 @@
     import Checkbox from 'ui/Checkbox.svelte'
     import Input from 'ui/Input.svelte'
     import Textarea from 'ui/Textarea.svelte'
+    import PostQuantumPolicy from './parameters/PostQuantumPolicy.svelte'
+    import PostQuantumServices from './parameters/PostQuantumServices.svelte'
 
     let parameters: ParameterValues | undefined = $state()
     let hasSsoProviders = $state(false)
@@ -149,35 +155,97 @@
         }
     })
 
+    /**
+     * The parameters that this page edits. Nothing else is saved: the page's copy
+     * of the rest (GitOps settings, the credential policy, analytics) may be stale.
+     */
+    const EDITED_FIELDS: (keyof ParameterValues)[] = [
+        'adminApprovalGracePeriodSeconds',
+        'adminApprovalTimeoutSeconds',
+        'allowOwnCredentialManagement',
+        'banner',
+        'loginProtectionEnabled',
+        'loginProtectionRetentionSeconds',
+        'lpIpBaseBlockDurationSeconds',
+        'lpIpBlockDurationMultiplier',
+        'lpIpCooldownResetSeconds',
+        'lpIpMaxAttempts',
+        'lpIpMaxBlockDurationSeconds',
+        'lpIpTimeWindowSeconds',
+        'lpPreauthMaxConnections',
+        'lpPreauthMaxConnectionsPerSource',
+        'lpPreauthTimeoutSeconds',
+        'lpUserAutoUnlock',
+        'lpUserExemptAdmins',
+        'lpUserLockoutDurationSeconds',
+        'lpUserMaxAttempts',
+        'lpUserTimeWindowSeconds',
+        'maxApiTokenDurationSeconds',
+        'mfaEnforcement',
+        'mfaPolicyExemptSsoUsers',
+        'openTargetsInNewTab',
+        'passwordLoginMode',
+        'passwordPolicy',
+        'postQuantumOnlyClients',
+        'postQuantumOnlyServices',
+        'postQuantumOnlyTargets',
+        'rateLimitBytesPerSecond',
+        'recordDesktopKeyboardInput',
+        'recordScp',
+        'recordingsEnable',
+        'recordingsStorage',
+        'showSessionMenu',
+        'sshClientAuthKeyboardInteractive',
+        'sshClientAuthPassword',
+        'sshClientAuthPublickey',
+        'sshHostKeyVerification',
+        'sshPostQuantumHostKeyEnabled',
+        'targetClickAction',
+        'ticketAutoApproveExistingAccess',
+        'ticketMaxDurationSeconds',
+        'ticketMaxUses',
+        'ticketRequestShowAllTargets',
+        'ticketRequireDescription',
+        'ticketSelfServiceEnabled',
+        'webApprovalGracePeriodSeconds',
+        'webAuthMaxAgeSeconds',
+        'webClientsEnabled',
+    ]
+
+    // An untouched logo stays undefined and is left as stored.
+    async function saveLogo() {
+        if (pendingLogo === undefined || !parameters) {
+            return
+        }
+        if (pendingLogo === null) {
+            await api.deleteLogo()
+        } else {
+            await api.setLogo({ logoUpdate: { logo: pendingLogo } })
+        }
+        parameters.logoEtag = (await api.getParameters({})).logoEtag
+        pendingLogo = undefined
+    }
+
+    const streamedByPolicy = $derived(
+        !!parameters &&
+            (parameters.postQuantumOnlyClients.includes(Protocol.Http) ||
+                parameters.postQuantumOnlyServices.includes(
+                    PostQuantumService.RecordingStorage,
+                )),
+    )
+
     async function save() {
         if (!parameters) return
         updateError = undefined
         try {
-            // Cleared nullable fields must be sent as explicit null: undefined
-            // is dropped by JSON.stringify, so the server keeps the old value.
-            const parameterUpdate = {
-                ...parameters,
-                rateLimitBytesPerSecond:
-                    parameters.rateLimitBytesPerSecond ?? null,
-                ticketMaxDurationSeconds:
-                    parameters.ticketMaxDurationSeconds ?? null,
-                ticketMaxUses: parameters.ticketMaxUses ?? null,
-                maxApiTokenDurationSeconds:
-                    parameters.maxApiTokenDurationSeconds ?? null,
-                webAuthMaxAgeSeconds: parameters.webAuthMaxAgeSeconds ?? null,
-                webApprovalGracePeriodSeconds:
-                    parameters.webApprovalGracePeriodSeconds ?? null,
-                adminApprovalTimeoutSeconds:
-                    parameters.adminApprovalTimeoutSeconds ?? null,
-                adminApprovalGracePeriodSeconds:
-                    parameters.adminApprovalGracePeriodSeconds ?? null,
-                logo: pendingLogo,
-            } as unknown as ParameterValues
+            const loaded = parameters
+            // A cleared nullable field is sent as an explicit null: undefined is
+            // dropped by JSON.stringify, and the server would keep the old value.
+            const parameterUpdate = Object.fromEntries(
+                EDITED_FIELDS.map(field => [field, loaded[field] ?? null]),
+            ) as unknown as ParameterUpdate
             await api.updateParameters({ parameterUpdate })
-            if (pendingLogo !== undefined) {
-                parameters.logoEtag = (await api.getParameters({})).logoEtag
-                pendingLogo = undefined
-            }
+            await saveLogo()
             await reloadServerInfo()
         } catch (err) {
             updateError = await stringifyError(err)
@@ -320,6 +388,22 @@
                                         are offered to SSH clients. Disabling
                                         password authentication can help prevent
                                         brute-force attacks.
+                                    </HelpText>
+                                </Subsection>
+
+                                <Subsection title="Host keys">
+                                    <Checkbox
+                                        label="Offer the ML-DSA-44 + Ed25519 (post-quantum) host key"
+                                        bind:checked={parameters.sshPostQuantumHostKeyEnabled}
+                                    />
+                                    <HelpText>
+                                        If the ML-DSA key has not been
+                                        previously enabled, clients that already
+                                        trust Warpgate might report
+                                        "unknown/changed host key" once you
+                                        enable it. OpenSSH already knows to
+                                        prefer the known key type and will
+                                        handle this gracefully.
                                     </HelpText>
                                 </Subsection>
 
@@ -638,6 +722,11 @@
                                 id="session-approvals"
                                 title="Session approvals"
                             >
+                                <OnboardingHint>
+                                    These are the just-in-time session approvals
+                                    for targets where they are explicitly enabled
+                                </OnboardingHint>
+
                                 <DurationInput
                                     label="Approval timeout"
                                     seconds={parameters.adminApprovalTimeoutSeconds}
@@ -853,6 +942,59 @@
                                 {/if}
                             </Section>
 
+                            <Section
+                                id="unauthenticated"
+                                title="Unauthenticated connections"
+                            >
+                                <div class="row g-2 mb-2">
+                                    <div class="col-sm-6">
+                                        <label class="wg-field-group">
+                                            <span class="wg-field-label"
+                                                >Max. each protocol</span
+                                            >
+
+                                            <input
+                                                type="number"
+                                                min="1"
+                                                max="100000"
+                                                required
+                                                class="form-control"
+                                                bind:value={parameters.lpPreauthMaxConnections}
+                                            >
+                                        </label>
+                                    </div>
+                                    <div class="col-sm-6">
+                                        <label class="wg-field-group">
+                                            <span class="wg-field-label"
+                                                >Max. per source IP</span
+                                            >
+
+                                            <input
+                                                type="number"
+                                                min="1"
+                                                max="100000"
+                                                required
+                                                class="form-control"
+                                                bind:value={parameters.lpPreauthMaxConnectionsPerSource}
+                                            >
+                                        </label>
+                                    </div>
+                                </div>
+                                <DurationInput
+                                    label="Max. time to authenticate"
+                                    seconds={parameters.lpPreauthTimeoutSeconds}
+                                    onChange={v => { if (v != null) { parameters.lpPreauthTimeoutSeconds = v } }}
+                                    class="mb-2"
+                                />
+                                <HelpText>
+                                    Applies to native protocol listeners. Once
+                                    maximum unauthenticated connections are
+                                    reached, the oldest unauthenticated
+                                    connection is closed. Once the maximum per
+                                    IP is reached, new connections are refused.
+                                </HelpText>
+                            </Section>
+
                             <Section id="recordings" title="Session recordings">
                                 <Checkbox
                                     label="Record sessions"
@@ -962,28 +1104,6 @@
                                             bind:value={s3.prefix}
                                         >
                                     </label>
-                                    <label class="wg-field-group">
-                                        <span class="wg-field-label"
-                                            >Local scratch directory</span
-                                        >
-
-                                        <input
-                                            type="text"
-                                            class="form-control"
-                                            placeholder="data/recordings-scratch"
-                                            value={s3.scratchPath ?? ''}
-                                            oninput={e =>
-                                                (s3.scratchPath =
-                                                    e.currentTarget.value ||
-                                                    undefined)}
-                                        >
-                                    </label>
-                                    <HelpText>
-                                        Recordings are buffered here before
-                                        upload. Relative paths resolve against
-                                        the config file's directory, which the
-                                        Warpgate user must be able to write to.
-                                    </HelpText>
                                     <Checkbox
                                         label="Path-style addressing"
                                         bind:checked={s3.pathStyle}
@@ -1215,12 +1335,42 @@
                                 {#if parameters.recordingsStorage.kind !== 'Disk'}
                                     {@const remote = parameters.recordingsStorage}
                                     <!-- Upstream #2678: S3 and Azure alike. -->
+                                    <label class="wg-field-group">
+                                        <span class="wg-field-label"
+                                            >Local scratch directory</span
+                                        >
+
+                                        <input
+                                            type="text"
+                                            class="form-control"
+                                            placeholder="data/recordings-scratch"
+                                            value={remote.scratchPath ?? ''}
+                                            oninput={e =>
+                                                (remote.scratchPath =
+                                                    e.currentTarget.value ||
+                                                    undefined)}
+                                        >
+                                    </label>
+                                    <HelpText>
+                                        Recordings are buffered here before
+                                        upload. Relative paths resolve against
+                                        the config file's directory, which the
+                                        Warpgate user must be able to write to.
+                                    </HelpText>
                                     <Checkbox
                                         label="Serve recordings through Warpgate"
                                         bind:checked={remote.serveThroughWarpgate}
                                     />
                                     <HelpText>
-                                        {#if remote.serveThroughWarpgate}
+                                        {#if streamedByPolicy}
+                                            Playback is always streamed by
+                                            Warpgate since post-quantum
+                                            enforcement is currently active for
+                                            HTTP or recording storage and
+                                            Warpgate cannot guarantee
+                                            post-quantum key exchange via
+                                            presigned URLs.
+                                        {:else if remote.serveThroughWarpgate}
                                             Playback is streamed by Warpgate, so
                                             the browser never needs to reach the
                                             storage directly. Works behind a
@@ -1254,6 +1404,26 @@
                                         </Callout>
                                     {/if}
                                 {/if}
+                            </Section>
+
+                            <Section
+                                id="post-quantum"
+                                title="Cryptography"
+                                bodyTitle="Post-quantum crypto enforcement"
+                            >
+                                <p>
+                                    Warpgate can enforce strict PQ-only
+                                    cryptography separately in any of these
+                                    directions:
+                                </p>
+                                <PostQuantumPolicy
+                                    bind:clients={parameters.postQuantumOnlyClients}
+                                    bind:targets={parameters.postQuantumOnlyTargets}
+                                    sshPostQuantumHostKey={parameters.sshPostQuantumHostKeyEnabled}
+                                />
+                                <PostQuantumServices
+                                    bind:services={parameters.postQuantumOnlyServices}
+                                />
                             </Section>
 
                             <Section

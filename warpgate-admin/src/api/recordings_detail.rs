@@ -284,7 +284,7 @@ async fn next_retained(receiver: &mut broadcast::Receiver<LiveChunk>) -> Option<
     loop {
         match receiver.recv().await {
             Ok(chunk) => return Some(chunk),
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
             Err(broadcast::error::RecvError::Closed) => return None,
         }
     }
@@ -492,6 +492,9 @@ pub async fn recording_owner(
     // Completed recordings live in S3 / on disk and are served by any node.
     if recording.ended.is_some() {
         return Ok(Owner::Local);
+    }
+    if recording.node_id.is_some() {
+        return ctx.services().cluster.owner(recording.node_id).await;
     }
     let Some(session) = TargetSession::Entity::find_by_id(recording.session_id)
         .one(&ctx.services().db)

@@ -1585,7 +1585,6 @@ async fn apply<C: ConnectionTrait>(db: &C, plan: &Plan) -> Result<(), DbErr> {
 const SNAPSHOT_BATCH: u64 = 1000;
 
 async fn normalize_snapshots<C: ConnectionTrait>(db: &C) -> Result<(), DbErr> {
-    let backend = db.get_database_backend();
     let sessions = Alias::new("target_sessions");
     let id_col = Alias::new("id");
     let snapshot_col = Alias::new("target_snapshot");
@@ -1602,7 +1601,7 @@ async fn normalize_snapshots<C: ConnectionTrait>(db: &C) -> Result<(), DbErr> {
         if let Some(last_id) = last_id {
             select.and_where(Expr::col(id_col.clone()).gt(last_id));
         }
-        let rows = db.query_all(backend.build(&select)).await?;
+        let rows = db.query_all(&select).await?;
         let done = (rows.len() as u64) < SNAPSHOT_BATCH;
         for row in &rows {
             let id: Uuid = row.try_get("", "id")?;
@@ -1617,7 +1616,7 @@ async fn normalize_snapshots<C: ConnectionTrait>(db: &C) -> Result<(), DbErr> {
                     .value(snapshot_col.clone(), value.to_string())
                     .and_where(Expr::col(id_col.clone()).eq(id))
                     .to_owned();
-                db.execute(backend.build(&update)).await?;
+                db.execute(&update).await?;
             }
         }
         if done {

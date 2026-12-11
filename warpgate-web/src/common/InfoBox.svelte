@@ -11,28 +11,49 @@
      * token and the same diamond geometry, so a warning hint and a warning
      * callout are recognisably the same kind of thing at different volumes.
      */
+    import type { IconDefinition } from '@fortawesome/free-solid-svg-icons'
     import type { Snippet } from 'svelte'
+    import Fa from 'svelte-fa'
     import 'ui/markers.css'
 
     interface Props {
         class?: string
         children: Snippet
-        variant?: 'info' | 'warning'
+        variant?: 'info' | 'warning' | 'success'
+        /** Replaces the marker, as onboarding hints do. */
+        icon?: IconDefinition
     }
 
-    let { children, class: className = '', variant = 'info' }: Props = $props()
+    let {
+        children,
+        class: className = '',
+        variant = 'info',
+        icon,
+    }: Props = $props()
+
+    const marker = $derived(
+        {
+            info: 'var(--wg-primary)',
+            warning: 'var(--wg-secondary)',
+            success: 'var(--wg-tertiary)',
+        }[variant],
+    )
 </script>
 
 <div class="info-box info-box-{variant} {className}">
-    <span
-        class="wg-marker wg-marker-{variant === 'warning'
-            ? 'diamond'
-            : 'dot'}"
-        style:--marker={variant === 'warning'
-            ? 'var(--wg-secondary)'
-            : 'var(--wg-primary)'}
-        aria-hidden="true"
-    ></span>
+    {#if icon}
+        <span class="glyph" style:color={marker} aria-hidden="true">
+            <Fa {icon} />
+        </span>
+    {:else}
+        <span
+            class="wg-marker wg-marker-{variant === 'warning'
+                ? 'diamond'
+                : 'dot'}"
+            style:--marker={marker}
+            aria-hidden="true"
+        ></span>
+    {/if}
     <small>{@render children()}</small>
 </div>
 
@@ -50,6 +71,10 @@
         color: var(--wg-secondary);
     }
 
+    .info-box-success {
+        color: var(--wg-tertiary);
+    }
+
     .info-box small {
         font: var(--wg-text-label-sm);
     }
@@ -57,5 +82,9 @@
     .wg-marker {
         flex: none;
         transform: translateY(-1px);
+    }
+
+    .glyph {
+        flex: none;
     }
 </style>

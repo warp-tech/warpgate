@@ -1,0 +1,122 @@
+<script lang="ts">
+    import { faArrowRight } from '@fortawesome/free-solid-svg-icons'
+    import { PlanAction, type PlannedChange } from 'admin/lib/api'
+    import Fa from 'svelte-fa'
+    import { link } from 'svelte-spa-router'
+    import Badge, { type BadgeTone } from 'ui/Badge.svelte'
+
+    interface Props {
+        changes: PlannedChange[]
+        /** The plan was applied, so its deleted objects no longer exist */
+        applied?: boolean
+    }
+
+    let { changes, applied = false }: Props = $props()
+
+    const ACTIONS: Record<PlanAction, { label: string; tone: BadgeTone }> = {
+        [PlanAction.Create]: { label: 'Create', tone: 'success' },
+        [PlanAction.Update]: { label: 'Update', tone: 'warning' },
+        [PlanAction.Adopt]: { label: 'Adopt', tone: 'warning' },
+        [PlanAction.Delete]: { label: 'Delete', tone: 'danger' },
+        [PlanAction.Blocked]: { label: 'Blocked', tone: 'danger' },
+        [PlanAction.Guarded]: {
+            label: 'Delete (needs a forced sync)',
+            tone: 'danger',
+        },
+        [PlanAction.Collision]: { label: 'Collision', tone: 'danger' },
+        [PlanAction.WouldPrune]: {
+            label: 'Keep (pruning is off)',
+            tone: 'neutral',
+        },
+        [PlanAction.Unchanged]: { label: 'Unchanged', tone: 'neutral' },
+    }
+
+    function href(change: PlannedChange): string | undefined {
+        if (!change.id || (applied && change.action === PlanAction.Delete)) {
+            return undefined
+        }
+        switch (change.kind) {
+            case 'Target':
+                return `/config/targets/${change.id}`
+            case 'TargetGroup':
+                return `/config/target-groups/${change.id}`
+            case 'Role':
+                return `/config/access-roles/${change.id}`
+            case 'SshClientKey':
+                return '/config/ssh'
+            default:
+                return undefined
+        }
+    }
+</script>
+
+<div class="plan">
+    {#each changes as change, i (i)}
+        {@const action = ACTIONS[change.action]}
+        {@const url = href(change)}
+        <div class="change-row">
+            <div class="action-slot">
+                <Badge tone={action.tone}>{action.label}</Badge>
+            </div>
+            <Badge>{change.kind}</Badge>
+            {#if url}
+                <a href={url} use:link><strong>{change.name}</strong></a>
+            {:else}
+                <strong>{change.name}</strong>
+            {/if}
+            {#if change.reason}
+                <div class="reason">{change.reason}</div>
+            {/if}
+        </div>
+        {#each change.fields as field (field.path)}
+            <div class="field-change">
+                <div class="action-slot"></div>
+                {field.path}:
+                {#if field.credential}
+                    <Badge tone="warning" mono>Changed</Badge>
+                {:else}
+                    <Badge tone="danger" mono>
+                        {JSON.stringify(field.from ?? null)}
+                    </Badge>
+                    <Fa icon={faArrowRight} size="sm" />
+                    <Badge tone="success" mono>
+                        {JSON.stringify(field.to ?? null)}
+                    </Badge>
+                {/if}
+            </div>
+        {/each}
+    {/each}
+</div>
+
+<style>
+    .plan {
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+
+    .change-row {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+    }
+
+    .action-slot {
+        min-width: 70px;
+        text-align: right;
+    }
+
+    .reason {
+        color: var(--wg-text-muted);
+        font: var(--wg-text-label-sm);
+    }
+
+    .field-change {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        font-family: var(--wg-font-mono, monospace);
+        font-size: 0.75rem;
+    }
+</style>

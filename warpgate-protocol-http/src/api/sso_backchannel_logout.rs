@@ -4,7 +4,7 @@ use poem_openapi::{ApiResponse, OpenApi};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 use serde::Deserialize;
 use tracing::{info, warn};
-use warpgate_common::{UserSessionId, WarpgateError};
+use warpgate_common::{PostQuantumService, UserSessionId, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_core::SessionsFilter;
 use warpgate_db_entities::HttpSession;
@@ -57,9 +57,14 @@ impl Api {
             return Ok(BackchannelLogoutResponse::NotFound);
         };
 
-        let logout = match SsoClient::new(provider)?
-            .verify_logout_token(&form.logout_token)
-            .await
+        let logout = match SsoClient::new(
+            provider,
+            services
+                .service_crypto_level(PostQuantumService::Sso)
+                .await?,
+        )?
+        .verify_logout_token(&form.logout_token)
+        .await
         {
             Ok(logout) => logout,
             Err(error) => {

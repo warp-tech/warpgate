@@ -40,6 +40,7 @@
      *     not stream, and there is no events-per-minute metric.
      */
     import { autosave } from 'common/autosave'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import Toggle from 'ui/Toggle.svelte'
     import LogViewer from '../log-viewer/LogViewer.svelte'
 
@@ -101,6 +102,11 @@
             />
         {/if}
     </div>
+
+    <OnboardingHint>
+        This is the global system and session log. Switch on "Audit log only"
+        for important events. You can forward this log to your SIEM.
+    </OnboardingHint>
 
     <!-- Remount on any filter change: LogViewer holds paginated state. -->
     {#key `${$target}-${filterKind}-${params?.id}`}

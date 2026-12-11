@@ -48,7 +48,8 @@ use sea_orm::{
 use time::OffsetDateTime;
 use uuid::Uuid;
 use warpgate_common::{
-    AccessRules, MAX_APPROVAL_SECONDS, RuleAction, RuleApproval, RuleWeekday, WarpgateError,
+    AccessRules, MAX_APPROVAL_SECONDS, RoleId, RuleAction, RuleApproval, RuleWeekday, TargetId,
+    UserId, WarpgateError,
 };
 use warpgate_db_entities::{
     AccessApprovalContext, AccessAssignment, AccessPolicy, Role, SessionApprovalRequest, Target,
@@ -365,7 +366,7 @@ async fn user_role_ids(
         .all(db)
         .await?
         .into_iter()
-        .map(|assignment| assignment.role_id)
+        .map(|assignment| assignment.role_id.0)
         .collect())
 }
 
@@ -434,7 +435,7 @@ pub async fn evaluate_connection(
                 id: facts.user_id,
                 username: facts.username,
             },
-            facts.target.id,
+            facts.target.id.0,
             facts.via_ticket,
         )
         .await
@@ -452,8 +453,14 @@ pub async fn evaluate_connection(
         .map(|candidate| candidate.account.id)
         .collect();
     let role_ids = user_role_ids(db, facts.user_id).await?;
-    let policies =
-        applicable_policies(db, facts.user_id, facts.target.id, &role_ids, &account_ids).await?;
+    let policies = applicable_policies(
+        db,
+        facts.user_id,
+        facts.target.id.0,
+        &role_ids,
+        &account_ids,
+    )
+    .await?;
     let decision = decide(
         policies
             .iter()
@@ -484,7 +491,7 @@ pub async fn evaluate_authorization<O>(
     evaluate_connection(
         db,
         ConnectionFacts {
-            user_id: user.id,
+            user_id: user.id.0,
             username: &user.username,
             target: authorization.target(),
             request: authorization.account_request(),
@@ -505,7 +512,7 @@ pub async fn still_authorized(
     via_ticket: bool,
 ) -> Result<bool, WarpgateError> {
     if uses_accounts(target.options.protocol()) {
-        let accounts = match connection_accounts(db, user, target.id, via_ticket).await {
+        let accounts = match connection_accounts(db, user, target.id.0, via_ticket).await {
             Ok(accounts) => accounts,
             Err(AccessError::Database(error)) => return Err(error.into()),
             Err(_) => return Ok(false),
@@ -514,7 +521,7 @@ pub async fn still_authorized(
             .iter()
             .any(|candidate| Some(candidate.account.id) == account_id))
     } else {
-        Ok(via_ticket || crate::access_control::has_access(db, user.id, target.id).await?)
+        Ok(via_ticket || crate::access_control::has_access(db, user.id, target.id.0).await?)
     }
 }
 
@@ -637,7 +644,7 @@ pub fn approval_status(
 pub async fn describe_scope(db: &DatabaseConnection, scope: PolicyScope) -> String {
     let mut parts: Vec<String> = vec![];
     if let Some(id) = scope.user_id {
-        let name = User::Entity::find_by_id(id)
+        let name = User::Entity::find_by_id(UserId(id))
             .one(db)
             .await
             .ok()
@@ -646,7 +653,7 @@ pub async fn describe_scope(db: &DatabaseConnection, scope: PolicyScope) -> Stri
         parts.push(format!("user {name}"));
     }
     if let Some(id) = scope.role_id {
-        let name = Role::Entity::find_by_id(id)
+        let name = Role::Entity::find_by_id(RoleId(id))
             .one(db)
             .await
             .ok()
@@ -655,7 +662,7 @@ pub async fn describe_scope(db: &DatabaseConnection, scope: PolicyScope) -> Stri
         parts.push(format!("group {name}"));
     }
     if let Some(id) = scope.target_id {
-        let name = Target::Entity::find_by_id(id)
+        let name = Target::Entity::find_by_id(TargetId(id))
             .one(db)
             .await
             .ok()
@@ -689,19 +696,28 @@ async fn validate_scope(db: &DatabaseConnection, scope: PolicyScope) -> Result<(
         ));
     }
     if let Some(id) = scope.user_id
-        && User::Entity::find_by_id(id).one(db).await?.is_none()
+        && User::Entity::find_by_id(UserId(id))
+            .one(db)
+            .await?
+            .is_none()
     {
         return Err(PolicyError::Invalid("The user does not exist.".into()));
     }
     if let Some(id) = scope.role_id
-        && Role::Entity::find_by_id(id).one(db).await?.is_none()
+        && Role::Entity::find_by_id(RoleId(id))
+            .one(db)
+            .await?
+            .is_none()
     {
         return Err(PolicyError::Invalid(
             "The access group does not exist.".into(),
         ));
     }
     if let Some(id) = scope.target_id
-        && Target::Entity::find_by_id(id).one(db).await?.is_none()
+        && Target::Entity::find_by_id(TargetId(id))
+            .one(db)
+            .await?
+            .is_none()
     {
         return Err(PolicyError::Invalid("The target does not exist.".into()));
     }
@@ -728,14 +744,22 @@ async fn validate_approvers(
     approval: &RuleApproval,
 ) -> Result<(), PolicyError> {
     for id in &approval.approver_user_ids {
-        if User::Entity::find_by_id(*id).one(db).await?.is_none() {
+        if User::Entity::find_by_id(UserId(*id))
+            .one(db)
+            .await?
+            .is_none()
+        {
             return Err(PolicyError::Invalid(
                 "An approver is not a user (any more).".into(),
             ));
         }
     }
     for id in &approval.approver_role_ids {
-        if Role::Entity::find_by_id(*id).one(db).await?.is_none() {
+        if Role::Entity::find_by_id(RoleId(*id))
+            .one(db)
+            .await?
+            .is_none()
+        {
             return Err(PolicyError::Invalid(
                 "An approver group does not exist (any more).".into(),
             ));

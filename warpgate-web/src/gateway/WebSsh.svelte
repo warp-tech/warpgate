@@ -4,6 +4,7 @@
         faPlus,
         faTimes,
     } from '@fortawesome/free-solid-svg-icons'
+    import { autosave } from 'common/autosave'
     import ConnectionInstructions from 'common/ConnectionInstructions.svelte'
     import { stringifyError } from 'common/errors'
     import { handleReauthError } from 'common/reauth'
@@ -14,6 +15,7 @@
     import Fa from 'svelte-fa'
     import { loadTheme } from 'theme'
     import Button from 'ui/Button.svelte'
+    import Input from 'ui/Input.svelte'
     import Menu from 'ui/Menu.svelte'
     import Modal from 'ui/Modal.svelte'
     import Select from 'ui/Select.svelte'
@@ -88,19 +90,19 @@
     const FONT_SIZE_MIN = 8
     const FONT_SIZE_MAX = 32
     const FONT_SIZE_STEP = 1
-    let fontSize = $state(
-        parseInt(localStorage.warpgateWebSSHFontSize ?? '14', 10),
-    )
+    let fontSize = autosave('web-ssh:font-size', 14)[0]
 
-    $effect(() => {
-        localStorage.warpgateWebSSHFontSize = String(fontSize)
-    })
+    // Optional user-chosen font (e.g. a locally installed Nerd Font), tried
+    // before the bundled fallback. Stored per browser, like the font size.
+    let fontFamily = autosave('web-ssh:font-family', '')[0]
+    let fontFamilyDraft = $state('')
+    let showFontSettings = $state(false)
 
     function zoomIn() {
-        fontSize = Math.min(FONT_SIZE_MAX, fontSize + FONT_SIZE_STEP)
+        fontSize.set(Math.min(FONT_SIZE_MAX, $fontSize + FONT_SIZE_STEP))
     }
     function zoomOut() {
-        fontSize = Math.max(FONT_SIZE_MIN, fontSize - FONT_SIZE_STEP)
+        fontSize.set(Math.max(FONT_SIZE_MIN, $fontSize - FONT_SIZE_STEP))
     }
 
     let showInstructions = $state(false)
@@ -387,7 +389,8 @@
                 <SshTerminalTab
                     bind:this={tabs[id]}
                     active={id === activeChannelId}
-                    {fontSize}
+                    fontSize={$fontSize}
+                    fontFamily={$fontFamily}
                     readOnly={!connected}
                     onInput={data =>
                         send({
@@ -479,17 +482,17 @@
                 variant="ghost"
                 size="compact"
                 label="Zoom out"
-                disabled={fontSize <= FONT_SIZE_MIN}
+                disabled={$fontSize <= FONT_SIZE_MIN}
                 onclick={zoomOut}
             >
                 <Fa icon={faMinus} />
             </Button>
-            <span class="zoom-value">{fontSize}px</span>
+            <span class="zoom-value">{$fontSize}px</span>
             <Button
                 variant="ghost"
                 size="compact"
                 label="Zoom in"
-                disabled={fontSize >= FONT_SIZE_MAX}
+                disabled={$fontSize >= FONT_SIZE_MAX}
                 onclick={zoomIn}
             >
                 <Fa icon={faPlus} />
@@ -504,6 +507,15 @@
                     {
                         items: [
                             {
+                                id: 'font',
+                                label: 'Terminal font',
+                                hint: $fontFamily || undefined,
+                                onselect: () => {
+                                    fontFamilyDraft = $fontFamily
+                                    showFontSettings = true
+                                },
+                            },
+                            {
                                 id: 'instructions',
                                 label: 'Connect from your machine',
                                 onselect: () => {
@@ -517,6 +529,37 @@
         {/if}
     </div>
 </div>
+
+<Modal
+    open={showFontSettings}
+    title="Terminal font"
+    size="sm"
+    onclose={() => (showFontSettings = false)}
+>
+    <form
+        id="wg-web-ssh-font"
+        onsubmit={e => {
+            e.preventDefault()
+            fontFamily.set(fontFamilyDraft.trim())
+            showFontSettings = false
+        }}
+    >
+        <Input
+            label="Font name"
+            placeholder="e.g. JetBrainsMono Nerd Font Mono"
+            autocomplete="off"
+            hint="Name of a monospace font installed on this computer. Leave empty to use the default font. Saved in this browser only."
+            bind:value={fontFamilyDraft}
+        />
+    </form>
+
+    {#snippet footer()}
+        <Button onclick={() => (showFontSettings = false)}>Cancel</Button>
+        <Button variant="primary" type="submit" form="wg-web-ssh-font">
+            Save
+        </Button>
+    {/snippet}
+</Modal>
 
 {#if sessionInfo}
     <Modal

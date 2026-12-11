@@ -29,7 +29,11 @@
     interface Props {
         isOpen: boolean
         instance: ExistingSsoCredential | null
-        save: (provider: string | null, email: string) => void
+        save: (
+            provider: string | null,
+            email: string | null,
+            subject: string | null,
+        ) => void
     }
 
     let { isOpen = $bindable(true), instance, save }: Props = $props()
@@ -39,13 +43,32 @@
     // component exists per open and the initial read is the correct one.
     let provider: string = $state(untrack(() => instance?.provider ?? ''))
     let email: string = $state(untrack(() => instance?.email ?? ''))
+    let subject: string = $state(untrack(() => instance?.subject ?? ''))
+
+    const providersPromise = api.getSsoProviders()
+    // A provider that matches by subject identifies the user by the `sub`
+    // claim, and an e-mail address is then optional.
+    let subjectProviders: string[] = $state([])
+    providersPromise
+        .then(providers => {
+            subjectProviders = providers
+                .filter(p => p.supportsSubjectMatching)
+                .map(p => p.name)
+        })
+        // The Loadable below reports the failure
+        .catch(() => undefined)
+
+    const matchesBySubject = $derived(subjectProviders.includes(provider))
+    const complete = $derived(
+        matchesBySubject ? !!subject.trim() : !!email.trim(),
+    )
 
     function commit() {
-        if (!email) {
+        if (!complete) {
             return
         }
         isOpen = false
-        save(provider || null, email)
+        save(provider || null, email.trim() || null, subject.trim() || null)
     }
 </script>
 
@@ -58,14 +81,24 @@
         <Input
             label="E-mail"
             type="email"
-            required
+            required={!matchesBySubject}
             mono
             autofocus
             bind:value={email}
             hint="The address the identity provider will assert for this user."
         />
 
-        <Loadable promise={api.getSsoProviders()}>
+        {#if matchesBySubject}
+            <Input
+                label="Subject (sub)"
+                required
+                mono
+                bind:value={subject}
+                hint="The sub claim the provider sends for this user."
+            />
+        {/if}
+
+        <Loadable promise={providersPromise}>
             {#snippet children(providers)}
                 {#if !providers.length}
                     <Callout tone="warning" title="No SSO providers configured">
@@ -92,7 +125,7 @@
 
     {#snippet footer()}
         <Button onclick={() => (isOpen = false)}>Cancel</Button>
-        <Button variant="primary" disabled={!email} onclick={commit}>
+        <Button variant="primary" disabled={!complete} onclick={commit}>
             Save
         </Button>
     {/snippet}

@@ -22,6 +22,7 @@
     import { formatDurationAsHumantime } from 'common/duration'
     import EmptyState from 'common/EmptyState.svelte'
     import { errorStatus, stringifyError } from 'common/errors'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import Fa from 'svelte-fa'
     import Badge from 'ui/Badge.svelte'
     import Button from 'ui/Button.svelte'
@@ -179,6 +180,11 @@
 <div class="page-summary-bar">
     <h1>requests</h1>
 </div>
+
+<OnboardingHint>
+    When your user requests a ticket or a just-in-time session approval, the
+    request will appear here.
+</OnboardingHint>
 
 {#if !canSeeSessions && !canManageTickets}
     <Callout tone="warning">You have no permission to view requests.</Callout>

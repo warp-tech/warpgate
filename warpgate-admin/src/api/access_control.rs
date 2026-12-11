@@ -25,9 +25,9 @@ use sea_orm::{
 use time::OffsetDateTime;
 use tracing::warn;
 use uuid::Uuid;
-use warpgate_common::audit::AuditEvent;
 use warpgate_common::{
-    AccessRules, AdminPermission, Protocol, TargetAccountCredential, WarpgateError,
+    AccessRules, AdminPermission, Protocol, RoleId, TargetAccountCredential, TargetId, UserId,
+    WarpgateError,
 };
 use warpgate_core::Services;
 use warpgate_core::access_control::{
@@ -36,6 +36,7 @@ use warpgate_core::access_control::{
     close_sessions_on_target, effective_assignments, protocol_of, uses_accounts,
 };
 use warpgate_core::access_policy::{self, PolicyError};
+use warpgate_core::logging::AuditEvent;
 use warpgate_core::rdp_account::directory_account_names;
 use warpgate_core::resources::target_accounts::{
     self, TargetAccountDataRequest, redacted_credential,
@@ -168,13 +169,13 @@ impl Lookup {
                 .all(db)
                 .await?
                 .into_iter()
-                .map(|user| (user.id, user.username))
+                .map(|user| (user.id.0, user.username))
                 .collect(),
             targets: Target::Entity::find()
                 .all(db)
                 .await?
                 .into_iter()
-                .map(|target| (target.id, (target.name, protocol_of(target.kind))))
+                .map(|target| (target.id.0, (target.name, protocol_of(target.kind))))
                 .collect(),
             direct: AccessAssignment::Entity::find()
                 .all(db)
@@ -312,7 +313,7 @@ async fn present_account(
     db: &DatabaseConnection,
     account: &TargetAccount::Model,
 ) -> Result<TargetAccountView, WarpgateError> {
-    let protocol = Target::Entity::find_by_id(account.target_id)
+    let protocol = Target::Entity::find_by_id(TargetId(account.target_id))
         .one(db)
         .await?
         .map(|target| protocol_of(target.kind));
@@ -496,7 +497,11 @@ impl TargetAccountsApi {
             admin.require(AdminPermission::TargetsEdit)?;
         }
         let db = &admin.services().db;
-        if Target::Entity::find_by_id(id.0).one(db).await?.is_none() {
+        if Target::Entity::find_by_id(TargetId(id.0))
+            .one(db)
+            .await?
+            .is_none()
+        {
             return Ok(ListTargetAccountsResponse::NotFound);
         }
         let mut accounts = vec![];
@@ -520,12 +525,12 @@ impl TargetAccountsApi {
     ) -> Result<SaveTargetAccountResponse, WarpgateError> {
         admin.require(AdminPermission::TargetsEdit)?;
         let db = &admin.services().db;
-        let actor = admin.auth.user_id();
+        let actor = admin.auth.user_id().0;
         let account = match target_accounts::create(db, id.0, &body.0, Some(actor)).await {
             Ok(account) => account,
             Err(error) => return save_error(error),
         };
-        let target_name = Target::Entity::find_by_id(id.0)
+        let target_name = Target::Entity::find_by_id(TargetId(id.0))
             .one(db)
             .await?
             .map(|target| target.name)
@@ -558,12 +563,12 @@ impl TargetAccountsApi {
             Ok(result) => result,
             Err(error) => return save_error(error),
         };
-        let target_name = Target::Entity::find_by_id(id.0)
+        let target_name = Target::Entity::find_by_id(TargetId(id.0))
             .one(db)
             .await?
             .map(|target| target.name)
             .unwrap_or_default();
-        audit_account("updated", &target_name, &after, admin.auth.user_id());
+        audit_account("updated", &target_name, &after, admin.auth.user_id().0);
         // A session signed in under the account's old terms must not outlive them.
         if before != after {
             end_sessions(services, affected, id.0).await;
@@ -594,7 +599,7 @@ impl TargetAccountsApi {
             Err(ResourceError::NotFound) => return Ok(DeleteTargetAccountResponse::NotFound),
             Err(error) => return Err(error.into()),
         };
-        let actor = admin.auth.user_id();
+        let actor = admin.auth.user_id().0;
         let lookup = Lookup::load(db).await?;
         let target_name = lookup
             .targets
@@ -625,7 +630,7 @@ impl TargetAccountsApi {
             .emit();
         }
         for grant in &deleted.grants {
-            let group_name = Role::Entity::find_by_id(grant.role_id)
+            let group_name = Role::Entity::find_by_id(RoleId(grant.role_id))
                 .one(db)
                 .await?
                 .map(|role| role.name)
@@ -801,7 +806,7 @@ async fn checked_account(
                 .one(db)
                 .await
                 .map_err(|error| error.to_string())?
-                .filter(|account| account.target_id == target.id)
+                .filter(|account| account.target_id == target.id.0)
                 .ok_or_else(|| "The account is not one of the target's.".to_owned())?;
             check_account(protocol, &account).map_err(str::to_owned)?;
             let link = if account.kind == TargetAccountKind::Directory {
@@ -874,14 +879,14 @@ fn rules_refusal(error: PolicyError) -> Result<SaveAccessAssignmentResponse, War
 
 /// The name an assignment's own schedule goes by.
 async fn schedule_label(db: &DatabaseConnection, assignment: &AccessAssignment::Model) -> String {
-    let user = User::Entity::find_by_id(assignment.user_id)
+    let user = User::Entity::find_by_id(UserId(assignment.user_id))
         .one(db)
         .await
         .ok()
         .flatten()
         .map(|user| user.username)
         .unwrap_or_default();
-    let target = Target::Entity::find_by_id(assignment.target_id)
+    let target = Target::Entity::find_by_id(TargetId(assignment.target_id))
         .one(db)
         .await
         .ok()
@@ -989,12 +994,15 @@ impl AssignmentsApi {
     ) -> Result<GetAccessAssignmentOptionsResponse, WarpgateError> {
         admin.require(AdminPermission::AccessRolesAssign)?;
         let db = &admin.services().db;
-        let Some(user) = User::Entity::find_by_id(user_id.0).one(db).await? else {
+        let Some(user) = User::Entity::find_by_id(UserId(user_id.0)).one(db).await? else {
             return Ok(GetAccessAssignmentOptionsResponse::NotFound(Json(
                 "User not found".into(),
             )));
         };
-        let Some(target) = Target::Entity::find_by_id(target_id.0).one(db).await? else {
+        let Some(target) = Target::Entity::find_by_id(TargetId(target_id.0))
+            .one(db)
+            .await?
+        else {
             return Ok(GetAccessAssignmentOptionsResponse::NotFound(Json(
                 "Target not found".into(),
             )));
@@ -1002,14 +1010,14 @@ impl AssignmentsApi {
         let protocol = protocol_of(target.kind);
         let directory_linked = user.ldap_server_id.is_some() && user.ldap_object_uuid.is_some();
         let directory_names: Vec<(DirectoryUsernameFormat, String)> = if directory_linked {
-            directory_account_names(db, user.id)
+            directory_account_names(db, user.id.0)
                 .await
                 .unwrap_or_default()
         } else {
             vec![]
         };
         let mut accounts = vec![];
-        for account in target_accounts::list(db, target.id).await? {
+        for account in target_accounts::list(db, target.id.0).await? {
             let mut problem = check_account(protocol, &account).err().map(str::to_owned);
             let mut signs_in_as = None;
             if account.kind == TargetAccountKind::Directory {
@@ -1046,8 +1054,8 @@ impl AssignmentsApi {
         let current = effective_assignments(
             db,
             AssignmentFilter {
-                user_id: Some(user.id),
-                target_id: Some(target.id),
+                user_id: Some(user.id.0),
+                target_id: Some(target.id.0),
                 ..Default::default()
             },
             OffsetDateTime::now_utc(),
@@ -1082,7 +1090,7 @@ impl AssignmentsApi {
         admin.require(AdminPermission::AccessRolesAssign)?;
         let db = &admin.services().db;
         let body = body.0;
-        let actor = admin.auth.user_id();
+        let actor = admin.auth.user_id().0;
         if let Some(rules) = &body.rules
             && let Err(error) = access_policy::check_rules(db, rules).await
         {
@@ -1141,8 +1149,10 @@ impl AssignmentsApi {
             )));
         };
         let (Some(user), Some(target)) = (
-            User::Entity::find_by_id(existing.user_id).one(db).await?,
-            Target::Entity::find_by_id(existing.target_id)
+            User::Entity::find_by_id(UserId(existing.user_id))
+                .one(db)
+                .await?,
+            Target::Entity::find_by_id(TargetId(existing.target_id))
                 .one(db)
                 .await?,
         ) else {
@@ -1179,7 +1189,7 @@ impl AssignmentsApi {
         model.enabled = Set(body.enabled);
         model.expires_at = Set(body.expires_at);
         model.note = Set(body.note.trim().to_owned());
-        model.updated_by = Set(Some(admin.auth.user_id()));
+        model.updated_by = Set(Some(admin.auth.user_id().0));
         model.updated_at = Set(OffsetDateTime::now_utc());
         let updated = model.update(db).await?;
 
@@ -1206,7 +1216,7 @@ impl AssignmentsApi {
             source: "direct".into(),
             previous_state: describe_state(existing.enabled, existing.expires_at, &before_account),
             new_state: describe_state(updated.enabled, updated.expires_at, &after_account),
-            actor_user_id: Some(admin.auth.user_id()),
+            actor_user_id: Some(admin.auth.user_id().0),
         }
         .emit();
         if let Err(error) = apply_rules(
@@ -1214,7 +1224,7 @@ impl AssignmentsApi {
             &updated,
             body.rules,
             body.remove_rules,
-            admin.auth.user_id(),
+            admin.auth.user_id().0,
         )
         .await
         {
@@ -1256,7 +1266,7 @@ impl AssignmentsApi {
         let Some(assignment) = AccessAssignment::Entity::find_by_id(id.0).one(db).await? else {
             return Ok(DeleteAccessAssignmentResponse::NotFound);
         };
-        revoke_direct(services, &assignment, admin.auth.user_id(), "direct").await?;
+        revoke_direct(services, &assignment, admin.auth.user_id().0, "direct").await?;
         Ok(DeleteAccessAssignmentResponse::Deleted)
     }
 
@@ -1324,7 +1334,7 @@ impl AssignmentsApi {
         };
         let presented: Vec<AssignmentView> = affected.iter().map(|a| lookup.present(a)).collect();
         if !body.dry_run {
-            let actor = admin.auth.user_id();
+            let actor = admin.auth.user_id().0;
             for assignment in &affected {
                 let AssignmentSource::Direct { assignment_id, .. } = assignment.source else {
                     continue;
@@ -1397,12 +1407,15 @@ async fn create_direct(
     origin: AssignmentOrigin,
     actor: Uuid,
 ) -> Result<Result<AccessAssignment::Model, SaveAccessAssignmentResponse>, WarpgateError> {
-    let Some(user) = User::Entity::find_by_id(user_id).one(db).await? else {
+    let Some(user) = User::Entity::find_by_id(UserId(user_id)).one(db).await? else {
         return Ok(Err(SaveAccessAssignmentResponse::NotFound(Json(
             "User not found".into(),
         ))));
     };
-    let Some(target) = Target::Entity::find_by_id(target_id).one(db).await? else {
+    let Some(target) = Target::Entity::find_by_id(TargetId(target_id))
+        .one(db)
+        .await?
+    else {
         return Ok(Err(SaveAccessAssignmentResponse::NotFound(Json(
             "Target not found".into(),
         ))));
@@ -1413,8 +1426,8 @@ async fn create_direct(
     };
     let key = AccessAssignment::account_key(account.as_ref().map(|a| a.id));
     if AccessAssignment::Entity::find()
-        .filter(AccessAssignment::Column::UserId.eq(user.id))
-        .filter(AccessAssignment::Column::TargetId.eq(target.id))
+        .filter(AccessAssignment::Column::UserId.eq(user.id.0))
+        .filter(AccessAssignment::Column::TargetId.eq(target.id.0))
         .filter(AccessAssignment::Column::AccountKey.eq(key.clone()))
         .one(db)
         .await?
@@ -1427,8 +1440,8 @@ async fn create_direct(
     let now = OffsetDateTime::now_utc();
     let assignment = AccessAssignment::ActiveModel {
         id: Set(Uuid::new_v4()),
-        user_id: Set(user.id),
-        target_id: Set(target.id),
+        user_id: Set(user.id.0),
+        target_id: Set(target.id.0),
         target_account_id: Set(account.as_ref().map(|a| a.id)),
         account_key: Set(key),
         ldap_server_id: Set(link.map(|(server, _)| server)),
@@ -1448,9 +1461,9 @@ async fn create_direct(
     AuditEvent::AccessAssignmentChanged {
         action: "created".into(),
         assignment_id: Some(assignment.id),
-        user_id: user.id,
+        user_id: user.id.0,
         username: user.username.clone(),
-        target_id: target.id,
+        target_id: target.id.0,
         target_name: target.name.clone(),
         account: account.clone(),
         account_id: assignment.target_account_id,
@@ -1478,12 +1491,12 @@ async fn revoke_direct(
         access_policy::delete_assignment_policy(db, assignment.id).await?;
         audit_changed(db, "deleted", &schedule, Some(actor)).await;
     }
-    let username = User::Entity::find_by_id(assignment.user_id)
+    let username = User::Entity::find_by_id(UserId(assignment.user_id))
         .one(db)
         .await?
         .map(|user| user.username)
         .unwrap_or_default();
-    let target_name = Target::Entity::find_by_id(assignment.target_id)
+    let target_name = Target::Entity::find_by_id(TargetId(assignment.target_id))
         .one(db)
         .await?
         .map(|target| target.name)
@@ -1613,7 +1626,9 @@ async fn present_grant(
     db: &DatabaseConnection,
     grant: &AccessGroupGrant::Model,
 ) -> Result<AccessGroupGrantView, WarpgateError> {
-    let target = Target::Entity::find_by_id(grant.target_id).one(db).await?;
+    let target = Target::Entity::find_by_id(TargetId(grant.target_id))
+        .one(db)
+        .await?;
     let excluded = warpgate_db_entities::AccessGroupExclusion::Entity::find()
         .filter(warpgate_db_entities::AccessGroupExclusion::Column::RoleId.eq(grant.role_id))
         .filter(warpgate_db_entities::AccessGroupExclusion::Column::TargetId.eq(grant.target_id))
@@ -1653,7 +1668,7 @@ async fn members_of(
         .all(db)
         .await?
         .into_iter()
-        .map(|membership| membership.user_id)
+        .map(|membership| membership.user_id.0)
         .collect();
     Ok(User::Entity::find()
         .filter(User::Column::Id.is_in(member_ids))
@@ -1661,7 +1676,7 @@ async fn members_of(
         .all(db)
         .await?
         .into_iter()
-        .map(|user| (user.id, user.username))
+        .map(|user| (user.id.0, user.username))
         .collect())
 }
 
@@ -1732,10 +1747,12 @@ impl AccessGroupsApi {
                     memberships.iter().filter(|m| m.role_id == role.id).count(),
                 )
                 .unwrap_or(u32::MAX),
-                grant_count: u32::try_from(grants.iter().filter(|g| g.role_id == role.id).count())
-                    .unwrap_or(u32::MAX),
+                grant_count: u32::try_from(
+                    grants.iter().filter(|g| g.role_id == role.id.0).count(),
+                )
+                .unwrap_or(u32::MAX),
                 sso_managed: sso.contains(&role.name),
-                id: role.id,
+                id: role.id.0,
                 name: role.name,
                 description: role.description,
                 is_default: role.is_default,
@@ -1757,7 +1774,11 @@ impl AccessGroupsApi {
     ) -> Result<ListAccessGroupGrantsResponse, WarpgateError> {
         admin.require(AdminPermission::AccessRolesAssign)?;
         let db = &admin.services().db;
-        if Role::Entity::find_by_id(id.0).one(db).await?.is_none() {
+        if Role::Entity::find_by_id(RoleId(id.0))
+            .one(db)
+            .await?
+            .is_none()
+        {
             return Ok(ListAccessGroupGrantsResponse::NotFound);
         }
         let mut grants = vec![];
@@ -1788,17 +1809,17 @@ impl AccessGroupsApi {
         admin.require(AdminPermission::AccessRolesAssign)?;
         let db = &admin.services().db;
         let body = body.0;
-        let Some(group) = Role::Entity::find_by_id(id.0).one(db).await? else {
+        let Some(group) = Role::Entity::find_by_id(RoleId(id.0)).one(db).await? else {
             return Ok(ChangeAccessGroupGrantResponse::NotFound);
         };
         let with_access = members_with_access(db, body.target_id, body.account_id, None).await?;
-        let gaining: Vec<String> = members_of(db, group.id)
+        let gaining: Vec<String> = members_of(db, group.id.0)
             .await?
             .into_iter()
             .filter(|(user_id, _)| !with_access.contains(user_id))
             .map(|(_, username)| username)
             .collect();
-        let target_name = Target::Entity::find_by_id(body.target_id)
+        let target_name = Target::Entity::find_by_id(TargetId(body.target_id))
             .one(db)
             .await?
             .map(|target| target.name)
@@ -1828,10 +1849,10 @@ impl AccessGroupsApi {
         }
         let grant = match access_groups::add_grant(
             db,
-            group.id,
+            group.id.0,
             body.target_id,
             body.account_id,
-            Some(admin.auth.user_id()),
+            Some(admin.auth.user_id().0),
         )
         .await
         {
@@ -1851,14 +1872,14 @@ impl AccessGroupsApi {
         };
         AuditEvent::AccessGroupGrantChanged {
             action: "added".into(),
-            group_id: group.id,
+            group_id: group.id.0,
             group_name: group.name.clone(),
             target_id: grant.target_id,
             target_name,
             account,
             account_id: grant.target_account_id,
             affected_users: gaining.join(", "),
-            actor_user_id: admin.auth.user_id(),
+            actor_user_id: admin.auth.user_id().0,
         }
         .emit();
         Ok(ChangeAccessGroupGrantResponse::Ok(Json(
@@ -1889,13 +1910,13 @@ impl AccessGroupsApi {
         let services = admin.services();
         let db = &services.db;
         let dry_run = dry_run.0.unwrap_or(false);
-        let Some(group) = Role::Entity::find_by_id(id.0).one(db).await? else {
+        let Some(group) = Role::Entity::find_by_id(RoleId(id.0)).one(db).await? else {
             return Ok(ChangeAccessGroupGrantResponse::NotFound);
         };
         let Some(grant) = AccessGroupGrant::Entity::find_by_id(grant_id.0)
             .one(db)
             .await?
-            .filter(|grant| grant.role_id == group.id)
+            .filter(|grant| grant.role_id == group.id.0)
         else {
             return Ok(ChangeAccessGroupGrantResponse::NotFound);
         };
@@ -1908,7 +1929,7 @@ impl AccessGroupsApi {
                 .into_iter()
                 .filter(|user_id| !kept.contains(user_id))
                 .collect();
-        let losing: Vec<(Uuid, String)> = members_of(db, group.id)
+        let losing: Vec<(Uuid, String)> = members_of(db, group.id.0)
             .await?
             .into_iter()
             .filter(|(user_id, _)| through_grant.contains(user_id))
@@ -1934,14 +1955,14 @@ impl AccessGroupsApi {
             access_groups::remove_grant(db, grant.id).await?;
             AuditEvent::AccessGroupGrantChanged {
                 action: "removed".into(),
-                group_id: group.id,
+                group_id: group.id.0,
                 group_name: group.name.clone(),
                 target_id: grant.target_id,
                 target_name: view.target_name.clone(),
                 account: view.account.clone().unwrap_or_default(),
                 account_id: grant.target_account_id,
                 affected_users: affected_users.join(", "),
-                actor_user_id: admin.auth.user_id(),
+                actor_user_id: admin.auth.user_id().0,
             }
             .emit();
             end_sessions(services, losing.iter().map(|(id, _)| *id), grant.target_id).await;
@@ -1978,12 +1999,16 @@ impl AccessGroupsApi {
         else {
             return Ok(ExclusionResponse::NotFound);
         };
-        let Some(user) = User::Entity::find_by_id(body.user_id).one(db).await? else {
+        let Some(user) = User::Entity::find_by_id(UserId(body.user_id))
+            .one(db)
+            .await?
+        else {
             return Ok(ExclusionResponse::NotFound);
         };
-        let actor = admin.auth.user_id();
+        let actor = admin.auth.user_id().0;
         if let Err(error) =
-            access_groups::exclude_member(db, &grant, user.id, body.note.trim(), Some(actor)).await
+            access_groups::exclude_member(db, &grant, user.id.0, body.note.trim(), Some(actor))
+                .await
         {
             return match error {
                 ResourceError::RoleAlreadyAssigned => Ok(ExclusionResponse::Conflict(Json(
@@ -1992,7 +2017,7 @@ impl AccessGroupsApi {
                 error => Err(error.into()),
             };
         }
-        let group_name = Role::Entity::find_by_id(grant.role_id)
+        let group_name = Role::Entity::find_by_id(RoleId(grant.role_id))
             .one(db)
             .await?
             .map(|role| role.name)
@@ -2002,7 +2027,7 @@ impl AccessGroupsApi {
         AuditEvent::AccessAssignmentChanged {
             action: "excluded".into(),
             assignment_id: None,
-            user_id: user.id,
+            user_id: user.id.0,
             username: user.username.clone(),
             target_id: grant.target_id,
             target_name: view.target_name.clone(),
@@ -2014,12 +2039,12 @@ impl AccessGroupsApi {
             actor_user_id: Some(actor),
         }
         .emit();
-        end_sessions(services, [user.id], grant.target_id).await;
+        end_sessions(services, [user.id.0], grant.target_id).await;
         let lookup = Lookup::load(db).await?;
         let effective = effective_assignments(
             db,
             AssignmentFilter {
-                user_id: Some(user.id),
+                user_id: Some(user.id.0),
                 target_id: Some(grant.target_id),
                 group_id: Some(grant.role_id),
                 ..Default::default()
@@ -2055,7 +2080,7 @@ impl AccessGroupsApi {
             Err(error) => return Err(error.into()),
         };
         let lookup = Lookup::load(db).await?;
-        let group_name = Role::Entity::find_by_id(exclusion.role_id)
+        let group_name = Role::Entity::find_by_id(RoleId(exclusion.role_id))
             .one(db)
             .await?
             .map(|role| role.name)
@@ -2080,7 +2105,7 @@ impl AccessGroupsApi {
             source: format!("group {group_name}"),
             previous_state: "excluded for this user".into(),
             new_state: "granted by the group".into(),
-            actor_user_id: Some(admin.auth.user_id()),
+            actor_user_id: Some(admin.auth.user_id().0),
         }
         .emit();
         Ok(ExclusionResponse::Removed)
@@ -2202,7 +2227,7 @@ async fn review_context(
         .all(db)
         .await?
         .into_iter()
-        .map(|role| (role.id, role.name))
+        .map(|role| (role.id.0, role.name))
         .collect();
     let sso = sso_managed_roles(&*services.config.lock().await);
     Ok((lookup, groups, sso))
@@ -2276,7 +2301,7 @@ impl MigrationReviewApi {
                 "The item names no target.".into(),
             )));
         };
-        let actor = admin.auth.user_id();
+        let actor = admin.auth.user_id().0;
         let resolution = match (review.user_id, review.role_id) {
             (Some(user_id), _) => {
                 match create_direct(
@@ -2312,7 +2337,7 @@ impl MigrationReviewApi {
                 .await
                 {
                     Ok(grant) => {
-                        let group_name = Role::Entity::find_by_id(group_id)
+                        let group_name = Role::Entity::find_by_id(RoleId(group_id))
                             .one(db)
                             .await?
                             .map(|role| role.name)
@@ -2322,7 +2347,7 @@ impl MigrationReviewApi {
                             group_id,
                             group_name,
                             target_id,
-                            target_name: Target::Entity::find_by_id(target_id)
+                            target_name: Target::Entity::find_by_id(TargetId(target_id))
                                 .one(db)
                                 .await?
                                 .map(|target| target.name)
@@ -2395,7 +2420,7 @@ impl MigrationReviewApi {
                 "This item was already decided.".into(),
             )));
         }
-        let actor = admin.auth.user_id();
+        let actor = admin.auth.user_id().0;
         let note = body.note.trim();
         let resolution = if note.is_empty() {
             "Rejected: grants nothing.".to_owned()

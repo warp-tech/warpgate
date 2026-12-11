@@ -15,6 +15,7 @@
      * Health, TLS, Last used and Sessions. See IMPLEMENTATION-NOTES D7.
      */
     import { api, type Target, type TargetGroup } from 'admin/lib/api'
+    import ManagedIcon from 'admin/lib/ManagedIcon.svelte'
     import { autosave } from 'common/autosave'
     import { stringifyError } from 'common/errors'
     import ProtocolLabel from 'common/ProtocolLabel.svelte'
@@ -213,7 +214,10 @@
         {/snippet}
 
         {#snippet row(target)}
-            <td class="wg-mono">{target.name}</td>
+            <td class="wg-mono">
+                {target.name}
+                <ManagedIcon provider={target.provider} />
+            </td>
             <td class="wg-mono muted">{addressOf(target)}</td>
             <td>
                 <ProtocolLabel protocol={target.options.kind}>

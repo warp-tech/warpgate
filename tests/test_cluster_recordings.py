@@ -114,10 +114,10 @@ class Test:
         timeout,
         wg_c_ed25519_pubkey,
     ):
-        # Two nodes on one database (which also carries the auto-generated
-        # cluster token). Node A owns the session and alone holds the
-        # in-progress recording file; node B must proxy live reads to A.
-        node_a = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        # Two nodes on one database, where each registers the SPKI pin of its
+        # TLS identity for peer mTLS. Node A owns the session and alone holds
+        # the in-progress recording file; node B must proxy live reads to A.
+        node_a = processes.start_wg()
         wait_port(node_a.http_port, recv=False)
         node_b = processes.start_wg(share_with=node_a)
         wait_port(node_b.http_port, recv=False)

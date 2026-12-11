@@ -20,6 +20,7 @@
         type BootstrapThemeColor,
         type TargetGroup,
     } from 'admin/lib/api'
+    import ManagedObjectStatus from 'admin/lib/ManagedObjectStatus.svelte'
     import { adminPermissions } from 'admin/lib/store'
     import { stringifyError } from 'common/errors'
     import GroupColorIcon from 'common/GroupColorIcon.svelte'
@@ -86,6 +87,10 @@
         }
     }
 
+    async function release() {
+        group = await api.releaseTargetGroup({ id: groupId })
+    }
+
     async function confirmRemove() {
         try {
             await api.deleteTargetGroup({ id: groupId })
@@ -112,6 +117,7 @@
                 <div>
                     <h1>{g.name}</h1>
                     <p class="wg-page-lede">Target group</p>
+                    <ManagedObjectStatus provider={g.provider} {release} />
                 </div>
             </div>
 
@@ -122,51 +128,54 @@
                     update()
                 }}
             >
-                <Input
-                    label="Name"
-                    required
-                    disabled={saving}
-                    bind:value={name}
-                />
+                <fieldset class="wg-managed-fields" disabled={!!g.provider}>
+                    <Input
+                        label="Name"
+                        required
+                        disabled={saving}
+                        bind:value={name}
+                    />
 
-                <Textarea
-                    label="Description"
-                    rows={3}
-                    mono={false}
-                    spellcheck
-                    disabled={saving}
-                    bind:value={description}
-                />
+                    <Textarea
+                        label="Description"
+                        rows={3}
+                        mono={false}
+                        spellcheck
+                        disabled={saving}
+                        bind:value={description}
+                    />
 
-                <fieldset class="colors">
-                    <legend>Colour</legend>
-                    <p class="hint">
-                        Optional, for visual organisation in lists.
-                    </p>
-                    <div class="swatches">
-                        {#each VALID_CHOICES as value (value)}
-                            <label
-                                class="swatch"
-                                class:swatch-on={color === value}
-                            >
-                                <input
-                                    type="radio"
-                                    name="group-color"
-                                    disabled={saving}
-                                    checked={color === value}
-                                    onchange={() => (color = value)}
+                    <fieldset class="colors">
+                        <legend>Colour</legend>
+                        <p class="hint">
+                            Optional, for visual organisation in lists.
+                        </p>
+                        <div class="swatches">
+                            {#each VALID_CHOICES as value (value)}
+                                <label
+                                    class="swatch"
+                                    class:swatch-on={color === value}
                                 >
-                                <GroupColorIcon color={value} />
-                                <span>{value || 'None'}</span>
-                            </label>
-                        {/each}
-                    </div>
+                                    <input
+                                        type="radio"
+                                        name="group-color"
+                                        disabled={saving}
+                                        checked={color === value}
+                                        onchange={() => (color = value)}
+                                    >
+                                    <GroupColorIcon color={value} />
+                                    <span>{value || 'None'}</span>
+                                </label>
+                            {/each}
+                        </div>
+                    </fieldset>
                 </fieldset>
 
                 <div class="actions">
                     <Button
                         variant="destructive"
-                        disabled={!$adminPermissions.targetsDelete}
+                        disabled={!$adminPermissions.targetsDelete ||
+                            !!g.provider}
                         onclick={() => (removing = true)}
                     >
                         Remove
@@ -174,7 +183,8 @@
                     <Button
                         variant="primary"
                         type="submit"
-                        disabled={!$adminPermissions.targetsEdit}
+                        disabled={!$adminPermissions.targetsEdit ||
+                            !!g.provider}
                         click={update}
                     >
                         Update

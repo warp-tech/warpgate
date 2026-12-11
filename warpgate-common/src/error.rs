@@ -10,6 +10,15 @@ use warpgate_tls::RustlsSetupError;
 
 use crate::{AdminPermission, SecretError};
 
+/// The reason that login protection refused a login
+#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginRefusal {
+    #[error("the address is blocked")]
+    IpBlocked,
+    #[error("the account is locked")]
+    UserLocked,
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum WarpgateError {
     #[error("database error: {0}")]
@@ -24,8 +33,8 @@ pub enum WarpgateError {
     Other(Box<dyn Error + Send + Sync>),
     #[error("user {0} not found")]
     UserNotFound(String),
-    #[error("user {0} already exists")]
-    UserAlreadyExists(String),
+    #[error("name already exists")]
+    NameTaken,
     #[error("role {0} not found")]
     RoleNotFound(String),
     #[error("failed to parse URL: {0}")]
@@ -45,6 +54,10 @@ pub enum WarpgateError {
     /// A request that passed schema validation but is still not acceptable
     #[error("{0}")]
     InvalidRequest(String),
+    #[error("request body too large")]
+    RequestBodyTooLarge,
+    #[error("timed out reading the request body")]
+    RequestBodyTimeout,
     /// Somebody called WarpgateServerHandle::set_user_info twice
     #[error("user session is already attributed to another user")]
     UserSessionAlreadyAttributed,
@@ -84,6 +97,8 @@ pub enum WarpgateError {
     Aws(Box<dyn Error + Send + Sync>),
     #[error("IP address {0} is not in the allowed range for user {1}")]
     IpAddrNotAllowed(String, String),
+    #[error("login refused: {0}")]
+    LoginRefused(LoginRefusal),
     #[error("could not parse IP network address: {0}")]
     InvalidNetworkAddress(String),
     #[error("session limit reached")]
@@ -128,7 +143,7 @@ impl UserFacingReason for WarpgateError {
             | Self::InvalidTarget
             | Self::InvalidCredentialType
             | Self::UserNotFound(_)
-            | Self::UserAlreadyExists(_)
+            | Self::NameTaken
             | Self::SessionNotApproved
             | Self::AccessPolicyDenied(_)
             | Self::UserSessionAlreadyAttributed
@@ -137,12 +152,15 @@ impl UserFacingReason for WarpgateError {
             | Self::NoAdminPermission(_)
             | Self::TargetUserOutranksAdmin
             | Self::IpAddrNotAllowed(..)
+            | Self::LoginRefused(_)
             | Self::InvalidNetworkAddress(_)
             | Self::SessionLimitReached
             | Self::RateLimiterInvalidQuota(_)
             | Self::ExternalHostUnknown
             | Self::NoHostInUrl
             | Self::InvalidRequest(_)
+            | Self::RequestBodyTooLarge
+            | Self::RequestBodyTimeout
             | Self::SessionEnd => self.to_string(),
 
             Self::Sso(e) => e.user_facing_reason(),
@@ -194,7 +212,7 @@ impl UserFacingReason for SsoError {
             | Self::Signing(_)
             | Self::Jwt(_)
             | Self::SignatureVerification(_) => "SSO token verification failed".into(),
-            Self::Reqwest(_) | Self::Io(_) => "SSO provider request failed".into(),
+            Self::Reqwest(_) | Self::Io(_) | Self::Tls(_) => "SSO provider request failed".into(),
             Self::GoogleDirectory(_) => "Google Directory API error".into(),
         }
     }
@@ -225,9 +243,12 @@ impl ResponseError for WarpgateError {
             Self::InvalidTicket(_)
             | Self::UserNotFound(_)
             | Self::RoleNotFound(_)
-            | Self::IpAddrNotAllowed(..) => poem::http::StatusCode::UNAUTHORIZED,
-            Self::UserAlreadyExists(_) => poem::http::StatusCode::CONFLICT,
+            | Self::IpAddrNotAllowed(..)
+            | Self::LoginRefused(_) => poem::http::StatusCode::UNAUTHORIZED,
+            Self::NameTaken => poem::http::StatusCode::CONFLICT,
             Self::InvalidRequest(_) => poem::http::StatusCode::BAD_REQUEST,
+            Self::RequestBodyTooLarge => poem::http::StatusCode::PAYLOAD_TOO_LARGE,
+            Self::RequestBodyTimeout => poem::http::StatusCode::REQUEST_TIMEOUT,
             Self::NoAdminAccess | Self::NoAdminPermission(_) | Self::TargetUserOutranksAdmin => {
                 poem::http::StatusCode::FORBIDDEN
             }

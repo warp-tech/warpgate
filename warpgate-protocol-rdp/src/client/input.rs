@@ -55,8 +55,8 @@ const WHEEL_UNITS_PER_NOTCH: i16 = 120;
 
 /// Append the IronRDP operations for one input event. Events RDP has no equivalent for
 /// (clipboard, refresh) produce nothing.
-pub fn translate(input: DesktopInput, ops: &mut Vec<Operation>) {
-    match input {
+pub fn translate(input: &DesktopInput, ops: &mut Vec<Operation>) {
+    match *input {
         DesktopInput::Pointer { x, y, buttons } => {
             ops.push(Operation::MouseMove(MousePosition { x, y }));
             // Reconcile button state from the bitmask (bit0=left, bit1=middle, bit2=right).
@@ -211,7 +211,7 @@ mod tests {
     fn translate_key(keysym: Option<u32>, scancode: Option<KeyPosition>) -> Vec<Operation> {
         let mut ops = vec![];
         translate(
-            DesktopInput::Key {
+            &DesktopInput::Key {
                 keysym,
                 scancode,
                 down: true,

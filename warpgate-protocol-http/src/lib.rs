@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 pub mod api;
 mod approval_gate;
 mod catchall;
@@ -21,25 +22,25 @@ use futures::future::BoxFuture;
 use http::HeaderValue;
 use poem::endpoint::{EmbeddedFileEndpoint, EmbeddedFilesEndpoint};
 use poem::middleware::SetHeader;
-use poem::session::ServerSession;
+use poem::session::{ServerSession, Session};
 use poem::web::Data;
 use poem::{Endpoint, EndpointExt, FromRequest, IntoEndpoint, IntoResponse, Route, Server};
 use poem_openapi::OpenApiService;
 use tokio::sync::Mutex;
 use tracing::{Instrument, warn};
 use warpgate_admin::admin_api_app;
-use warpgate_common::ListenEndpoint;
-use warpgate_common::helpers::proxy_protocol::MaybeProxyProtocolAcceptor;
 use warpgate_common::version::warpgate_version;
+use warpgate_common::{ListenEndpoint, Protocol};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
-use warpgate_common_http::cluster_tls::{ClusterTlsConfigs, cluster_aware_tls_acceptor};
+use warpgate_common_http::cluster_tls::{ClusterAwareTlsConfigs, cluster_aware_tls_acceptor};
 use warpgate_common_http::errors::render_errors;
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_common_http::logging::{
     get_client_ip, log_request_error, log_request_result, span_for_request,
 };
 use warpgate_common_http::{
-    WARPGATE_PLAYGROUND_CSP, cluster_peer_extension, warpgate_csp_with_connect_src,
+    HTTP2_MAX_CONCURRENT_STREAMS_PER_CONN, WARPGATE_PLAYGROUND_CSP, cluster_peer_extension,
+    tls_connection_info_extension, warpgate_csp_with_connect_src,
 };
 use warpgate_core::{ProtocolServer, Services};
 use warpgate_db_entities::Parameters::RecordingsStorageConfig;
@@ -52,11 +53,15 @@ use warpgate_web_ssh::api::ws_handler as ssh_web_client_ws_handler;
 
 use crate::api::common::forward_ws_to_session_owner;
 use crate::client_cache::HttpClientCache;
-use crate::common::{endpoint_auth, page_auth};
-use crate::middleware::{CookieHostMiddleware, SecurityHeadersMiddleware, TicketMiddleware};
+use crate::common::{SessionExt, endpoint_auth, page_auth};
+use crate::middleware::{
+    CookieHostMiddleware, SecurityHeadersMiddleware, TicketMiddleware, limit_request_body,
+};
 use crate::session::SessionStore;
-use crate::session_handle::warpgate_server_handle_for_request;
 use crate::session_storage::SharedSessionStorage;
+
+/// Where the admin API sits under `/@warpgate`
+const ADMIN_API_MOUNT: &str = "/admin/api";
 
 pub struct HTTPProtocolServer {
     services: Services,
@@ -74,12 +79,11 @@ impl HTTPProtocolServer {
 /// recordings are on disk (or the config can't be read). Read live so a storage
 /// config change takes effect on the next admin page load.
 async fn recordings_storage_browser_origin(ctx: &UnauthenticatedRequestContext) -> Option<String> {
-    match ctx
-        .parameters()
-        .await
-        .ok()?
+    let parameters = ctx.parameters().await.ok()?;
+    match parameters
         .recordings_storage_config()
         .ok()?
+        .for_connection(&parameters.post_quantum_policy())
     {
         // Streaming through Warpgate keeps the fetch same-origin, so storage
         // only needs allow-listing when the browser is redirected to it.
@@ -103,8 +107,13 @@ impl ProtocolServer for HTTPProtocolServer {
         }
         // Public certificates by SNI; the cluster identity (with mandatory
         // client auth) under its own SNI name
-        let tls_configs = ClusterTlsConfigs::new(tls, &self.services.cluster.tls_identity)
-            .context("rustls setup")?;
+        let tls_configs = ClusterAwareTlsConfigs::new(
+            tls,
+            &self.services.cluster.tls_identity,
+            self.services
+                .post_quantum_required_for_clients(Protocol::Http),
+        )
+        .context("rustls setup")?;
 
         let session_storage = SharedSessionStorage::new(self.services.db.clone());
         let session_store = SessionStore::new();
@@ -204,7 +213,7 @@ impl ProtocolServer for HTTPProtocolServer {
                     EmbeddedFilesEndpoint::<Assets>::new().with(cache_static()),
                 )
                 .nest(
-                    "/admin/api",
+                    ADMIN_API_MOUNT,
                     endpoint_auth(admin_api_app).with(cache_bust()),
                 )
                 .at(
@@ -233,6 +242,10 @@ impl ProtocolServer for HTTPProtocolServer {
                 )
                 .at("/api/logo", poem::get(api::logo::api_get_logo))
                 .at(
+                    api::gitops_webhook::PATH,
+                    poem::post(api::gitops_webhook::api_post_gitops_webhook),
+                )
+                .at(
                     "/api/auth/web-auth-requests/stream",
                     endpoint_auth(api::auth::api_get_web_auth_requests_stream),
                 )
@@ -247,8 +260,15 @@ impl ProtocolServer for HTTPProtocolServer {
                 .at(
                     "",
                     EmbeddedFileEndpoint::<Assets>::new("src/gateway/index.html")
-                        .with(cache_bust()),
+                        .with(cache_bust())
+                        // #/authorize-terminal hands its token to a client
+                        // listening on the loopback address.
+                        .with(SetHeader::new().overriding(
+                            http::header::CONTENT_SECURITY_POLICY,
+                            warpgate_csp_with_connect_src(Some("http://127.0.0.1:*")),
+                        )),
                 )
+                .around(limit_request_body)
                 .around({
                     let services = services;
                     move |ep, req| {
@@ -294,14 +314,12 @@ impl ProtocolServer for HTTPProtocolServer {
                     .clone();
 
                 let req = { sm.lock().await.process_request(req).await? };
-                let handle = warpgate_server_handle_for_request(&req).await.ok();
-                let span = match handle {
-                    Some(ref handle) => {
-                        let handle = handle.lock().await;
-                        span_for_request(&req, ctx.services(), Some(&*handle)).await?
-                    }
-                    None => span_for_request(&req, ctx.services(), None).await?,
-                };
+                // The user joins in `inject_request_authorization`, which can
+                // still reject the cookie
+                let session_id = <&Session>::from_request_without_body(&req)
+                    .await?
+                    .get_session_id();
+                let span = span_for_request(&req, ctx.services(), session_id, None).await;
 
                 ep.call(req).instrument(span).await
             })
@@ -316,6 +334,7 @@ impl ProtocolServer for HTTPProtocolServer {
             ))
             .with(CookieHostMiddleware::new(base_cookie_domain))
             .with(cluster_peer_extension())
+            .with(tls_connection_info_extension())
             .data(UnauthenticatedRequestContext::new(self.services.clone()).await)
             .data(http_client_cache.clone())
             .data(session_store.clone())
@@ -347,13 +366,17 @@ impl ProtocolServer for HTTPProtocolServer {
         // returned future drives the accept loop (errors there restart the listener).
         let acceptor = address.poem_acceptor().await?;
         let acceptor = cluster_aware_tls_acceptor(
-            MaybeProxyProtocolAcceptor::new(acceptor, proxy_protocol),
+            acceptor,
+            proxy_protocol,
             tls_configs,
             self.services.cluster.clone(),
         );
 
         Ok(async move {
-            Server::new_with_acceptor(acceptor).run(app).await?;
+            Server::new_with_acceptor(acceptor)
+                .http2_max_concurrent_streams(HTTP2_MAX_CONCURRENT_STREAMS_PER_CONN)
+                .run(app)
+                .await?;
             Ok(())
         }
         .boxed())

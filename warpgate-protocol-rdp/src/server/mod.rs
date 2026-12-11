@@ -29,16 +29,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, DuplexStream};
 use tokio::sync::mpsc::{Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel};
 use tokio::sync::oneshot;
-use tokio::time::{Instant, sleep, timeout, timeout_at};
+use tokio::time::{Instant, sleep, timeout};
 use tracing::{Instrument, debug, error, info, info_span, warn};
 use warpgate_common::helpers::net::accept_loop;
-use warpgate_common::{ListenEndpoint, TargetRdpOptions, WarpgateError};
+use warpgate_common::{ListenEndpoint, Protocol, TargetRdpOptions, WarpgateError};
 use warpgate_core::access_control::ConnectingUser;
 use warpgate_core::rdp_account::{
     AuthorizedSignIn, SignInAnswer, SignInError, SignInKind, SignInPlan, Zeroizing, plan_sign_in,
@@ -51,6 +51,7 @@ use warpgate_core::{
 };
 use warpgate_db_entities::Parameters;
 use warpgate_desktop_ui::{AccountKind, DEFAULT_SCREEN_H, DEFAULT_SCREEN_W};
+use warpgate_tls::{PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey};
 
 use crate::PROTOCOL_NAME;
 use crate::session_handle::RdpSessionHandle;
@@ -93,8 +94,6 @@ const RELAY_WRITE_BYTES: usize = 64 * 1024;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const VIEWER_UNSENT_BYTES: u32 = 256 * 1024;
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
-
 /// How long the viewer's connection stays open once the session has ended, for the RDP
 /// server's last PDUs to reach the viewer and the viewer to hang up. Generous: a viewer
 /// that has them disconnects within a round trip.
@@ -109,7 +108,6 @@ const SIGN_IN_PASSWORD_REUSE_WINDOW: Duration = Duration::from_secs(300);
 /// or locked account, or none assigned, say) before the viewer is disconnected, for the
 /// viewer to read it.
 const FINAL_ERROR_HOLD: Duration = Duration::from_secs(6);
-
 /// Handles to the connected target-side RDP client, kept once authentication succeeds.
 struct BackendBridge {
     input_tx: Sender<DesktopInput>,
@@ -139,9 +137,12 @@ pub async fn bind_server(
     services: Services,
     address: ListenEndpoint,
     proxy_protocol: bool,
-    cert_pem: String,
-    key_pem: String,
+    certificate_and_key: TlsCertificateAndPrivateKey,
 ) -> Result<BoxFuture<'static, Result<()>>> {
+    let tls = PostQuantumPreferringServerConfig::with_single_certificate(
+        certificate_and_key,
+        services.post_quantum_required_for_clients(Protocol::Rdp),
+    )?;
     let listener = address.tcp_accept_stream().await?;
 
     Ok(async move {
@@ -149,11 +150,11 @@ pub async fn bind_server(
             "RDP connection",
             listener,
             proxy_protocol,
-            move |stream, remote_address| {
+            services.login_protection.clone(),
+            move |stream, remote_address, pre_auth| {
                 limit_unsent_bytes(&stream);
                 let services = services.clone();
-                let cert_pem = cert_pem.clone();
-                let key_pem = key_pem.clone();
+                let tls = tls.clone();
                 async move {
                     let (session_handle, mut abort_rx) = RdpSessionHandle::new();
 
@@ -165,6 +166,7 @@ pub async fn bind_server(
                             handle: Box::new(session_handle),
                         },
                         stream,
+                        pre_auth,
                     )
                     .await
                     .context("registering session")?;
@@ -181,8 +183,7 @@ pub async fn bind_server(
                             server_handle.clone(),
                             viewer_stream,
                             remote_address,
-                            cert_pem,
-                            key_pem,
+                            tls,
                         ).instrument(span.clone()) => span.in_scope(|| match result {
                             Ok(()) => info!("Session ended"),
                             Err(error) => error!(%error, "Session failed"),
@@ -220,8 +221,7 @@ async fn handle_connection(
     server_handle: Arc<tokio::sync::Mutex<WarpgateServerHandle>>,
     viewer: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     remote_address: SocketAddr,
-    cert_pem: String,
-    key_pem: String,
+    tls: PostQuantumPreferringServerConfig,
 ) -> Result<()> {
     // Warpgate owns the viewer socket and the session; `rdp` runs the RDP server state
     // machine over it and terminates TLS toward the viewer.
@@ -239,8 +239,7 @@ async fn handle_connection(
     let keyboard_layout = Arc::new(AtomicU32::new(0));
     let rdp_done = rdp::run_on_thread(
         server_side,
-        cert_pem,
-        key_pem,
+        tls,
         (DEFAULT_SCREEN_W, DEFAULT_SCREEN_H),
         server_out_tx,
         server_in_rx,
@@ -376,19 +375,8 @@ async fn control_loop(
         height: DEFAULT_SCREEN_H,
     };
 
-    let handshake_deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-
     loop {
-        // Bound the wait only until the target is dialed; once `backend` is set the
-        // established proxy session runs without a time limit.
-        let event = if backend.is_some() {
-            events.recv().await
-        } else {
-            timeout_at(handshake_deadline, events.recv())
-                .await
-                .map_err(|_| anyhow!("RDP pre-authorization handshake timed out"))?
-        };
-        let Some(event) = event else {
+        let Some(event) = events.recv().await else {
             break;
         };
         let input = match event {
@@ -844,6 +832,7 @@ async fn acknowledge_banner(
 /// Connect to target (idempotent) and wait for approval if needed
 ///
 /// Returns `false` if an approval is denied
+#[allow(clippy::too_many_arguments)]
 async fn dial_if_pending(
     backend: &mut Option<BackendBridge>,
     pending: &mut Option<PendingDial>,
@@ -867,10 +856,10 @@ async fn dial_if_pending(
             plan_sign_in(
                 &viewer.services.db,
                 ConnectingUser {
-                    id: user_info.id,
+                    id: user_info.id.0,
                     username: &user_info.username,
                 },
-                target.id,
+                target.id.0,
                 &target.name,
                 authorization.ticket_id().is_some(),
             )
@@ -1058,7 +1047,7 @@ async fn ask_account_password(
     let db = &viewer.services.db;
     let user_info = admitted.user_info();
     let user = ConnectingUser {
-        id: user_info.id,
+        id: user_info.id.0,
         username: &user_info.username,
     };
     let via_ticket = admitted.ticket_id().is_some();
@@ -1116,7 +1105,7 @@ async fn ask_account_password(
             verify_sign_in(
                 db,
                 user,
-                target.id,
+                target.id.0,
                 &target.name,
                 via_ticket,
                 SignInAnswer {
@@ -1315,18 +1304,34 @@ mod rejection_tests {
         ErrorInfo, ProtocolIndependentCode, ServerSetErrorInfoPdu,
     };
     use ironrdp_tokio::TokioFramed;
-    use ironrdp_tokio::reqwest::ReqwestNetworkClient;
     use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::mpsc;
     use tokio::time::timeout;
     use warpgate_common::RdpTlsSecurity;
+    use warpgate_tls::{
+        PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey, TlsCertificateBundle,
+        TlsCryptoLevel, TlsPrivateKey,
+    };
 
     use super::protocol::{AuthVerdict, Event, Input, Refusal};
     use super::rdp::run_on_thread;
-    use crate::client::{test_connector_config, upgrade_tls};
+    use crate::client::{test_connector_config, test_network_client, upgrade_tls};
 
     const DEADLINE: Duration = Duration::from_secs(30);
+
+    /// The server's TLS configuration for a self-signed certificate.
+    fn server_tls(cert_pem: &str, key_pem: &str) -> PostQuantumPreferringServerConfig {
+        PostQuantumPreferringServerConfig::with_single_certificate(
+            TlsCertificateAndPrivateKey {
+                certificate: TlsCertificateBundle::from_bytes(cert_pem.as_bytes().to_vec())
+                    .unwrap(),
+                private_key: TlsPrivateKey::from_bytes(key_pem.as_bytes().to_vec()).unwrap(),
+            },
+            || Box::pin(async { Ok(false) }),
+        )
+        .unwrap()
+    }
 
     /// A stream that keeps a copy of everything read from it.
     struct Recorder<S> {
@@ -1463,8 +1468,7 @@ mod rejection_tests {
         let (_in_tx, in_rx) = mpsc::channel(16);
         let server_done = run_on_thread(
             server_tcp,
-            cert_pem,
-            key_pem,
+            server_tls(&cert_pem, &key_pem),
             (1024, 768),
             out_tx,
             in_rx,
@@ -1498,6 +1502,7 @@ mod rejection_tests {
             "localhost".to_owned(),
             false,
             RdpTlsSecurity::Tls12,
+            TlsCryptoLevel::Normal,
         )
         .await
         .unwrap();
@@ -1513,7 +1518,7 @@ mod rejection_tests {
                 upgraded,
                 connector,
                 &mut framed,
-                &mut ReqwestNetworkClient::new(),
+                &mut test_network_client(),
                 "localhost".into(),
                 server_public_key,
                 None,
@@ -1575,8 +1580,7 @@ mod rejection_tests {
         let (in_tx, in_rx) = mpsc::channel(16);
         let server_done = run_on_thread(
             server_tcp,
-            cert_pem,
-            key_pem,
+            server_tls(&cert_pem, &key_pem),
             (1024, 768),
             out_tx,
             in_rx,
@@ -1611,6 +1615,7 @@ mod rejection_tests {
             "localhost".to_owned(),
             false,
             RdpTlsSecurity::Tls12,
+            TlsCryptoLevel::Normal,
         )
         .await
         .unwrap();
@@ -1626,7 +1631,7 @@ mod rejection_tests {
                 upgraded,
                 connector,
                 &mut framed,
-                &mut ReqwestNetworkClient::new(),
+                &mut test_network_client(),
                 "localhost".into(),
                 server_public_key,
                 None,

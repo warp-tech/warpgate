@@ -26,7 +26,7 @@ use super::protocol::{ClientEvent, write_server_cut_text};
 /// Await `wait` while rendering hold UI, see [hold_while]
 pub(super) async fn render_while<W, F>(
     viewer_wr: &mut W,
-    events_rx: &mut mpsc::UnboundedReceiver<ClientEvent>,
+    events_rx: &mut mpsc::Receiver<ClientEvent>,
     render: &mut RenderState,
     wait: F,
     frame: impl Fn() -> HoldFrame<'static>,
@@ -48,7 +48,7 @@ const SPINNER_INTERVAL: Duration = Duration::from_millis(30);
 /// with any key or pointer button.
 pub(super) async fn show_banner<W>(
     viewer_wr: &mut W,
-    events_rx: &mut mpsc::UnboundedReceiver<ClientEvent>,
+    events_rx: &mut mpsc::Receiver<ClientEvent>,
     render: &mut RenderState,
     services: &Services,
 ) -> Result<()>
@@ -66,13 +66,17 @@ where
     loop {
         tokio::select! {
             event = events_rx.recv(), if !render.reader_done => {
+                let Some(event) = event else {
+                    render.note_event(None);
+                    bail!("VNC viewer disconnected while viewing banner");
+                };
                 let acknowledged = matches!(
                     event,
-                    Some(ClientEvent::Key { down: true, .. })
+                    ClientEvent::Key { down: true, .. }
                         // Any pressed button; a bare move (empty mask) isn't an acknowledgement.
-                        | Some(ClientEvent::Pointer { buttons: 1.., .. })
+                        | ClientEvent::Pointer { buttons: 1.., .. }
                 );
-                render.note_event(event.as_ref());
+                render.note_event(Some(&event));
                 if acknowledged {
                     return Ok(());
                 }
@@ -88,11 +92,10 @@ where
 /// the authenticated user once the auth state is fully accepted.
 pub(super) async fn collect_additional_credentials<W>(
     viewer_wr: &mut W,
-    events_rx: &mut mpsc::UnboundedReceiver<ClientEvent>,
+    events_rx: &mut mpsc::Receiver<ClientEvent>,
     render: &mut RenderState,
     services: &Services,
     state_id: UserSessionId,
-    username: &str,
     remote_ip: IpAddr,
 ) -> Result<AuthorizedIdentity>
 where
@@ -103,7 +106,6 @@ where
         services,
         state_id,
         crate::PROTOCOL_NAME,
-        username,
         remote_ip,
         &mut hold.input,
         &mut hold.painter,
@@ -126,7 +128,7 @@ struct VncHold<'a, W> {
 impl<'a, W> VncHold<'a, W> {
     fn new(
         viewer_wr: &'a mut W,
-        events_rx: &'a mut mpsc::UnboundedReceiver<ClientEvent>,
+        events_rx: &'a mut mpsc::Receiver<ClientEvent>,
         render: &RenderState,
     ) -> Self {
         let shared = Arc::new(Mutex::new(render.clone()));
@@ -151,7 +153,7 @@ impl<'a, W> VncHold<'a, W> {
 /// Reads VNC viewer input for the hold screen, mapping X11 keysyms to OTP actions and folding
 /// every other message into the shared [`RenderState`] via `note_event`.
 struct VncHoldInput<'a> {
-    events_rx: &'a mut mpsc::UnboundedReceiver<ClientEvent>,
+    events_rx: &'a mut mpsc::Receiver<ClientEvent>,
     render: Arc<Mutex<RenderState>>,
 }
 

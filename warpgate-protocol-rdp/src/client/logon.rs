@@ -19,10 +19,9 @@ use ironrdp_pdu::mcs::{SendDataIndicationCtx, decode_send_data_indication};
 use ironrdp_pdu::rdp::headers::{IoChannelPdu, ShareDataPdu, ShareDataPduType, decode_io_channel};
 use ironrdp_pdu::rdp::session_info::{InfoData, LogonInfoVersion1, LogonInfoVersion2};
 use tracing::{debug, info, warn};
-use uuid::Uuid;
-use warpgate_common::TargetSessionId;
-use warpgate_common::audit::AuditEvent;
+use warpgate_common::{TargetId, TargetSessionId, UserId};
 use warpgate_core::LogonState;
+use warpgate_core::logging::AuditEvent;
 use warpgate_core::rdp_account::LogonIdentity;
 
 /// What a Save Session Info PDU says about a logon.
@@ -130,11 +129,11 @@ impl std::fmt::Display for RefusedLogon {
 
 impl std::error::Error for RefusedLogon {}
 
-pub(crate) struct LogonWatcher {
+pub struct LogonWatcher {
     pub target_session_id: TargetSessionId,
-    pub target_id: Uuid,
+    pub target_id: TargetId,
     pub target_name: String,
-    pub user_id: Uuid,
+    pub user_id: UserId,
     pub username: String,
     pub sign_in: LogonState,
     /// The account the session must log on as. `None` for an interactive-logon target with
@@ -224,6 +223,7 @@ mod tests {
     };
     use ironrdp_pdu::rdp::session_info::{InfoType, LogonInfo, SaveSessionInfoPdu};
     use ironrdp_pdu::x224::X224;
+    use uuid::Uuid;
     use warpgate_core::rdp_account::WindowsAccount;
 
     use super::*;
@@ -271,9 +271,9 @@ mod tests {
     fn watcher(allowed: Option<LogonIdentity>) -> LogonWatcher {
         LogonWatcher {
             target_session_id: TargetSessionId(Uuid::nil()),
-            target_id: Uuid::nil(),
+            target_id: TargetId(Uuid::nil()),
             target_name: "server".into(),
-            user_id: Uuid::nil(),
+            user_id: UserId(Uuid::nil()),
             username: "alice".into(),
             sign_in: LogonState::at_logon_screen(),
             allowed,

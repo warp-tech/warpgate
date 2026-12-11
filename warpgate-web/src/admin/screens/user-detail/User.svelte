@@ -50,6 +50,7 @@
     import { toLocalISO } from 'common/helpers'
     import { stringifyError } from 'common/errors'
     import Loadable from 'common/Loadable.svelte'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import RateLimitInput from 'common/RateLimitInput.svelte'
     import { formatDistanceToNow } from 'date-fns'
     import { serverInfo } from 'gateway/lib/store'
@@ -481,6 +482,12 @@
                     </div>
                 {:else if active === 'admin-roles'}
                     <div class="panel">
+                        <OnboardingHint>
+                            Assigning an <em>Admin role</em>
+                            will give this user access to this admin area. The
+                            default <code>warpgate:admin</code> role gives full
+                            access, but you can create more limited roles.
+                        </OnboardingHint>
                         <ul class="role-list">
                             {#each allAdminRoles as role (role.id)}
                                 <li>

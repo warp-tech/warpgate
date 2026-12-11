@@ -37,17 +37,17 @@ use std::fmt;
 use sea_orm::{DatabaseConnection, EntityTrait};
 use tracing::{info, warn};
 use uuid::Uuid;
-use warpgate_common::MaybeSecretRef;
-use warpgate_common::audit::AuditEvent;
+use warpgate_common::{MaybeSecretRef, PostQuantumService, UserId};
 use warpgate_db_entities::TargetAccount::{
     DirectoryUsernameFormat, TargetAccountAuthMethod, TargetAccountKind,
 };
-use warpgate_db_entities::{LdapServer, User};
+use warpgate_db_entities::{LdapServer, Parameters, User};
 use warpgate_ldap::{LdapAuthOutcome, LdapBindRejection, LdapConfig, LdapUser};
 /// Re-exported for the protocol crates that take the password, so they wipe it the same way.
 pub use zeroize::{Zeroize, Zeroizing};
 
 use crate::access_control::{AccessError, AuthorizedAccount, ConnectingUser, connection_accounts};
+use crate::logging::AuditEvent;
 
 /// The longest password taken: what an RDP Client Info PDU carries, and more than Active
 /// Directory or Windows allow.
@@ -836,7 +836,7 @@ pub async fn reuse_sign_in_password(
     .filter(|choice| choice.kind == SignInKind::DomainAccount)
     .cloned()
     .ok_or(SignInError::PasswordNotReusable)?;
-    let user = User::Entity::find_by_id(plan.user_id)
+    let user = User::Entity::find_by_id(UserId(plan.user_id))
         .one(db)
         .await
         .map_err(DomainAccountError::from)?
@@ -949,7 +949,7 @@ async fn directory_of(
     db: &DatabaseConnection,
     user_id: Uuid,
 ) -> Result<(LdapConfig, Uuid), DomainAccountError> {
-    let user = User::Entity::find_by_id(user_id)
+    let user = User::Entity::find_by_id(UserId(user_id))
         .one(db)
         .await?
         .ok_or(DomainAccountError::NotLinked)?;
@@ -966,7 +966,11 @@ async fn directory_of(
             server.name
         )));
     }
-    let config = LdapConfig::try_from(&server)
+    let crypto_level = Parameters::Entity::post_quantum_policy(db)
+        .await?
+        .service_level(PostQuantumService::Ldap);
+    let config = server
+        .ldap_config(crypto_level)
         .map_err(|error| DomainAccountError::DirectoryUnavailable(error.to_string()))?;
     Ok((config, object_uuid))
 }
