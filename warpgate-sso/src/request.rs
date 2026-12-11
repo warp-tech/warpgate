@@ -311,7 +311,8 @@ mod tests {
             "roles_claim": "groups",
         }))
         .unwrap();
-        let client = crate::SsoClient::new(config, warpgate_tls::TlsCryptoLevel::default()).unwrap();
+        let client =
+            crate::SsoClient::new(config, warpgate_tls::TlsCryptoLevel::default()).unwrap();
 
         let response = super::map_sso_result(&client, result).await;
 
@@ -319,10 +320,7 @@ mod tests {
             response.verified_oidc_claims.issuer(),
             "https://idp.example.com"
         );
-        assert_eq!(
-            response.verified_oidc_claims.subject(),
-            "id-token-subject"
-        );
+        assert_eq!(response.verified_oidc_claims.subject(), "id-token-subject");
         assert_eq!(
             response.verified_oidc_claims.groups(),
             Some(["ops".to_string(), "ssh-users".to_string()].as_slice())

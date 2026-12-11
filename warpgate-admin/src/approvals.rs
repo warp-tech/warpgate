@@ -192,7 +192,9 @@ pub async fn resolve_pending_approval_with_oidc_claims(
     )
     .await?;
     if decided {
-        ctx.services().cluster.notify_global(ClusterNotification::SessionApprovalsChanged);
+        ctx.services()
+            .cluster
+            .notify_global(ClusterNotification::SessionApprovalsChanged);
     }
     Ok(decided)
 }
