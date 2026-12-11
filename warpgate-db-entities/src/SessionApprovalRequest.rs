@@ -489,6 +489,7 @@ pub async fn settle_request_as_owner(
 
 /// Atomically records a decision and its already-verified OIDC projection.
 /// Keeping this on the exact approval row makes the binding cluster-safe.
+#[allow(clippy::too_many_arguments)]
 pub async fn settle_request_with_oidc_claims(
     db: &DatabaseConnection,
     row: &Model,

@@ -69,11 +69,7 @@ pub enum WebClientAuthzenOutcome {
 
 /// Unconfigured HTTP retains its historical behavior. Every configured error,
 /// missing verified identity, denial, timeout, and transport error fails closed.
-pub async fn allows(
-    session: &Session,
-    ctx: &AuthenticatedRequestContext,
-    target: &Target,
-) -> bool {
+pub async fn allows(session: &Session, ctx: &AuthenticatedRequestContext, target: &Target) -> bool {
     allows_for_protocol(session, ctx, target, Protocol::Http).await
         != WebClientAuthzenOutcome::Denied
 }
@@ -161,8 +157,7 @@ async fn evaluate<S: AuthorizationDecisionService>(
 
     // Re-check the binding and token expiry at the actual allow point. This
     // also rejects a session projection changed during the PDP round trip.
-    Ok(fresh_subject(session, ctx)
-        .is_some_and(|fresh| fresh == (user_id, session_id, subject)))
+    Ok(fresh_subject(session, ctx).is_some_and(|fresh| fresh == (user_id, session_id, subject)))
 }
 
 /// Return the externally authorized target IDs for the exact browser identity
@@ -337,7 +332,11 @@ mod tests {
 
     #[test]
     fn config_is_separate_opt_in_and_malformed_configuration_fails_closed() {
-        assert!(AuthzenEnvConfig::parse(&ENV_KEYS, true, |_| None).unwrap().is_none());
+        assert!(
+            AuthzenEnvConfig::parse(&ENV_KEYS, true, |_| None)
+                .unwrap()
+                .is_none()
+        );
 
         let required = HashMap::from([(REQUIRED_ENV, "true".to_owned())]);
         assert!(matches!(
@@ -366,7 +365,9 @@ mod tests {
             (REQUIRED_ENV, "true".to_owned()),
         ]);
         assert!(matches!(
-            AuthzenEnvConfig::parse(&ENV_KEYS, true, |name| required_without_search.get(name).cloned()),
+            AuthzenEnvConfig::parse(&ENV_KEYS, true, |name| required_without_search
+                .get(name)
+                .cloned()),
             Err(AuthzenEnvConfigError::MissingSearchEndpoint)
         ));
 
@@ -434,14 +435,20 @@ mod tests {
             if let Some(value) = opt_in {
                 values.insert(ALLOW_INSECURE_HTTP_ENV, value.to_owned());
             }
-            assert!(AuthzenEnvConfig::parse(&ENV_KEYS, true, |name| values.get(name).cloned()).is_err());
+            assert!(
+                AuthzenEnvConfig::parse(&ENV_KEYS, true, |name| values.get(name).cloned()).is_err()
+            );
         }
         let values = HashMap::from([
             (ENDPOINT_ENV, "http://127.0.0.1/evaluation".to_owned()),
             (BEARER_ENV, "secret".to_owned()),
             (ALLOW_INSECURE_HTTP_ENV, "true".to_owned()),
         ]);
-        assert!(AuthzenEnvConfig::parse(&ENV_KEYS, true, |name| values.get(name).cloned()).unwrap().is_some());
+        assert!(
+            AuthzenEnvConfig::parse(&ENV_KEYS, true, |name| values.get(name).cloned())
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[cfg(unix)]

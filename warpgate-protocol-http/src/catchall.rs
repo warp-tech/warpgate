@@ -106,9 +106,7 @@ pub async fn catchall_endpoint(
     // an additional gate, immediately before either request can reach the
     // upstream (including a websocket upgrade).
     if !crate::authzen_admission::allows(session, &ctx, admitted.target()).await {
-        return Err(poem::Error::from_status(
-            poem::http::StatusCode::FORBIDDEN,
-        ));
+        return Err(poem::Error::from_status(poem::http::StatusCode::FORBIDDEN));
     }
 
     // `session` field is UserSession, not this

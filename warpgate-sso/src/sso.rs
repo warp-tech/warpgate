@@ -427,10 +427,7 @@ impl SsoClient {
     /// code exchange or nonce. Validates signature against the issuer JWKS and
     /// checks `iss`, `exp` and `aud` (honouring the provider's trusted-audience
     /// configuration).
-    pub(crate) async fn verify_id_token(
-        &self,
-        id_token_str: &str,
-    ) -> Result<SsoResult, SsoError> {
+    pub(crate) async fn verify_id_token(&self, id_token_str: &str) -> Result<SsoResult, SsoError> {
         // Parse first, so a non-JWT bearer token (e.g. an API token) is rejected
         // before we make any network call to the issuer.
         let id_token: WarpgateIdToken = id_token_str

@@ -267,7 +267,12 @@ pub async fn record_self_decision(
         return Ok(false);
     };
     let recorded = SessionApprovalRequest::settle_request_as_owner(
-        db, &row, status, scope, &actor, expected_user_id,
+        db,
+        &row,
+        status,
+        scope,
+        &actor,
+        expected_user_id,
     )
     .await?;
     if recorded {
@@ -283,6 +288,7 @@ pub async fn record_self_decision(
 /// Records a decision with claims that came from the verified browser SSO
 /// callback. Expired projections are intentionally discarded while the
 /// approval itself remains valid, preserving existing authentication flows.
+#[allow(clippy::too_many_arguments)]
 pub async fn record_decision_with_oidc_claims(
     db: &DatabaseConnection,
     session_id: UserSessionId,
@@ -299,20 +305,38 @@ pub async fn record_decision_with_oidc_claims(
         ApprovalDecision::Approved(scope) => (ApprovalRequestStatus::Approved, Some(scope)),
         ApprovalDecision::Rejected => {
             return record_self_decision(
-                db, session_id, kind, target, decision, actor, expected_user_id,
+                db,
+                session_id,
+                kind,
+                target,
+                decision,
+                actor,
+                expected_user_id,
             )
             .await;
         }
     };
     let Ok(expires_at) = time::OffsetDateTime::from_unix_timestamp(claims.expires_at()) else {
         return record_self_decision(
-            db, session_id, kind, target, decision, actor, expected_user_id,
+            db,
+            session_id,
+            kind,
+            target,
+            decision,
+            actor,
+            expected_user_id,
         )
         .await;
     };
     if expires_at <= time::OffsetDateTime::now_utc() {
         return record_self_decision(
-            db, session_id, kind, target, decision, actor, expected_user_id,
+            db,
+            session_id,
+            kind,
+            target,
+            decision,
+            actor,
+            expected_user_id,
         )
         .await;
     }
@@ -320,7 +344,13 @@ pub async fn record_decision_with_oidc_claims(
         // Approval still works, but an authorization snapshot is deliberately
         // not persisted when the configured ID-token claim is absent/malformed.
         return record_self_decision(
-            db, session_id, kind, target, decision, actor, expected_user_id,
+            db,
+            session_id,
+            kind,
+            target,
+            decision,
+            actor,
+            expected_user_id,
         )
         .await;
     };

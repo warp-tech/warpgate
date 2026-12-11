@@ -166,7 +166,7 @@ pub async fn fresh_protocol_authzen_subject_with_ttl(
         .all(db)
         .await?;
 
-    rows.sort_by(|a, b| b.consumed_at.cmp(&a.consumed_at));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.consumed_at));
     for row in rows {
         if let Some(subject) = extract_unexpired_subject(row) {
             return Ok(Some(subject));
