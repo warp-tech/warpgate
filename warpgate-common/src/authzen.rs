@@ -21,6 +21,14 @@ use crate::Protocol;
 /// MySQL/PostgreSQL, Kubernetes, and browser SSH).
 pub const AUTHZEN_DENY_UNCOVERED_PROTOCOLS_ENV: &str = "WARPGATE_AUTHZEN_DENY_UNCOVERED_PROTOCOLS";
 
+/// Returns `true` when `authorization.mode: external` is active in
+/// `warpgate.yaml` (AuthZEN is the sole authority for target access; local
+/// `target_roles` are bypassed while bastion `admin_roles` remain local).
+pub fn is_external_only_mode() -> bool {
+    runtime_authorization_config()
+        .is_some_and(|authz| authz.mode == crate::config::AuthorizationMode::External)
+}
+
 /// Returns `true` when uncovered protocols must fail closed rather than falling
 /// back to local-only RBAC. Checks runtime `warpgate.yaml` `authorization`
 /// config first when present, then `WARPGATE_AUTHZEN_DENY_UNCOVERED_PROTOCOLS`.
@@ -32,6 +40,7 @@ pub fn deny_uncovered_protocols() -> bool {
                 .authzen
                 .as_ref()
                 .is_none_or(|c| c.deny_uncovered_protocols),
+            crate::config::AuthorizationMode::External => true,
         };
     }
     deny_uncovered_protocols_from(|name| std::env::var_os(name))
@@ -635,7 +644,7 @@ pub fn runtime_authorization_config() -> Option<crate::config::AuthorizationConf
 
 pub fn runtime_native_approval_ttl() -> Option<Duration> {
     let authz = runtime_authorization_config()?;
-    if authz.mode != crate::config::AuthorizationMode::Hybrid {
+    if authz.mode == crate::config::AuthorizationMode::Local {
         return None;
     }
     let secs = authz.authzen?.native_approval_ttl_seconds;
@@ -826,7 +835,7 @@ impl AuthzenEnvConfig {
 
         match authz.mode {
             AuthorizationMode::Local => return Ok(None),
-            AuthorizationMode::Hybrid => {}
+            AuthorizationMode::Hybrid | AuthorizationMode::External => {}
         }
         let Some(cfg) = authz.authzen.as_ref() else {
             return Err(AuthzenEnvConfigError::Incomplete);
