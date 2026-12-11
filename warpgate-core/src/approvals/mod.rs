@@ -179,6 +179,39 @@ pub async fn fresh_protocol_authzen_subject_with_ttl(
     Ok(None)
 }
 
+fn decode_oidc_groups_payload(
+    value: serde_json::Value,
+) -> Option<(
+    Vec<String>,
+    std::collections::BTreeMap<String, serde_json::Value>,
+)> {
+    match value {
+        serde_json::Value::Array(_) => {
+            let groups = serde_json::from_value::<Vec<String>>(value).ok()?;
+            Some((groups, std::collections::BTreeMap::new()))
+        }
+        serde_json::Value::Object(mut map) => {
+            let groups = serde_json::from_value::<Vec<String>>(map.remove("groups")?).ok()?;
+            let raw_claims = match map.remove("claims") {
+                Some(v) => serde_json::from_value::<
+                    std::collections::BTreeMap<String, serde_json::Value>,
+                >(v)
+                .ok()?,
+                None => std::collections::BTreeMap::new(),
+            };
+            if !map.is_empty() {
+                return None;
+            }
+            let extra_claims = warpgate_common::authzen::filter_forwarded_claims(
+                &raw_claims,
+                &warpgate_common::authzen::runtime_forward_claims(),
+            );
+            Some((groups, extra_claims))
+        }
+        _ => None,
+    }
+}
+
 fn extract_unexpired_subject(row: SessionApprovalRequest::Model) -> Option<AuthzenSubject> {
     let (Some(issuer), Some(sub), Some(groups), Some(expires_at)) = (
         row.oidc_issuer,
@@ -191,11 +224,12 @@ fn extract_unexpired_subject(row: SessionApprovalRequest::Model) -> Option<Authz
     if expires_at <= OffsetDateTime::now_utc() {
         return None;
     }
-    let groups = serde_json::from_value::<Vec<String>>(groups).ok()?;
+    let (groups, extra_claims) = decode_oidc_groups_payload(groups)?;
     Some(AuthzenSubject {
         issuer,
         sub,
         groups,
+        extra_claims,
     })
 }
 
@@ -236,7 +270,7 @@ pub async fn fresh_untargeted_ssh_session_subject(
     if expires_at <= OffsetDateTime::now_utc() {
         return Ok(None);
     }
-    let Ok(groups) = serde_json::from_value::<Vec<String>>(groups) else {
+    let Some((groups, extra_claims)) = decode_oidc_groups_payload(groups) else {
         return Ok(None);
     };
 
@@ -244,6 +278,7 @@ pub async fn fresh_untargeted_ssh_session_subject(
         issuer,
         sub,
         groups,
+        extra_claims,
     }))
 }
 

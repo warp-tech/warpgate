@@ -360,6 +360,18 @@ pub async fn record_decision_with_oidc_claims(
     else {
         return Ok(false);
     };
+    let extra_claims = warpgate_common::authzen::filter_forwarded_claims(
+        claims.extra_claims(),
+        &warpgate_common::authzen::runtime_forward_claims(),
+    );
+    let groups_payload = if extra_claims.is_empty() {
+        serde_json::json!(groups)
+    } else {
+        serde_json::json!({
+            "groups": groups,
+            "claims": extra_claims,
+        })
+    };
     let recorded = SessionApprovalRequest::settle_request_with_oidc_claims(
         db,
         &row,
@@ -368,7 +380,7 @@ pub async fn record_decision_with_oidc_claims(
         &actor,
         claims.issuer().to_owned(),
         claims.subject().to_owned(),
-        groups.to_vec(),
+        groups_payload,
         expires_at,
         expected_user_id,
     )

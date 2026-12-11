@@ -498,7 +498,7 @@ pub async fn settle_request_with_oidc_claims(
     resolved_by: &ApprovalActor,
     issuer: String,
     subject: String,
-    groups: Vec<String>,
+    groups_payload: Json,
     expires_at: OffsetDateTime,
     expected_user_id: UserId,
 ) -> Result<bool, WarpgateError> {
@@ -512,7 +512,7 @@ pub async fn settle_request_with_oidc_claims(
             .set(Column::ResolvedByUserId, resolved_by.user_id)
             .set(Column::OidcIssuer, issuer)
             .set(Column::OidcSubject, subject)
-            .set(Column::OidcGroups, Json::from(groups))
+            .set(Column::OidcGroups, groups_payload)
             .set(Column::OidcExpiresAt, expires_at),
     )
     .await
