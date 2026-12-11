@@ -249,10 +249,15 @@ fn subject_from_verified_claims(claims: &VerifiedOidcClaims) -> Option<AuthzenSu
     // An absent/malformed configured authorization claim is not equivalent to
     // a verified empty group set and therefore cannot authorize a request.
     let groups = claims.groups()?.to_vec();
+    let extra_claims = warpgate_common::authzen::filter_forwarded_claims(
+        claims.extra_claims(),
+        &warpgate_common::authzen::runtime_forward_claims(),
+    );
     Some(AuthzenSubject {
         issuer: claims.issuer().to_owned(),
         sub: claims.subject().to_owned(),
         groups,
+        extra_claims,
     })
 }
 
@@ -331,6 +336,7 @@ mod tests {
                 issuer: "https://issuer.example".into(),
                 sub: "subject-42".into(),
                 groups: vec!["ops".into()],
+                extra_claims: Default::default(),
             })
         );
 
