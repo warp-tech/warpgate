@@ -16,9 +16,9 @@ use std::time::Duration;
 use sea_orm::sea_query::{Condition, ExprTrait};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use time::OffsetDateTime;
-use warpgate_common::{Protocol, UserId, UserSessionId, WarpgateError};
 pub use warpgate_common::auth::ApprovalScope;
 use warpgate_common::auth::{WebApprovalMatchKey, WebApprovalScopeKey};
+use warpgate_common::{Protocol, UserId, UserSessionId, WarpgateError};
 use warpgate_db_entities::{Parameters, SessionApprovalRequest};
 
 use crate::auth_state_store::TIMEOUT;
@@ -113,8 +113,15 @@ pub async fn fresh_protocol_authzen_subject(
     protocol: Protocol,
     expected_user_id: UserId,
 ) -> Result<Option<OidcSubjectSnapshot>, WarpgateError> {
-    fresh_protocol_authzen_subject_with_ttl(db, session_id, target, protocol, expected_user_id, None)
-        .await
+    fresh_protocol_authzen_subject_with_ttl(
+        db,
+        session_id,
+        target,
+        protocol,
+        expected_user_id,
+        None,
+    )
+    .await
 }
 
 /// Like [`fresh_protocol_authzen_subject`], but for non-SSH native protocols
@@ -170,7 +177,7 @@ pub async fn fresh_protocol_authzen_subject_with_ttl(
         .all(db)
         .await?;
 
-    rows.sort_by(|a, b| b.consumed_at.cmp(&a.consumed_at));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.consumed_at));
     for row in rows {
         if let Some(subject) = extract_unexpired_subject(row) {
             return Ok(Some(subject));

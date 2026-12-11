@@ -37,9 +37,7 @@ pub fn deny_uncovered_protocols() -> bool {
     deny_uncovered_protocols_from(|name| std::env::var_os(name))
 }
 
-pub fn deny_uncovered_protocols_from(
-    get: impl FnOnce(&str) -> Option<std::ffi::OsString>,
-) -> bool {
+pub fn deny_uncovered_protocols_from(get: impl FnOnce(&str) -> Option<std::ffi::OsString>) -> bool {
     match get(AUTHZEN_DENY_UNCOVERED_PROTOCOLS_ENV) {
         None => false,
         Some(value) => match value.to_str() {
@@ -138,10 +136,7 @@ impl AuthzenTargetVocabulary {
     }
 }
 
-fn validate_vocabulary_value(
-    value: &str,
-    field: &'static str,
-) -> Result<(), AuthzenClientError> {
+fn validate_vocabulary_value(value: &str, field: &'static str) -> Result<(), AuthzenClientError> {
     if value.is_empty() || value.trim() != value || value.chars().any(char::is_control) {
         return Err(AuthzenClientError::InvalidVocabularyConfiguration(field));
     }
@@ -197,21 +192,14 @@ pub struct AuthzenTargetResource {
 pub trait AuthorizationDecisionService {
     type Error;
 
-    async fn evaluate(
-        &self,
-        decision: &AuthzenDecisionRequest,
-    ) -> Result<bool, Self::Error>;
+    async fn evaluate(&self, decision: &AuthzenDecisionRequest) -> Result<bool, Self::Error>;
 }
 
 impl AuthzenDecisionRequest {
     /// Construct a target decision with the existing per-protocol vocabulary.
     ///
     /// In particular, SSH remains `connect` on `ssh_target`.
-    pub fn target(
-        subject: AuthzenSubject,
-        target_id: Uuid,
-        protocol: Protocol,
-    ) -> Self {
+    pub fn target(subject: AuthzenSubject, target_id: Uuid, protocol: Protocol) -> Self {
         Self {
             subject,
             resource: AuthzenTargetResource {
@@ -248,6 +236,8 @@ pub enum AuthzenClientError {
     InvalidModelIdHeader,
     #[error("invalid AuthZEN target-authorization vocabulary: malformed {0}")]
     InvalidVocabularyConfiguration(&'static str),
+    #[error("could not configure TLS for AuthZEN HTTP client: {0}")]
+    TlsSetup(#[from] warpgate_tls::RustlsSetupError),
     #[error("could not build AuthZEN HTTP client: {0}")]
     ClientBuild(reqwest::Error),
     #[error("AuthZEN request timed out")]
@@ -270,9 +260,7 @@ pub enum AuthzenClientError {
     EmptyResourceId,
     #[error("AuthZEN Resource Search returned resource type {actual:?}, expected {expected:?}")]
     MismatchedResourceType { expected: String, actual: String },
-    #[error(
-        "AuthZEN Resource Search page declared {declared} results but contained {actual}"
-    )]
+    #[error("AuthZEN Resource Search page declared {declared} results but contained {actual}")]
     SearchCountMismatch { declared: u64, actual: usize },
     #[error("AuthZEN Resource Search repeated a pagination token")]
     PaginationLoop,
@@ -321,12 +309,21 @@ impl AuthzenClient {
         #[cfg(test)]
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let bearer = BearerToken::new(bearer_token.as_ref())?;
-        let http = reqwest::Client::builder()
-            .connect_timeout(timeouts.connect)
-            .timeout(timeouts.request)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(AuthzenClientError::ClientBuild)?;
+        let unencrypted = if endpoint.scheme() == "https" {
+            warpgate_tls::UnencryptedHttp::Refuse
+        } else {
+            warpgate_tls::UnencryptedHttp::Allow
+        };
+        let http = warpgate_tls::http_client_builder(
+            warpgate_tls::ServerVerification::Roots { extra_roots: None },
+            warpgate_tls::TlsCryptoLevel::default(),
+            unencrypted,
+        )?
+        .connect_timeout(timeouts.connect)
+        .timeout(timeouts.request)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(AuthzenClientError::ClientBuild)?;
 
         Ok(Self {
             endpoint,
@@ -456,11 +453,11 @@ impl AuthzenClient {
                 .await
                 .map_err(classify_request_error)?;
             let body = checked_json_body(response).await?;
-            let page: ResourceSearchResponse = serde_json::from_slice(&body)
-                .map_err(AuthzenClientError::InvalidSearchPage)?;
+            let page: ResourceSearchResponse =
+                serde_json::from_slice(&body).map_err(AuthzenClientError::InvalidSearchPage)?;
 
             if let Some(declared) = page.page.as_ref().and_then(|page| page.count)
-                && usize::try_from(declared).map_or(true, |count| count != page.results.len())
+                && usize::try_from(declared) != Ok(page.results.len())
             {
                 return Err(AuthzenClientError::SearchCountMismatch {
                     declared,
@@ -861,8 +858,8 @@ impl AuthzenEnvConfig {
             .evaluation_endpoint
             .parse::<Url>()
             .map_err(|_| AuthzenEnvConfigError::InvalidEndpoint)?;
-        let permitted_scheme =
-            endpoint.scheme() == "https" || (cfg.allow_insecure_http && endpoint.scheme() == "http");
+        let permitted_scheme = endpoint.scheme() == "https"
+            || (cfg.allow_insecure_http && endpoint.scheme() == "http");
         if !permitted_scheme
             || endpoint.host_str().is_none()
             || !endpoint.username().is_empty()
@@ -887,8 +884,9 @@ impl AuthzenEnvConfig {
         if !(60..=3600).contains(&cfg.native_approval_ttl_seconds) {
             return Err(AuthzenEnvConfigError::InvalidEnvironment);
         }
-        let vocabulary = AuthzenTargetVocabulary::new(cfg.action.clone(), cfg.resource_type.clone())
-            .map_err(|_| AuthzenEnvConfigError::InvalidVocabulary)?;
+        let vocabulary =
+            AuthzenTargetVocabulary::new(cfg.action.clone(), cfg.resource_type.clone())
+                .map_err(|_| AuthzenEnvConfigError::InvalidVocabulary)?;
 
         Ok(Some(Self {
             endpoint,
@@ -917,12 +915,16 @@ async fn checked_json_body(mut response: reqwest::Response) -> Result<Vec<u8>, A
         .content_length()
         .is_some_and(|length| length > MAX_RESPONSE_BODY_BYTES as u64)
     {
-        return Err(AuthzenClientError::ResponseTooLarge(MAX_RESPONSE_BODY_BYTES));
+        return Err(AuthzenClientError::ResponseTooLarge(
+            MAX_RESPONSE_BODY_BYTES,
+        ));
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(classify_request_error)? {
         if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BODY_BYTES {
-            return Err(AuthzenClientError::ResponseTooLarge(MAX_RESPONSE_BODY_BYTES));
+            return Err(AuthzenClientError::ResponseTooLarge(
+                MAX_RESPONSE_BODY_BYTES,
+            ));
         }
         body.extend_from_slice(&chunk);
     }
@@ -933,10 +935,7 @@ async fn checked_json_body(mut response: reqwest::Response) -> Result<Vec<u8>, A
 impl AuthorizationDecisionService for AuthzenClient {
     type Error = AuthzenClientError;
 
-    async fn evaluate(
-        &self,
-        decision: &AuthzenDecisionRequest,
-    ) -> Result<bool, Self::Error> {
+    async fn evaluate(&self, decision: &AuthzenDecisionRequest) -> Result<bool, Self::Error> {
         AuthzenClient::evaluate(self, decision).await
     }
 }
@@ -1187,12 +1186,13 @@ mod tests {
             stream.write_all(response.as_bytes()).await.unwrap();
             String::from_utf8(request).unwrap()
         });
-        (Url::parse(&format!("http://{address}/access/v1/evaluation")).unwrap(), task)
+        (
+            Url::parse(&format!("http://{address}/access/v1/evaluation")).unwrap(),
+            task,
+        )
     }
 
-    async fn search_server(
-        responses: Vec<String>,
-    ) -> (Url, tokio::task::JoinHandle<Vec<String>>) {
+    async fn search_server(responses: Vec<String>) -> (Url, tokio::task::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
@@ -1351,7 +1351,10 @@ mod tests {
             let request = decision(Uuid::nil(), protocol);
             let projection = serde_json::to_value(EvaluationRequest::from(&request)).unwrap();
             assert_eq!(projection["resource"]["type"], "target");
-            assert_eq!(projection["resource"]["properties"]["protocol"], expected_protocol);
+            assert_eq!(
+                projection["resource"]["properties"]["protocol"],
+                expected_protocol
+            );
         }
     }
 
@@ -1377,15 +1380,16 @@ mod tests {
         for resource_type in ["", " target", "target ", "tar\tget"] {
             assert!(matches!(
                 AuthzenTargetVocabulary::new("access", resource_type),
-                Err(AuthzenClientError::InvalidVocabularyConfiguration("resource type"))
+                Err(AuthzenClientError::InvalidVocabularyConfiguration(
+                    "resource type"
+                ))
             ));
         }
     }
 
     #[tokio::test]
     async fn alternate_vocabulary_is_identical_for_evaluation_and_search() {
-        let (evaluation_endpoint, search_endpoint, requests) =
-            evaluation_and_search_server().await;
+        let (evaluation_endpoint, search_endpoint, requests) = evaluation_and_search_server().await;
         let client = AuthzenClient::new(evaluation_endpoint, TOKEN, timeouts()).unwrap();
         let vocabulary = AuthzenTargetVocabulary::new("enter", "managed_asset").unwrap();
         let target_id = Uuid::parse_str("8d6e5de4-305f-4ade-b76b-2aa92645bdaa").unwrap();
@@ -1411,9 +1415,7 @@ mod tests {
             .await
             .unwrap()
             .iter()
-            .map(|request| {
-                serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap()
-            })
+            .map(|request| serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap())
             .collect();
         for body in bodies {
             assert_eq!(body["action"], json!({ "name": "enter" }));
@@ -1428,7 +1430,12 @@ mod tests {
         let client = AuthzenClient::new(endpoint, TOKEN, timeouts()).unwrap();
         let target = Uuid::parse_str("8d6e5de4-305f-4ade-b76b-2aa92645bdaa").unwrap();
 
-        assert!(client.evaluate(&decision(target, Protocol::Ssh)).await.unwrap());
+        assert!(
+            client
+                .evaluate(&decision(target, Protocol::Ssh))
+                .await
+                .unwrap()
+        );
 
         let request = request.await.unwrap();
         assert!(request.starts_with("POST /access/v1/evaluation HTTP/1.1\r\n"));
@@ -1485,9 +1492,7 @@ mod tests {
         }
         let bodies: Vec<Value> = requests
             .iter()
-            .map(|request| {
-                serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap()
-            })
+            .map(|request| serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap())
             .collect();
         assert_eq!(
             bodies[0],
@@ -1518,7 +1523,10 @@ mod tests {
             (r#"{"results":[],"page":null}"#, "malformed"),
             (r#"{"results":[],"page":{}}"#, "malformed"),
             (r#"{"results":[],"context":"invalid"}"#, "malformed"),
-            (r#"{"results":[],"page":{"next_token":"","count":"0"}}"#, "malformed"),
+            (
+                r#"{"results":[],"page":{"next_token":"","count":"0"}}"#,
+                "malformed",
+            ),
             (r#"{"results":[{"type":"other","id":"a"}]}"#, "mismatch"),
         ];
         for (body, expected) in cases {
@@ -1537,12 +1545,15 @@ mod tests {
             }
         }
 
-        let error = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let error =
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         let (endpoint, _) = search_server(vec![error.to_string()]).await;
         let client = AuthzenClient::new(endpoint.clone(), TOKEN, timeouts()).unwrap();
         assert!(matches!(
             client.search_resources(&search(endpoint)).await,
-            Err(AuthzenClientError::HttpStatus(reqwest::StatusCode::SERVICE_UNAVAILABLE))
+            Err(AuthzenClientError::HttpStatus(
+                reqwest::StatusCode::SERVICE_UNAVAILABLE
+            ))
         ));
     }
 
@@ -1550,12 +1561,21 @@ mod tests {
     async fn resource_search_accepts_absent_page_and_validates_declared_count() {
         let (endpoint, _) = search_server(vec![response(r#"{"results":[]}"#)]).await;
         let client = AuthzenClient::new(endpoint.clone(), TOKEN, timeouts()).unwrap();
-        assert!(client.search_resources(&search(endpoint)).await.unwrap().is_empty());
+        assert!(
+            client
+                .search_resources(&search(endpoint))
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         let body = r#"{"results":[{"type":"asset","id":"a"}],"page":{"next_token":"","count":1}}"#;
         let (endpoint, _) = search_server(vec![response(body)]).await;
         let client = AuthzenClient::new(endpoint.clone(), TOKEN, timeouts()).unwrap();
-        assert_eq!(client.search_resources(&search(endpoint)).await.unwrap(), ["a"]);
+        assert_eq!(
+            client.search_resources(&search(endpoint)).await.unwrap(),
+            ["a"]
+        );
 
         let body = r#"{"results":[{"type":"asset","id":"a"}],"page":{"next_token":"","count":0}}"#;
         let (endpoint, _) = search_server(vec![response(body)]).await;
@@ -1571,7 +1591,13 @@ mod tests {
 
     #[tokio::test]
     async fn resource_search_rejects_unsafe_endpoints_before_network_access() {
-        for case in ["cross-origin", "downgrade", "userinfo", "fragment", "non-http"] {
+        for case in [
+            "cross-origin",
+            "downgrade",
+            "userinfo",
+            "fragment",
+            "non-http",
+        ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let evaluation_endpoint = match case {
@@ -1673,7 +1699,9 @@ mod tests {
         let client = AuthzenClient::new(endpoint.clone(), TOKEN, timeouts()).unwrap();
         assert!(matches!(
             client.search_resources(&search(endpoint)).await,
-            Err(AuthzenClientError::ResponseTooLarge(MAX_RESPONSE_BODY_BYTES))
+            Err(AuthzenClientError::ResponseTooLarge(
+                MAX_RESPONSE_BODY_BYTES
+            ))
         ));
     }
 
@@ -1716,10 +1744,12 @@ mod tests {
         let response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"decision\":false}";
         let (endpoint, _) = server(response).await;
         let client = AuthzenClient::new(endpoint, TOKEN, timeouts()).unwrap();
-        assert!(!client
-            .evaluate(&decision(Uuid::nil(), Protocol::Ssh))
-            .await
-            .unwrap());
+        assert!(
+            !client
+                .evaluate(&decision(Uuid::nil(), Protocol::Ssh))
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -1777,10 +1807,12 @@ mod tests {
             let response = Box::leak(response.into_boxed_str());
             let (endpoint, _) = server(response).await;
             let client = AuthzenClient::new(endpoint, TOKEN, timeouts()).unwrap();
-            assert!(client
-                .evaluate(&decision(Uuid::nil(), Protocol::Ssh))
-                .await
-                .unwrap());
+            assert!(
+                client
+                    .evaluate(&decision(Uuid::nil(), Protocol::Ssh))
+                    .await
+                    .unwrap()
+            );
         }
 
         for content_type in [None, Some("text/json"), Some("application/problem+json")] {
@@ -1805,14 +1837,17 @@ mod tests {
         let body = "x".repeat(MAX_RESPONSE_BODY_BYTES + 1);
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
-            body.len(), body
+            body.len(),
+            body
         );
         let response = Box::leak(response.into_boxed_str());
         let (endpoint, _) = server(response).await;
         let client = AuthzenClient::new(endpoint, TOKEN, timeouts()).unwrap();
         assert!(matches!(
             client.evaluate(&decision(Uuid::nil(), Protocol::Ssh)).await,
-            Err(AuthzenClientError::ResponseTooLarge(MAX_RESPONSE_BODY_BYTES))
+            Err(AuthzenClientError::ResponseTooLarge(
+                MAX_RESPONSE_BODY_BYTES
+            ))
         ));
     }
 
@@ -1856,10 +1891,12 @@ mod tests {
             .with_model_id_header("openfga-authorization-model-id", MODEL_ID)
             .unwrap();
         assert!(!format!("{client:?}").contains(MODEL_ID));
-        assert!(client
-            .evaluate(&decision(Uuid::nil(), Protocol::Ssh))
-            .await
-            .unwrap());
+        assert!(
+            client
+                .evaluate(&decision(Uuid::nil(), Protocol::Ssh))
+                .await
+                .unwrap()
+        );
         let request = request.await.unwrap();
         assert!(request.contains(&format!("openfga-authorization-model-id: {MODEL_ID}")));
 
@@ -1880,12 +1917,15 @@ mod tests {
 
     #[tokio::test]
     async fn distinguishes_http_transport_and_timeout_failures() {
-        let response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let response =
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         let (endpoint, _) = server(response).await;
         let client = AuthzenClient::new(endpoint, TOKEN, timeouts()).unwrap();
         assert!(matches!(
             client.evaluate(&decision(Uuid::nil(), Protocol::Ssh)).await,
-            Err(AuthzenClientError::HttpStatus(reqwest::StatusCode::SERVICE_UNAVAILABLE))
+            Err(AuthzenClientError::HttpStatus(
+                reqwest::StatusCode::SERVICE_UNAVAILABLE
+            ))
         ));
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1928,7 +1968,10 @@ mod tests {
             Err(AuthzenClientError::InvalidBearerToken)
         ));
 
-        let debug = format!("{:?}", AuthzenClient::new(endpoint, TOKEN, timeouts()).unwrap());
+        let debug = format!(
+            "{:?}",
+            AuthzenClient::new(endpoint, TOKEN, timeouts()).unwrap()
+        );
         assert!(debug.contains("[REDACTED]"));
         assert!(!debug.contains(TOKEN));
     }
@@ -1937,26 +1980,37 @@ mod tests {
     fn uncovered_protocols_guard_fails_closed_on_true_or_malformed() {
         use std::ffi::OsString;
         assert!(!deny_uncovered_protocols_from(|_| None));
-        assert!(!deny_uncovered_protocols_from(|_| Some(OsString::from("false"))));
-        assert!(deny_uncovered_protocols_from(|_| Some(OsString::from("true"))));
+        assert!(!deny_uncovered_protocols_from(|_| Some(OsString::from(
+            "false"
+        ))));
+        assert!(deny_uncovered_protocols_from(|_| Some(OsString::from(
+            "true"
+        ))));
         assert!(deny_uncovered_protocols_from(|_| Some(OsString::from(""))));
-        assert!(deny_uncovered_protocols_from(|_| Some(OsString::from("yes"))));
+        assert!(deny_uncovered_protocols_from(|_| Some(OsString::from(
+            "yes"
+        ))));
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStringExt;
-            assert!(deny_uncovered_protocols_from(|_| Some(OsString::from_vec(vec![0xff]))));
+            assert!(deny_uncovered_protocols_from(|_| Some(OsString::from_vec(
+                vec![0xff]
+            ))));
         }
     }
 
     #[test]
     fn authorization_yaml_config_validates_modes_and_secrets() {
         use std::ffi::OsString;
+
         use crate::config::{AuthorizationConfig, AuthorizationMode, AuthzenYamlConfig};
 
         let local = AuthorizationConfig::default();
-        assert!(AuthzenEnvConfig::from_authorization_config(&local, |_| None)
-            .unwrap()
-            .is_none());
+        assert!(
+            AuthzenEnvConfig::from_authorization_config(&local, |_| None)
+                .unwrap()
+                .is_none()
+        );
 
         let hybrid_missing_block = AuthorizationConfig {
             mode: AuthorizationMode::Hybrid,
