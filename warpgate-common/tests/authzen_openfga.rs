@@ -64,6 +64,7 @@ async fn live_openfga_evaluates_ssh_connect_policy() {
         issuer: "warpgate-authzen-live-test".to_owned(),
         sub: "warpgate-authzen-live-test".to_owned(),
         groups: groups.iter().map(|group| (*group).to_owned()).collect(),
+        extra_claims: Default::default(),
     };
 
     let decision = |groups: &[&str], target_id| {

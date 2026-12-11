@@ -108,6 +108,7 @@ pub async fn map_sso_result(client: &SsoClient, result: SsoResult) -> SsoLoginRe
         result.claims.subject().as_str().to_owned(),
         extract_id_token_groups(&result, config.roles_claim()),
         result.claims.expiration().timestamp(),
+        extract_id_token_extra_claims(&result),
     );
 
     let (access_groups, admin_groups) = match crate::google_groups::fetch_groups_if_configured(
@@ -169,6 +170,78 @@ fn extract_id_token_groups(result: &SsoResult, claim: &str) -> Option<Vec<String
             .ok()
             .map(flatten_group_claim),
     }
+}
+
+const MAX_CAPTURED_EXTRA_CLAIMS: usize = 32;
+const MAX_CAPTURED_CLAIM_BYTES: usize = 1024;
+const RESERVED_EXTRA_CLAIM_NAMES: &[&str] = &[
+    "iss",
+    "sub",
+    "aud",
+    "exp",
+    "iat",
+    "nbf",
+    "nonce",
+    "at_hash",
+    "c_hash",
+    "s_hash",
+    "jti",
+    "sid",
+    "auth_time",
+    "azp",
+    "issuer",
+    "groups",
+    "id",
+    "type",
+];
+
+fn is_allowed_extra_claim_value(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(_)
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_) => true,
+        serde_json::Value::Array(items) => items.iter().all(|item| {
+            matches!(
+                item,
+                serde_json::Value::String(_)
+                    | serde_json::Value::Bool(_)
+                    | serde_json::Value::Number(_)
+            )
+        }),
+        serde_json::Value::Null | serde_json::Value::Object(_) => false,
+    }
+}
+
+/// Extract compact, non-reserved claims exclusively from the verified ID token
+/// so that downstream PEPs (e.g. AuthZEN) can project an explicit allowlist of
+/// attributes (such as `roles`, `department`, `acr`) into `subject.properties`.
+fn extract_id_token_extra_claims(
+    result: &SsoResult,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let mut out = std::collections::BTreeMap::new();
+    if let Some(acr) = result.claims.auth_context_ref() {
+        out.insert(
+            "acr".to_owned(),
+            serde_json::Value::String(acr.as_str().to_owned()),
+        );
+    }
+    for (key, value) in &result.claims.additional_claims().0 {
+        if out.len() >= MAX_CAPTURED_EXTRA_CLAIMS {
+            break;
+        }
+        if key.is_empty() || RESERVED_EXTRA_CLAIM_NAMES.contains(&key.as_str()) {
+            continue;
+        }
+        if !is_allowed_extra_claim_value(value) {
+            continue;
+        }
+        let encoded_len = serde_json::to_vec(value).map(|v| v.len()).unwrap_or(usize::MAX);
+        if encoded_len > MAX_CAPTURED_CLAIM_BYTES {
+            continue;
+        }
+        out.insert(key.clone(), value.clone());
+    }
+    out
 }
 
 /// `None` leaves the user's roles as they are.
