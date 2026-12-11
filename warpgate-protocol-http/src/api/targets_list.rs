@@ -78,11 +78,13 @@ impl Api {
                 targets.clear();
             }
             auth => {
-                let authorized_ids = services
-                    .config_provider
-                    .authorized_target_ids(auth.user_id())
-                    .await?;
-                targets.retain(|t| authorized_ids.contains(&t.id));
+                if !warpgate_common::authzen::is_external_only_mode() {
+                    let authorized_ids = services
+                        .config_provider
+                        .authorized_target_ids(auth.user_id())
+                        .await?;
+                    targets.retain(|t| authorized_ids.contains(&t.id));
+                }
             }
         }
 
