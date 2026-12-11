@@ -985,6 +985,32 @@ pub enum AuthzenAuthScheme {
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, JsonSchema)]
+#[serde(untagged)]
+pub enum AuthzenForwardClaim {
+    Name(String),
+    WithDefault {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<serde_json::Value>,
+    },
+}
+
+impl AuthzenForwardClaim {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Name(name) | Self::WithDefault { name, .. } => name,
+        }
+    }
+
+    pub fn default_value(&self) -> Option<&serde_json::Value> {
+        match self {
+            Self::Name(_) => None,
+            Self::WithDefault { default, .. } => default.as_ref(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, JsonSchema)]
 pub struct AuthzenYamlConfig {
     pub evaluation_endpoint: String,
 
@@ -1026,10 +1052,10 @@ pub struct AuthzenYamlConfig {
     pub model_id: Option<String>,
 
     /// Explicit allowlist of additional verified OIDC ID-token claim names
-    /// (e.g. `["roles", "department", "acr"]`) to project into
-    /// `subject.properties` alongside `issuer` and `groups`.
+    /// (e.g. `["roles", "department"]` or `[{ name: "role", default: "" }]`)
+    /// to project into `subject.properties` alongside `issuer` and `groups`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub forward_claims: Vec<String>,
+    pub forward_claims: Vec<AuthzenForwardClaim>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Default, JsonSchema)]
