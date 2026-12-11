@@ -976,12 +976,26 @@ const fn _default_authzen_native_approval_ttl_secs() -> u64 {
     600
 }
 
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Hash, Default, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthzenAuthScheme {
+    #[default]
+    Bearer,
+    Basic,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, JsonSchema)]
 pub struct AuthzenYamlConfig {
     pub evaluation_endpoint: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_search_endpoint: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluations_endpoint: Option<String>,
+
+    #[serde(default)]
+    pub auth_scheme: AuthzenAuthScheme,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bearer_token_env: Option<String>,
