@@ -548,9 +548,12 @@ impl ServerSession {
             return Ok(false);
         };
         let identity_snapshot = identity.clone();
-        let user_info = self.user_info.as_ref().ok_or(
-            WarpgateError::InconsistentState("No authenticated user".into()),
-        )?;
+        let user_info = self
+            .user_info
+            .as_ref()
+            .ok_or(WarpgateError::InconsistentState(
+                "No authenticated user".into(),
+            ))?;
         if !crate::authzen_admission::allows_menu_selection(
             &self.services.db,
             self.id,

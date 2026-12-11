@@ -76,8 +76,7 @@ fn load_config() -> Result<Option<AuthzenEnvConfig>, AuthzenEnvConfigError> {
 /// Returns `true` when shared protocol AuthZEN (`WARPGATE_AUTHZEN_*`) is
 /// enabled, required, or misconfigured (fail-closed).
 pub fn protocol_authzen_active() -> bool {
-    !matches!(load_config(), Ok(None))
-        || parse_approval_ttl(|name| std::env::var_os(name)).is_err()
+    !matches!(load_config(), Ok(None)) || parse_approval_ttl(|name| std::env::var_os(name)).is_err()
 }
 
 /// Evaluates target admission for native protocols (`Rdp`, `Vnc`, `MySql`,
@@ -290,16 +289,30 @@ mod tests {
 
     #[test]
     fn config_parsing_fails_closed_on_incomplete_or_malformed() {
-        assert!(AuthzenEnvConfig::parse(&ENV_KEYS, false, |_| None).unwrap().is_none());
+        assert!(
+            AuthzenEnvConfig::parse(&ENV_KEYS, false, |_| None)
+                .unwrap()
+                .is_none()
+        );
         let req_only = HashMap::from([(REQUIRED_ENV, "true".to_owned())]);
         assert!(AuthzenEnvConfig::parse(&ENV_KEYS, false, |k| req_only.get(k).cloned()).is_err());
 
         let valid = HashMap::from([
-            (ENDPOINT_ENV, "https://pdp.example/access/v1/evaluation".to_owned()),
+            (
+                ENDPOINT_ENV,
+                "https://pdp.example/access/v1/evaluation".to_owned(),
+            ),
             (BEARER_ENV, "secret".to_owned()),
         ]);
-        assert!(AuthzenEnvConfig::parse(&ENV_KEYS, false, |k| valid.get(k).cloned()).unwrap().is_some());
-        assert_eq!(parse_approval_ttl(|_| None).unwrap(), Duration::from_secs(600));
+        assert!(
+            AuthzenEnvConfig::parse(&ENV_KEYS, false, |k| valid.get(k).cloned())
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            parse_approval_ttl(|_| None).unwrap(),
+            Duration::from_secs(600)
+        );
         assert_eq!(
             parse_approval_ttl(|_| Some("120".into())).unwrap(),
             Duration::from_secs(120)

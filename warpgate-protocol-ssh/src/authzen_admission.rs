@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use tracing::info;
 use uuid::Uuid;
 use warpgate_common::auth::AuthStateUserInfo;
 use warpgate_common::authzen::{
@@ -8,10 +9,7 @@ use warpgate_common::authzen::{
 };
 use warpgate_common::helpers::logging::format_related_ids;
 use warpgate_common::{Protocol, TargetId, UserId, UserSessionId};
-use warpgate_core::approvals::{
-    fresh_ssh_authzen_subject, fresh_untargeted_ssh_session_subject,
-};
-use tracing::info;
+use warpgate_core::approvals::{fresh_ssh_authzen_subject, fresh_untargeted_ssh_session_subject};
 
 const ENDPOINT_ENV: &str = "WARPGATE_SSH_AUTHZEN_ENDPOINT";
 const BEARER_ENV: &str = "WARPGATE_SSH_AUTHZEN_BEARER_TOKEN";
@@ -147,16 +145,7 @@ pub async fn allows(
             return false;
         }
     };
-    match evaluate_with_config(
-        db,
-        session_id,
-        target_id,
-        target_name,
-        user.id,
-        outcome,
-    )
-    .await
-    {
+    match evaluate_with_config(db, session_id, target_id, target_name, user.id, outcome).await {
         Ok(true) => {
             audit_decision(session_id, target_id, target_name, user, true);
             true
@@ -288,18 +277,12 @@ async fn evaluate_with_config(
         Ok(client) => client,
         Err(_) => return Err("invalid client configuration"),
     };
-    let subject = match fresh_ssh_authzen_subject(
-        db,
-        session_id,
-        target_name,
-        expected_user_id,
-    )
-    .await
-    {
-        Ok(Some(subject)) => subject,
-        Ok(None) => return Ok(false),
-        Err(_) => return Err("approval snapshot lookup failed"),
-    };
+    let subject =
+        match fresh_ssh_authzen_subject(db, session_id, target_name, expected_user_id).await {
+            Ok(Some(subject)) => subject,
+            Ok(None) => return Ok(false),
+            Err(_) => return Err("approval snapshot lookup failed"),
+        };
     let allowed = client
         .evaluate(&AuthzenDecisionRequest::target_with_vocabulary(
             subject.clone(),
@@ -353,7 +336,8 @@ fn audit_operational(
 mod tests {
     use std::collections::HashMap;
 
-    use sea_orm::{ActiveModelTrait, ActiveValue::Set, Database};
+    use sea_orm::ActiveValue::Set;
+    use sea_orm::{ActiveModelTrait, Database};
     use time::OffsetDateTime;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -384,9 +368,11 @@ mod tests {
             parse("http://pdp.example/evaluation", None),
             Err(AuthzenEnvConfigError::InvalidEndpoint)
         ));
-        assert!(parse("http://pdp.example/evaluation", Some("true"))
-            .unwrap()
-            .is_some());
+        assert!(
+            parse("http://pdp.example/evaluation", Some("true"))
+                .unwrap()
+                .is_some()
+        );
         for value in ["", "1", "TRUE", "false", " true"] {
             assert!(matches!(
                 parse("http://pdp.example/evaluation", Some(value)),
@@ -397,13 +383,20 @@ mod tests {
             "https://user:secret@pdp.example/evaluation",
             "https://pdp.example/evaluation#fragment",
         ] {
-            assert!(matches!(parse(endpoint, None), Err(AuthzenEnvConfigError::InvalidEndpoint)));
+            assert!(matches!(
+                parse(endpoint, None),
+                Err(AuthzenEnvConfigError::InvalidEndpoint)
+            ));
         }
     }
 
     #[test]
     fn required_mode_fails_closed_without_configuration_and_unset_is_compatible() {
-        assert!(AuthzenEnvConfig::parse(&ENV_KEYS, false, |_| None).unwrap().is_none());
+        assert!(
+            AuthzenEnvConfig::parse(&ENV_KEYS, false, |_| None)
+                .unwrap()
+                .is_none()
+        );
 
         let required = HashMap::from([(REQUIRED_ENV, "true".to_owned())]);
         assert!(matches!(
@@ -412,9 +405,11 @@ mod tests {
         ));
 
         let disabled = HashMap::from([(REQUIRED_ENV, "false".to_owned())]);
-        assert!(AuthzenEnvConfig::parse(&ENV_KEYS, false, |name| disabled.get(name).cloned())
-            .unwrap()
-            .is_none());
+        assert!(
+            AuthzenEnvConfig::parse(&ENV_KEYS, false, |name| disabled.get(name).cloned())
+                .unwrap()
+                .is_none()
+        );
 
         let empty = HashMap::from([(REQUIRED_ENV, String::new())]);
         assert!(matches!(
@@ -434,7 +429,10 @@ mod tests {
     #[test]
     fn menu_search_is_optional_but_must_be_explicit_and_same_origin() {
         let base = HashMap::from([
-            (ENDPOINT_ENV, "https://pdp.example/access/v1/evaluation".to_owned()),
+            (
+                ENDPOINT_ENV,
+                "https://pdp.example/access/v1/evaluation".to_owned(),
+            ),
             (BEARER_ENV, "secret".to_owned()),
         ]);
         let configured = AuthzenEnvConfig::parse(&ENV_KEYS, false, |name| base.get(name).cloned())
@@ -460,9 +458,10 @@ mod tests {
         );
         values.insert(ACTION_ENV, "dial".to_owned());
         values.insert(RESOURCE_TYPE_ENV, "host".to_owned());
-        let configured = AuthzenEnvConfig::parse(&ENV_KEYS, false, |name| values.get(name).cloned())
-            .unwrap()
-            .unwrap();
+        let configured =
+            AuthzenEnvConfig::parse(&ENV_KEYS, false, |name| values.get(name).cloned())
+                .unwrap()
+                .unwrap();
         assert_eq!(configured.vocabulary.action().as_str(), "dial");
         assert_eq!(configured.vocabulary.resource_type().as_str(), "host");
 
@@ -475,38 +474,52 @@ mod tests {
 
     #[test]
     fn unsupported_paths_are_denied_for_enabled_required_or_malformed_config() {
-        let wrap = |r: Result<Option<AuthzenEnvConfig>, AuthzenEnvConfigError>| r.map_err(ConfigError::from);
-        assert!(unsupported_path_allowed(wrap(AuthzenEnvConfig::parse(&ENV_KEYS, false, |_| None))));
+        let wrap = |r: Result<Option<AuthzenEnvConfig>, AuthzenEnvConfigError>| {
+            r.map_err(ConfigError::from)
+        };
+        assert!(unsupported_path_allowed(wrap(AuthzenEnvConfig::parse(
+            &ENV_KEYS,
+            false,
+            |_| None
+        ))));
 
         let explicitly_disabled = HashMap::from([(REQUIRED_ENV, "false".to_owned())]);
-        assert!(unsupported_path_allowed(wrap(AuthzenEnvConfig::parse(&ENV_KEYS, false, |name| {
-            explicitly_disabled.get(name).cloned()
-        }))));
+        assert!(unsupported_path_allowed(wrap(AuthzenEnvConfig::parse(
+            &ENV_KEYS,
+            false,
+            |name| { explicitly_disabled.get(name).cloned() }
+        ))));
 
         let configured = HashMap::from([
             (ENDPOINT_ENV, "https://pdp.example/evaluation".to_owned()),
             (BEARER_ENV, "secret".to_owned()),
         ]);
-        assert!(!unsupported_path_allowed(wrap(AuthzenEnvConfig::parse(&ENV_KEYS, false, |name| {
-            configured.get(name).cloned()
-        }))));
+        assert!(!unsupported_path_allowed(wrap(AuthzenEnvConfig::parse(
+            &ENV_KEYS,
+            false,
+            |name| { configured.get(name).cloned() }
+        ))));
 
         for values in [
             HashMap::from([(REQUIRED_ENV, "true".to_owned())]),
             HashMap::from([(ENDPOINT_ENV, "https://pdp.example/evaluation".to_owned())]),
             HashMap::from([(REQUIRED_ENV, "TRUE".to_owned())]),
         ] {
-            assert!(!unsupported_path_allowed(wrap(AuthzenEnvConfig::parse(&ENV_KEYS, false, |name| {
-                values.get(name).cloned()
-            }))));
+            assert!(!unsupported_path_allowed(wrap(AuthzenEnvConfig::parse(
+                &ENV_KEYS,
+                false,
+                |name| { values.get(name).cloned() }
+            ))));
         }
 
         // Untargeted login, tickets, and browser SSH deliberately share this
         // same fail-closed configuration gate.
         let required = HashMap::from([(REQUIRED_ENV, "true".to_owned())]);
-        assert!(!unsupported_path_allowed(wrap(AuthzenEnvConfig::parse(&ENV_KEYS, false, |name| {
-            required.get(name).cloned()
-        }))));
+        assert!(!unsupported_path_allowed(wrap(AuthzenEnvConfig::parse(
+            &ENV_KEYS,
+            false,
+            |name| { required.get(name).cloned() }
+        ))));
     }
 
     #[cfg(unix)]
@@ -522,12 +535,7 @@ mod tests {
         ));
     }
 
-    async fn admission_fixture() -> (
-        sea_orm::DatabaseConnection,
-        UserSessionId,
-        UserId,
-        Uuid,
-    ) {
+    async fn admission_fixture() -> (sea_orm::DatabaseConnection, UserSessionId, UserId, Uuid) {
         set_config_migration_values(ConfigMigrationValues::default());
         let db = Database::connect("sqlite::memory:").await.unwrap();
         migrate_database(&db).await.unwrap();
@@ -596,7 +604,10 @@ mod tests {
                 .unwrap();
             String::from_utf8(request).unwrap()
         });
-        (Url::parse(&format!("http://{address}/access/v1/evaluation")).unwrap(), task)
+        (
+            Url::parse(&format!("http://{address}/access/v1/evaluation")).unwrap(),
+            task,
+        )
     }
 
     #[tokio::test]
@@ -639,17 +650,36 @@ mod tests {
         };
         let db_for_request = db.clone();
         let request = tokio::spawn(async move {
-            evaluate_with_config(&db_for_request, session_id, target_id, "prod", user_id, config).await
+            evaluate_with_config(
+                &db_for_request,
+                session_id,
+                target_id,
+                "prod",
+                user_id,
+                config,
+            )
+            .await
         });
         seen_rx.await.unwrap();
         let update = SessionApprovalRequest::Entity::update_many()
             .filter(SessionApprovalRequest::Column::SessionId.eq(session_id));
         let update = if change == 1 {
-            update.col_expr(SessionApprovalRequest::Column::UserId, sea_orm::sea_query::Expr::value(UserId(Uuid::new_v4())))
+            update.col_expr(
+                SessionApprovalRequest::Column::UserId,
+                sea_orm::sea_query::Expr::value(UserId(Uuid::new_v4())),
+            )
         } else if change == 2 {
-            update.col_expr(SessionApprovalRequest::Column::OidcGroups, sea_orm::sea_query::Expr::value(serde_json::json!(["lecture"])))
+            update.col_expr(
+                SessionApprovalRequest::Column::OidcGroups,
+                sea_orm::sea_query::Expr::value(serde_json::json!(["lecture"])),
+            )
         } else {
-            update.col_expr(SessionApprovalRequest::Column::OidcExpiresAt, sea_orm::sea_query::Expr::value(OffsetDateTime::now_utc() - time::Duration::seconds(1)))
+            update.col_expr(
+                SessionApprovalRequest::Column::OidcExpiresAt,
+                sea_orm::sea_query::Expr::value(
+                    OffsetDateTime::now_utc() - time::Duration::seconds(1),
+                ),
+            )
         };
         assert_eq!(update.exec(&db).await.unwrap().rows_affected, 1);
         reply_tx.send(()).unwrap();
@@ -737,7 +767,6 @@ mod tests {
                 .await
                 .unwrap()
         );
-
     }
 
     async fn menu_fixture() -> (sea_orm::DatabaseConnection, UserSessionId, UserId) {
@@ -770,9 +799,7 @@ mod tests {
         }
     }
 
-    async fn search_pdp(
-        responses: Vec<String>,
-    ) -> (Url, tokio::task::JoinHandle<Vec<String>>) {
+    async fn search_pdp(responses: Vec<String>) -> (Url, tokio::task::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
@@ -843,14 +870,15 @@ mod tests {
         let bodies = requests
             .iter()
             .map(|request| {
-                serde_json::from_str::<serde_json::Value>(
-                    request.split("\r\n\r\n").nth(1).unwrap(),
-                )
-                .unwrap()
+                serde_json::from_str::<serde_json::Value>(request.split("\r\n\r\n").nth(1).unwrap())
+                    .unwrap()
             })
             .collect::<Vec<_>>();
         assert_eq!(bodies[0]["subject"]["id"], "issuer-user-42");
-        assert_eq!(bodies[0]["subject"]["properties"]["groups"], serde_json::json!(["ops"]));
+        assert_eq!(
+            bodies[0]["subject"]["properties"]["groups"],
+            serde_json::json!(["ops"])
+        );
         assert_eq!(bodies[1]["page"]["token"], "next");
 
         let unreachable = menu_config(Url::parse("http://127.0.0.1:1/search").unwrap());
@@ -935,21 +963,17 @@ mod tests {
             assert!(stream.read(&mut request).await.unwrap() > 0);
             seen_tx.send(()).unwrap();
             reply_rx.await.unwrap();
-            let body = format!(
-                r#"{{"results":[{{"type":"target","id":"{target_id}"}}]}}"#
-            );
-            stream.write_all(json_response(&body).as_bytes()).await.unwrap();
+            let body = format!(r#"{{"results":[{{"type":"target","id":"{target_id}"}}]}}"#);
+            stream
+                .write_all(json_response(&body).as_bytes())
+                .await
+                .unwrap();
         });
         let endpoint = Url::parse(&format!("http://{address}/search")).unwrap();
         let db_for_search = db.clone();
         let search = tokio::spawn(async move {
-            search_menu_target_ids(
-                &db_for_search,
-                session_id,
-                user_id,
-                &menu_config(endpoint),
-            )
-            .await
+            search_menu_target_ids(&db_for_search, session_id, user_id, &menu_config(endpoint))
+                .await
         });
         seen_rx.await.unwrap();
         SessionApprovalRequest::Entity::update_many()
