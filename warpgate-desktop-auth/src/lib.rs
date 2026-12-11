@@ -116,8 +116,14 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                 return Ok(DesktopAuthOutcome::Failed);
             };
 
-            // Password is mandatory; we don't serve an anonymous session.
-            {
+            // Validate password when the user's credential policy requires it.
+            // Pure web-approval OIDC policies (`["web"]`) skip local password
+            // verification and proceed directly to browser approval / bypass.
+            let needs_password = matches!(
+                state_arc.lock().await.verify(),
+                AuthResult::Need(ref kinds) if kinds.contains(&CredentialKind::Password)
+            );
+            if needs_password {
                 let mut state = state_arc.lock().await;
                 let outcome = submit_credential(
                     &mut state,
