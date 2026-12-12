@@ -6,4 +6,4 @@ mod types;
 pub use connection::{connect, discover_base_dns, test_connection};
 pub use error::{LdapError, Result};
 pub use queries::{find_user_by_username, find_user_by_uuid, list_users};
-pub use types::{LdapConfig, LdapUser, LdapUsernameAttribute};
+pub use types::{LdapConfig, LdapTls, LdapUser, LdapUsernameAttribute};

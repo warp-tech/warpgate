@@ -8,7 +8,6 @@ use pgwire::messages::startup::SecretKey;
 use pgwire::messages::{
     DecodeContext, PgWireBackendMessage, PgWireFrontendMessage, ProtocolVersion,
 };
-use rustls::ServerConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 use tokio::time;
@@ -16,14 +15,15 @@ use tracing::{debug, error, info, info_span, warn};
 use url::Url;
 use warpgate_common::auth::{AuthSelector, redacted_selector};
 use warpgate_common::{
-    PostgresProtocolVersion, Protocol, Secret, TargetPostgresOptions, UserSessionId, WarpgateError,
+    PostQuantumService, PostgresProtocolVersion, Protocol, Secret, TargetPostgresOptions,
+    UserSessionId, WarpgateError,
 };
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::{
     AdmittedTarget, ApprovedTarget, AuthOkPermit, DbAuthTransport, Services, WarpgateServerHandle,
     run_db_authorization,
 };
-use warpgate_tls::ServerTlsStream;
+use warpgate_tls::{PostQuantumPreferringServerConfig, ServerTlsStream};
 
 use crate::client::{ConnectionOptions, PostgresClient};
 use crate::error::PostgresError;
@@ -34,7 +34,7 @@ use crate::stream::{
 
 pub struct PostgresSession<S: AsyncRead + AsyncWrite + Send + Unpin> {
     stream: PostgresStream<S, ServerTlsStream<S>>,
-    tls_config: Arc<ServerConfig>,
+    tls_config: PostQuantumPreferringServerConfig,
     username: Option<String>,
     database: Option<String>,
     server_handle: Arc<Mutex<WarpgateServerHandle>>,
@@ -160,14 +160,14 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
         server_handle: Arc<Mutex<WarpgateServerHandle>>,
         services: Services,
         stream: S,
-        tls_config: ServerConfig,
+        tls_config: PostQuantumPreferringServerConfig,
         remote_address: SocketAddr,
     ) -> Self {
         let id = server_handle.lock().await.user_session_id();
 
         Self {
             services,
-            tls_config: Arc::new(tls_config),
+            tls_config,
             stream: PostgresStream::new(stream),
             username: None,
             database: None,
@@ -360,6 +360,9 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
                 parameters: startup.parameters,
             },
             &*self.services.secret_backends,
+            self.services
+                .service_crypto_level(PostQuantumService::Aws)
+                .await?,
         )
         .await
         {

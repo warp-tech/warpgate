@@ -58,6 +58,7 @@ spec:
       port: 22
       username: deploy
       allow_insecure_algos: false
+      crypto_level: post_quantum_only
       jump_host: ssh-iam
       auth:
         kind: password
@@ -114,6 +115,7 @@ spec:
       tls:
         mode: required
         verify: true
+        crypto_level: post_quantum_only
 ---
 apiVersion: warpgate/v1
 kind: Target
@@ -126,6 +128,18 @@ spec:
       tls:
         mode: required
         verify: true
+        ca: |
+          -----BEGIN CERTIFICATE-----
+          MIIBjDCCATGgAwIBAgIUBdvl7LVYn/AQ2kidm7DKvHhoEFAwCgYIKoZIzj0EAwIw
+          GjEYMBYGA1UEAwwPazhzLmludGVybmFsIENBMCAXDTI2MTIwODIwNDYwMFoYDzIx
+          MjYxMTE0MjA0NjAwWjAaMRgwFgYDVQQDDA9rOHMuaW50ZXJuYWwgQ0EwWTATBgcq
+          hkjOPQIBBggqhkjOPQMBBwNCAAQFiBSKOaYLKlCJssb3ayo0OxsgOsjz7TP2Joxe
+          avEiw1q/MULcgIimNbGm+OUwAEBqeuoYMrShPgCnJL3o4zqXo1MwUTAdBgNVHQ4E
+          FgQUy1iFLXvb8O0ieqWFaLsV0j31JeAwHwYDVR0jBBgwFoAUy1iFLXvb8O0ieqWF
+          aLsV0j31JeAwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNJADBGAiEA2Qns
+          0TqBOCEwH/lcqqeg9QWdcG3rQO3of8RUYUfXllICIQCZh0KnclrTzLC4HZGZfybJ
+          js3AkBmGSAHd0BZMSxpbiw==
+          -----END CERTIFICATE-----
       auth:
         kind: token
         token: secret://vault/kv/k8s#token
@@ -243,6 +257,7 @@ spec:
       compression: graphics_pipeline
       interactive_logon: false
       tls_security: tls_1_2
+      crypto_level: post_quantum_only
       auth:
         kind: password
         password: secret://vault/kv/rdp#password

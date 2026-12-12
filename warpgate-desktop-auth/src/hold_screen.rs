@@ -145,7 +145,6 @@ pub async fn run_hold_screen<I, P>(
     services: &Services,
     state_id: UserSessionId,
     protocol: Protocol,
-    username: &str,
     remote_ip: IpAddr,
     input: &mut I,
     painter: &mut P,
@@ -217,7 +216,7 @@ where
                             && let AuthPrompt::Otp { entered } = &mut prompt
                         {
                             match otp
-                                .apply(action, services, &state, username, remote_ip)
+                                .apply(action, services, &state)
                                 .await
                             {
                                 OtpActionApplyOutcome::Applied => {

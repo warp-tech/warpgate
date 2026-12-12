@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.0-18-ge419220fe-modified"
+    "version": "v0.31.1-20-g2ad9d52f0-modified"
   },
   "servers": [
     {
@@ -234,9 +234,6 @@
           }
         },
         "security": [
-          {
-            "TokenSecurityScheme": []
-          },
           {
             "CookieSecurityScheme": []
           },
@@ -1605,7 +1602,11 @@
           "tickets_delete",
           "config_edit",
           "admin_roles_manage",
-          "ticket_requests_manage"
+          "ticket_requests_manage",
+          "gitops_manage",
+          "ssh_keys_create",
+          "ssh_keys_edit",
+          "ssh_keys_delete"
         ],
         "properties": {
           "targets_create": {
@@ -1663,6 +1664,18 @@
             "type": "boolean"
           },
           "ticket_requests_manage": {
+            "type": "boolean"
+          },
+          "gitops_manage": {
+            "type": "boolean"
+          },
+          "ssh_keys_create": {
+            "type": "boolean"
+          },
+          "ssh_keys_edit": {
+            "type": "boolean"
+          },
+          "ssh_keys_delete": {
             "type": "boolean"
           }
         }

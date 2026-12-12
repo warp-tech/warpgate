@@ -2,7 +2,7 @@ use poem_openapi::Object;
 use sea_orm::entity::prelude::*;
 use serde::Serialize;
 use uuid::Uuid;
-use warpgate_tls::TlsMode;
+use warpgate_tls::{TlsCryptoLevel, TlsMode};
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Object)]
 #[sea_orm(table_name = "ldap_servers")]
@@ -35,40 +35,33 @@ pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}
 
-impl TryFrom<&Model> for warpgate_ldap::LdapConfig {
-    type Error = serde_json::Error;
+impl Model {
+    pub fn ldap_config(
+        &self,
+        crypto_level: TlsCryptoLevel,
+    ) -> Result<warpgate_ldap::LdapConfig, serde_json::Error> {
+        let base_dns: Vec<String> = serde_json::from_value(self.base_dns.clone())?;
 
-    fn try_from(server: &Model) -> Result<Self, Self::Error> {
-        let base_dns: Vec<String> = serde_json::from_value(server.base_dns.clone())?;
-
-        Ok(Self {
-            host: server.host.clone(),
-            port: server.port as u16,
-            bind_dn: server.bind_dn.clone(),
-            bind_password: server.bind_password.clone(),
-            tls_mode: TlsMode::from(server.tls_mode.as_str()),
-            tls_verify: server.tls_verify,
+        Ok(warpgate_ldap::LdapConfig {
+            host: self.host.clone(),
+            port: self.port as u16,
+            bind_dn: self.bind_dn.clone(),
+            bind_password: self.bind_password.clone(),
+            tls: warpgate_ldap::LdapTls::new(TlsMode::from(self.tls_mode.as_str()), crypto_level),
+            tls_verify: self.tls_verify,
             base_dns,
-            user_filter: server.user_filter.clone(),
-            username_attribute: server
+            user_filter: self.user_filter.clone(),
+            username_attribute: self
                 .username_attribute
                 .as_str()
                 .parse()
                 .unwrap_or(warpgate_ldap::LdapUsernameAttribute::Cn),
-            ssh_key_attribute: server.ssh_key_attribute.clone(),
-            uuid_attribute: if server.uuid_attribute.is_empty() {
+            ssh_key_attribute: self.ssh_key_attribute.clone(),
+            uuid_attribute: if self.uuid_attribute.is_empty() {
                 None
             } else {
-                Some(server.uuid_attribute.clone())
+                Some(self.uuid_attribute.clone())
             },
         })
-    }
-}
-
-impl TryFrom<Model> for warpgate_ldap::LdapConfig {
-    type Error = serde_json::Error;
-
-    fn try_from(server: Model) -> Result<Self, Self::Error> {
-        Self::try_from(&server)
     }
 }

@@ -7,6 +7,7 @@ mod keepalive;
 pub mod logging;
 pub mod mtls_acceptor;
 mod request;
+mod tls_connection_info;
 
 use std::time::Duration;
 
@@ -19,6 +20,9 @@ pub use keepalive::{SessionKeepalive, SessionKeepaliveGuard};
 use poem::error::ReadBodyError;
 use poem::http::{HeaderMap, HeaderName, HeaderValue, header};
 use poem::{Body, Request};
+pub use tls_connection_info::{
+    TlsConnectionInfo, tls_connection_info, tls_connection_info_extension,
+};
 use warpgate_common::WarpgateError;
 pub use warpgate_common::http_headers::{
     X_WARPGATE_CLUSTER_CLIENT_IP, X_WARPGATE_CLUSTER_IDENTITY, X_WARPGATE_CLUSTER_IDENTITY_TOKEN,

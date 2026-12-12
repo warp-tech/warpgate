@@ -93,6 +93,9 @@ impl ListApi {
                 "name",
                 "target name is empty",
             ))),
+            Err(err @ ResourceError::InvalidTlsCa(_)) => Ok(CreateTargetResponse::BadRequest(
+                invalid_field("options.tls.ca", &err.to_string()),
+            )),
             Err(err) => Err(err.into()),
         }
     }
@@ -113,7 +116,7 @@ enum UpdateTargetResponse {
     #[oai(status = 200)]
     Ok(Json<TargetConfig>),
     #[oai(status = 400)]
-    BadRequest,
+    BadRequest(Json<String>),
     #[oai(status = 409)]
     Conflict(Json<String>),
     #[oai(status = 404)]
@@ -191,13 +194,23 @@ impl DetailApi {
         let services = admin.services();
         let target = match store::update(&services.db, Actor::Admin, id.0, &body).await {
             Ok(target) => audited(&admin, target).await,
-            Err(ResourceError::EmptyName) => {
-                warn!("Rejecting request: target name is empty");
-                return Ok(UpdateTargetResponse::BadRequest);
+            Err(err @ ResourceError::EmptyName) => {
+                return Ok(UpdateTargetResponse::BadRequest(invalid_field(
+                    "name",
+                    &err.to_string(),
+                )));
             }
-            Err(ResourceError::ProtocolChange) => {
-                warn!("Rejecting request: a target's protocol cannot be changed after creation");
-                return Ok(UpdateTargetResponse::BadRequest);
+            Err(err @ ResourceError::ProtocolChange) => {
+                return Ok(UpdateTargetResponse::BadRequest(invalid_field(
+                    "options",
+                    &err.to_string(),
+                )));
+            }
+            Err(err @ ResourceError::InvalidTlsCa(_)) => {
+                return Ok(UpdateTargetResponse::BadRequest(invalid_field(
+                    "options.tls.ca",
+                    &err.to_string(),
+                )));
             }
             Err(ResourceError::NotFound) => return Ok(UpdateTargetResponse::NotFound),
             Err(err @ ResourceError::OwnedBy(_)) => {

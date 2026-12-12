@@ -26,6 +26,22 @@ common_args = [
 ]
 
 
+def echo_through(processes, wg, user, target, timeout, *ssh_args):
+    """Runs `echo` on the target through Warpgate and reports whether its
+    output came back"""
+    client = processes.start_ssh_client(
+        f"{user.username}:{target.name}@localhost",
+        "-p",
+        str(wg.ssh_port),
+        *common_args,
+        *ssh_args,
+        "echo", "123",
+        password="123",
+    )
+    stdout, _ = client.communicate(timeout=timeout)
+    return stdout == b"123\n"
+
+
 def setup_user_and_target(
     processes: ProcessManager,
     wg: WarpgateProcess,
@@ -906,6 +922,38 @@ class Test:
         finally:
             ssh_client.kill()
 
+    def test_failed_connection_setup_closes_the_session(
+        self,
+        processes: ProcessManager,
+        wg_c_ed25519_pubkey,
+        shared_wg: WarpgateProcess,
+    ):
+        # An exec session has no terminal to print the error on. The client
+        # only sees the connection close
+        user, ssh_target = setup_user_and_target(
+            processes,
+            shared_wg,
+            wg_c_ed25519_pubkey,
+            ssh_port=1,
+            jump_host=str(uuid4()),
+        )
+        transport = paramiko.Transport(("localhost", shared_wg.ssh_port))
+        try:
+            transport.connect(
+                username=f"{user.username}:{ssh_target.name}", password="123"
+            )
+            channel = transport.open_session()
+            try:
+                channel.exec_command("true")
+            except (paramiko.SSHException, EOFError):
+                pass
+            transport.join(10)
+            assert not transport.is_active(), (
+                "the session outlived a connection setup that failed"
+            )
+        finally:
+            transport.close()
+
     @pytest.mark.parametrize("request_kind", ["direct-tcpip", "tcpip-forward"])
     def test_unanswered_forwarding_request_does_not_stall_the_session(
         self,
@@ -1202,6 +1250,8 @@ class Test:
         ssh_client.wait(timeout=timeout)
         assert ssh_client.returncode != 0
 
+        # The request shape of a client that predates `crypto_level`
+        ssh_target.options.actual_instance.crypto_level = None
         ssh_target.options.actual_instance.allow_insecure_algos = True
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
@@ -1224,6 +1274,45 @@ class Test:
 
         stdout, _ = ssh_client.communicate(timeout=timeout)
         assert b"123\n" == stdout
+
+    def test_post_quantum_only_crypto_level(
+        self,
+        processes: ProcessManager,
+        timeout,
+        wg_c_ed25519_pubkey,
+        shared_wg: WarpgateProcess,
+    ):
+        url = f"https://localhost:{shared_wg.http_port}"
+        for kex, connects in [
+            ("curve25519-sha256", False),
+            ("sntrup761x25519-sha512@openssh.com", True),
+        ]:
+            user, ssh_target = setup_user_and_target(
+                processes, shared_wg, wg_c_ed25519_pubkey,
+                extra_config=f"KexAlgorithms {kex}",
+            )
+
+            def echo_through_warpgate():
+                return echo_through(
+                    processes, shared_wg, user, ssh_target, timeout
+                )
+
+            # Reachable at the default level, so a refusal below is the level's
+            assert echo_through_warpgate(), kex
+
+            ssh_target.options.actual_instance.crypto_level = (
+                sdk.SshCryptoLevel.POSTQUANTUMONLY
+            )
+            with admin_client(url) as api:
+                api.update_target(ssh_target.id, sdk.TargetDataRequest(
+                    name=ssh_target.name,
+                    require_approval=False,
+                    ticket_requests_disabled=False,
+                    ticket_require_approval=False,
+                    options=ssh_target.options,
+                ))
+
+            assert echo_through_warpgate() == connects, kex
 
     # https://github.com/warp-tech/warpgate/issues/2955
     def test_target_offering_only_nist_ecdh_kex(
