@@ -4,6 +4,7 @@ mod admin_roles;
 mod certificate_credentials;
 pub mod cluster_notifications;
 pub mod cluster_proxy;
+mod commands_search;
 mod gitops;
 mod secret_backends;
 // The per-permission `require` gate, `PermissionGranted`, and the cluster variant are consumed
@@ -54,6 +55,7 @@ pub fn get() -> impl OpenApi {
         (
             (sessions_list::Api, sessions_detail::Api),
             recordings_detail::Api,
+            commands_search::Api,
             (roles::ListApi, roles::DetailApi),
             (admin_roles::ListApi, admin_roles::DetailApi),
             (tickets_list::Api, tickets_detail::Api),
