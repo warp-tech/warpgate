@@ -8,7 +8,7 @@ use uuid::Uuid;
 pub use warpgate_common::TargetDataRequest;
 use warpgate_common::{
     RoleId, RowId, SSHTargetAuth, SshClientKeyId, StoredSecrets, Target as TargetConfig,
-    TargetGroupId, TargetId, TargetOptions, WarpgateError,
+    TargetGroupId, TargetId, TargetOptions, TargetSecrets, WarpgateError,
 };
 use warpgate_db_entities::{
     KnownHost, Role, SshClientKey, Target, TargetGroup, TargetRoleAssignment, TargetSession,
@@ -180,7 +180,7 @@ fn options_changed(old_json: &serde_json::Value, new_options: &TargetOptions) ->
         .into_iter()
         .chain(new_options.secrets_mut())
     {
-        if reveal_inline(slot).is_err() {
+        if slot.reveal_inline().is_err() {
             return true;
         }
     }
