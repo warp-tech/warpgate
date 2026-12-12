@@ -23,7 +23,7 @@ pub(super) async fn release_managed<E: OwnedEntity>(
     admin: &AdminContext,
     id: E::Id,
 ) -> Result<(), WarpgateError> {
-    admin.require(AdminPermission::ConfigEdit)?;
+    admin.require(AdminPermission::GitopsManage)?;
     if let Some(provider) = release::<E, _>(&admin.services().db, id).await? {
         AuditEvent::ProviderResourceReleased {
             provider: provider.label(),
@@ -151,7 +151,7 @@ impl Api {
         admin: AdminContext,
         body: LimitedJson<SyncGitopsRequest, SYNC_BODY_LIMIT>,
     ) -> Result<SyncGitopsResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::GitopsManage)?;
 
         let LimitedJson(SyncGitopsRequest { force_prune, yaml }) = body;
         let request = SyncRequest::Admin {
@@ -178,7 +178,7 @@ impl Api {
         admin: AdminContext,
         body: LimitedJson<SyncGitopsRequest, SYNC_BODY_LIMIT>,
     ) -> Result<DryRunGitopsResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::GitopsManage)?;
 
         let LimitedJson(SyncGitopsRequest { force_prune, yaml }) = body;
         let services = admin.services();
@@ -196,15 +196,14 @@ impl Api {
     }
 
     /// Every target, group, role and SSH client key that GitOps doesn't
-    /// manage yet, as resource documents that adopt them. Contains their
-    /// credentials in plain text.
+    /// manage yet, as resource documents that adopt them.
     #[oai(
         path = "/gitops/export",
         method = "get",
         operation_id = "export_gitops_unmanaged"
     )]
     async fn api_export(&self, admin: AdminContext) -> Result<ExportGitopsResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::GitopsManage)?;
         let yaml = export::unmanaged(&admin.services().db).await?;
         AuditEvent::UnmanagedResourcesExported {
             actor_user_id: admin.auth.user_id(),
@@ -255,7 +254,7 @@ impl Api {
         id: Path<Uuid>,
     ) -> Result<GetGitopsSyncPlanResponse, WarpgateError> {
         // The field values in a plan span every managed resource
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::GitopsManage)?;
         let Some(row) = ProviderSync::Entity::find_by_id(id.0)
             .one(&admin.services().db)
             .await?

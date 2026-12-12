@@ -125,14 +125,14 @@
 
 <StickyActionBar>
     {#snippet start()}
-        {#if $adminPermissions.configEdit}
+        {#if $adminPermissions.gitopsManage}
             <a class="btn btn-secondary me-auto" href="/config/gitops" use:link>
                 Configure
             </a>
         {/if}
     {/snippet}
     {#snippet children()}
-        {#if $adminPermissions.configEdit}
+        {#if $adminPermissions.gitopsManage}
             <input
                 type="file"
                 accept=".yaml,.yml"

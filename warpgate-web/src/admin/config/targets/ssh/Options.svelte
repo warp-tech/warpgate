@@ -3,10 +3,13 @@
     import { Alert, FormGroup, Input } from '@sveltestrap/sveltestrap'
     import {
         api,
+        PostQuantumTargetProtocol,
         type SSHClientKey,
+        SshCryptoLevel,
         type Target,
         type TargetOptionsTargetSSHOptions,
     } from 'admin/lib/api'
+    import PostQuantumOverride from 'admin/lib/PostQuantumOverride.svelte'
     import Section from 'admin/lib/Section.svelte'
     import { adminPermissions } from 'admin/lib/store'
     import OnboardingHint from 'common/OnboardingHint.svelte'
@@ -228,12 +231,16 @@
 </Section>
 
 <Section title="Security" id="security">
-    <div class="d-flex">
-        <Input
-            class="mb-0 me-2"
-            type="switch"
-            label="Allow insecure SSH algorithms (e.g. for older network devices)"
-            bind:checked={options.allowInsecureAlgos}
-        />
-    </div>
+    <FormGroup floating label="Cryptography level">
+        <Input type="select" bind:value={options.cryptoLevel}>
+            <option value={SshCryptoLevel.AllowLegacy}>
+                Allow legacy algorithms (SHA-1, CBC, 3DES, DSA)
+            </option>
+            <option value={SshCryptoLevel.Modern}>Modern</option>
+            <option value={SshCryptoLevel.PostQuantumOnly}>
+                Post-quantum key exchange only
+            </option>
+        </Input>
+    </FormGroup>
+    <PostQuantumOverride protocol={PostQuantumTargetProtocol.Ssh} />
 </Section>

@@ -1,6 +1,6 @@
 [package]
 name = "warpgate-secrets-vault"
-version = "0.31.1"
+version = "0.32.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -16,6 +16,7 @@ vaultrs = { version = "0.8", default-features = false, features = [
     "rustls-no-provider",
 ] }
 warpgate-common = { path = "../warpgate-common" }
+warpgate-tls = { path = "../warpgate-tls" }
 
 [dev-dependencies]
 rustls = { workspace = true, features = ["aws-lc-rs"] }

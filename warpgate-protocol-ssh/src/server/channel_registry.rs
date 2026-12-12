@@ -378,13 +378,15 @@ mod tests {
     use std::sync::Arc;
 
     use russh::ChannelId;
-    use russh::keys::ssh_encoding::Decode;
+    use russh::keys::ssh_encoding::{Decode, Decoder};
     use tokio::sync::Semaphore;
 
     use super::*;
 
     fn client_id(number: u8) -> ServerChannelId {
-        ServerChannelId(ChannelId::decode(&mut &[0, 0, 0, number][..]).unwrap())
+        ServerChannelId(
+            ChannelId::decode(&mut Decoder::new(&[0, 0, 0, number][..]).unwrap()).unwrap(),
+        )
     }
 
     #[test]

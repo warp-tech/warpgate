@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import time
@@ -165,6 +166,42 @@ class Test:
         passwords = _snapshot_passwords(wg.config_path)
         assert passwords
         assert all(password == "" for password in passwords)
+
+    def test_gitops_export_holds_credentials_encrypted(
+        self,
+        processes: ProcessManager,
+        timeout,
+    ):
+        db_port = processes.start_mysql_server()
+        wg = processes.start_wg(env={"WARPGATE_ENCRYPTION_KEY": _key()})
+        wait_port(wg.http_port, for_process=wg.process, recv=False)
+        wait_mysql_port(db_port)
+        wait_port(wg.mysql_port, recv=False)
+
+        with admin_client(f"https://localhost:{wg.http_port}") as api:
+            user, target = _provision(api, db_port)
+
+            exported = api.export_gitops_unmanaged()
+            # A plaintext key is a `|` block and fails the prefix check too
+            credentials = re.findall(
+                r"^\s*(?:password|private_key): (.+)$", exported, re.MULTILINE
+            )
+            assert credentials, exported
+            assert all(
+                value.strip("\"'").startswith(ENVELOPE_PREFIX) for value in credentials
+            ), exported
+
+            # Syncing the export back adopts every row and changes no field,
+            # encrypted credentials included
+            synced = api.sync_gitops(sdk.SyncGitopsRequest(yaml=exported))
+            assert (synced.status, synced.error) == ("Applied", None)
+            plan = api.get_gitops_sync_plan(synced.id)
+            assert plan
+            assert all(change.action == "adopt" and not change.fields for change in plan)
+
+        returncode, output = _query(processes, wg, user, target, timeout)
+        assert returncode == 0
+        assert b"marker" in output
 
     def test_backfill_encrypts_existing_rows(
         self,

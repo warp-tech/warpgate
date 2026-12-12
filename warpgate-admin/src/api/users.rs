@@ -440,8 +440,9 @@ impl DetailApi {
         let mut ldap_server_id = None;
         let mut ldap_object_uuid = None;
 
+        let crypto_level = super::ldap_servers::ldap_crypto_level(&admin).await?;
         for ldap_server in ldap_servers {
-            let ldap_config = warpgate_ldap::LdapConfig::try_from(&ldap_server)?;
+            let ldap_config = ldap_server.ldap_config(crypto_level)?;
 
             match warpgate_ldap::find_user_by_username(&ldap_config, username).await {
                 Ok(Some(ldap_user)) => {

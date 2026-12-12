@@ -7,15 +7,48 @@ use sea_orm::{
     QueryOrder, Set,
 };
 use uuid::Uuid;
-use warpgate_common::{AdminPermission, Secret, UserId, WarpgateError};
+use warpgate_common::{AdminPermission, PostQuantumService, Secret, UserId, WarpgateError};
 use warpgate_common_http::errors::bad_request;
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
 use warpgate_db_entities::{LdapServer, Parameters};
-use warpgate_ldap::LdapUsernameAttribute;
-use warpgate_tls::TlsMode;
+use warpgate_ldap::{LdapTls, LdapUsernameAttribute};
+use warpgate_tls::{TlsCryptoLevel, TlsMode};
 
 use super::AdminContext;
 use crate::api::common::case_insensitive_search;
+
+pub async fn ldap_crypto_level(admin: &AdminContext) -> Result<TlsCryptoLevel, WarpgateError> {
+    admin
+        .services()
+        .service_crypto_level(PostQuantumService::Ldap)
+        .await
+}
+
+/// The connection test and base DN discovery read only these fields. The
+/// user lookup fields keep their defaults
+async fn connection_config(
+    admin: &AdminContext,
+    host: &str,
+    port: i32,
+    bind_dn: &str,
+    bind_password: String,
+    tls_mode: TlsMode,
+    tls_verify: bool,
+) -> Result<warpgate_ldap::LdapConfig, WarpgateError> {
+    Ok(warpgate_ldap::LdapConfig {
+        host: host.into(),
+        port: port as u16,
+        bind_dn: bind_dn.into(),
+        bind_password,
+        tls: LdapTls::new(tls_mode, ldap_crypto_level(admin).await?),
+        tls_verify,
+        base_dns: vec![],
+        user_filter: String::new(),
+        username_attribute: LdapUsernameAttribute::Cn,
+        ssh_key_attribute: String::new(),
+        uuid_attribute: None,
+    })
+}
 
 #[derive(Object)]
 struct ImportLdapUsersRequest {
@@ -59,7 +92,7 @@ impl ImportApi {
         let Some(server) = LdapServer::Entity::find_by_id(id.0).one(db).await? else {
             return Ok(ImportLdapUsersResponse::NotFound);
         };
-        let ldap_config = warpgate_ldap::LdapConfig::try_from(&server)?;
+        let ldap_config = server.ldap_config(ldap_crypto_level(&admin).await?)?;
         let all_users = warpgate_ldap::list_users(&ldap_config).await?;
         let mut imported = Vec::new();
         for dn in &body.dns {
@@ -174,7 +207,10 @@ impl From<LdapServer::Model> for LdapServerResponse {
 struct CreateLdapServerRequest {
     name: String,
     host: String,
-    #[oai(default = "default_port")]
+    #[oai(
+        default = "default_port",
+        validator(minimum(value = "1"), maximum(value = "65535"))
+    )]
     port: i32,
     bind_dn: String,
     bind_password: Secret<String>,
@@ -237,6 +273,7 @@ const fn default_uuid_attribute() -> String {
 struct UpdateLdapServerRequest {
     name: String,
     host: String,
+    #[oai(validator(minimum(value = "1"), maximum(value = "65535")))]
     port: i32,
     bind_dn: String,
     bind_password: Option<Secret<String>>,
@@ -254,6 +291,7 @@ struct UpdateLdapServerRequest {
 #[derive(Object)]
 struct TestLdapServerRequest {
     host: String,
+    #[oai(validator(minimum(value = "1"), maximum(value = "65535")))]
     port: i32,
     bind_dn: String,
     bind_password: Secret<String>,
@@ -373,24 +411,16 @@ impl ListApi {
             return Err(WarpgateError::NameTaken);
         }
 
-        // Create LDAP config for discovery
-        let ldap_config = warpgate_ldap::LdapConfig {
-            host: body.host.clone(),
-            port: body.port as u16,
-            bind_dn: body.bind_dn.clone(),
-            bind_password: body.bind_password.expose_secret().clone(),
-            tls_mode: body.tls_mode,
-            tls_verify: body.tls_verify,
-            base_dns: vec![],
-            user_filter: body.user_filter.clone(),
-            username_attribute: body.username_attribute,
-            ssh_key_attribute: body.ssh_key_attribute.clone(),
-            uuid_attribute: if body.uuid_attribute.is_empty() {
-                None
-            } else {
-                Some(body.uuid_attribute.clone())
-            },
-        };
+        let ldap_config = connection_config(
+            &admin,
+            &body.host,
+            body.port,
+            &body.bind_dn,
+            body.bind_password.expose_secret().clone(),
+            body.tls_mode,
+            body.tls_verify,
+        )
+        .await?;
 
         // Discover base DNs
         let base_dns = if std::env::var("WARPGATE_UNDER_TEST")
@@ -441,19 +471,16 @@ impl ListApi {
     ) -> Result<TestLdapServerConnectionResponse, WarpgateError> {
         admin.require(AdminPermission::ConfigEdit)?;
 
-        let ldap_config = warpgate_ldap::LdapConfig {
-            host: body.host.clone(),
-            port: body.port as u16,
-            bind_dn: body.bind_dn.clone(),
-            bind_password: body.bind_password.expose_secret().clone(),
-            tls_mode: body.tls_mode,
-            tls_verify: body.tls_verify,
-            base_dns: vec![],
-            user_filter: String::new(),
-            username_attribute: LdapUsernameAttribute::Cn,
-            ssh_key_attribute: "sshPublicKey".to_string(),
-            uuid_attribute: None,
-        };
+        let ldap_config = connection_config(
+            &admin,
+            &body.host,
+            body.port,
+            &body.bind_dn,
+            body.bind_password.expose_secret().clone(),
+            body.tls_mode,
+            body.tls_verify,
+        )
+        .await?;
 
         if std::env::var("WARPGATE_UNDER_TEST")
             .unwrap_or_default()
@@ -627,23 +654,19 @@ impl DetailApi {
         model.ssh_key_attribute = Set(body.ssh_key_attribute.clone());
         model.uuid_attribute = Set(body.uuid_attribute.clone());
 
-        // Re-discover base DNs if connection details changed
-        let ldap_config = warpgate_ldap::LdapConfig {
-            host: body.host.clone(),
-            port: body.port as u16,
-            bind_dn: body.bind_dn.clone(),
-            bind_password: body.bind_password.as_ref().map_or_else(
-                || model.bind_password.clone().unwrap(),
+        let ldap_config = connection_config(
+            &admin,
+            &body.host,
+            body.port,
+            &body.bind_dn,
+            body.bind_password.as_ref().map_or_else(
+                || server.bind_password.clone(),
                 |p| p.expose_secret().clone(),
             ),
-            tls_mode: body.tls_mode,
-            tls_verify: body.tls_verify,
-            base_dns: vec![],
-            user_filter: body.user_filter.clone(),
-            username_attribute: body.username_attribute,
-            ssh_key_attribute: body.ssh_key_attribute.clone(),
-            uuid_attribute: None,
-        };
+            body.tls_mode,
+            body.tls_verify,
+        )
+        .await?;
 
         if let Ok(base_dns) = warpgate_ldap::discover_base_dns(&ldap_config).await {
             model.base_dns = Set(serde_json::to_value(&base_dns)?);
@@ -725,7 +748,7 @@ impl QueryApi {
             return Ok(GetLdapUsersResponse::Ok(Json(vec![])));
         }
 
-        let ldap_config = warpgate_ldap::LdapConfig::try_from(&server)?;
+        let ldap_config = server.ldap_config(ldap_crypto_level(&admin).await?)?;
         let users = match warpgate_ldap::list_users(&ldap_config).await {
             Ok(users) => users,
             Err(e) => {
