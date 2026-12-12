@@ -8242,7 +8242,7 @@ checksum = "0662b098655e5e779a80041b640702e341cf3ede4560ecc103cf0ef098c8e33e"
 dependencies = [
  "hashlink 0.12.2",
  "ordered-float 5.5.1",
- "saphyr-parser",
+ "saphyr-parser 0.2.2",
  "thiserror 2.0.21",
 ]
 
@@ -8251,6 +8251,16 @@ name = "saphyr-parser"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c6220586c3dacac54bfddec87af86ddb31862d29666e7e35cf4baf70a25d387"
+dependencies = [
+ "arraydeque",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "saphyr-parser"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
 dependencies = [
  "arraydeque",
  "thiserror 2.0.21",
@@ -10822,7 +10832,7 @@ dependencies = [
  "poem-openapi",
  "reqwest",
  "saphyr",
- "saphyr-parser",
+ "saphyr-parser 0.4.1",
  "schemars 1.2.3",
  "serde",
  "serde_json",
