@@ -3,8 +3,10 @@ use std::collections::{BTreeSet, HashSet};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
+use warpgate_common::encryption::EncryptionError;
 use warpgate_common::{
-    MaybeSecretRef, ProviderId, StoredSecrets, TargetOptions, public_key_of_pem,
+    MaybeSecretRef, ProviderId, StoredSecrets, TargetOptions, TargetSecrets,
+    public_key_of_private_key,
 };
 use warpgate_db_entities::ProviderSync::PlannedField;
 
@@ -21,8 +23,8 @@ pub struct Row<S> {
 }
 
 impl<S: Comparable> Row<S> {
-    pub fn compared(&self) -> ComparableValues {
-        self.live.compared().named(&self.name)
+    pub fn compared(&self) -> Result<ComparableValues, EncryptionError> {
+        Ok(self.live.compared()?.named(&self.name))
     }
 }
 
@@ -135,34 +137,34 @@ impl ComparableValues {
     }
 }
 
-/// A spec as the diff compares it, with its references as written
 pub trait Comparable {
-    fn compared(&self) -> ComparableValues;
+    // Fails when an inline credential can't be decrypted
+    fn compared(&self) -> Result<ComparableValues, EncryptionError>;
 }
 
 impl Comparable for TargetGroupSpec {
-    fn compared(&self) -> ComparableValues {
-        ComparableValues::plain(self)
+    fn compared(&self) -> Result<ComparableValues, EncryptionError> {
+        Ok(ComparableValues::plain(self))
     }
 }
 
 impl Comparable for RoleSpec {
-    fn compared(&self) -> ComparableValues {
-        ComparableValues::plain(self)
+    fn compared(&self) -> Result<ComparableValues, EncryptionError> {
+        Ok(ComparableValues::plain(self))
     }
 }
 
 impl Comparable for SshClientKeySpec {
-    fn compared(&self) -> ComparableValues {
-        ComparableValues {
-            value: json!({ "spec": { "private_key": key_identity(self), "is_default": self.is_default } }),
+    fn compared(&self) -> Result<ComparableValues, EncryptionError> {
+        Ok(ComparableValues {
+            value: json!({ "spec": { "private_key": key_identity(self)?, "is_default": self.is_default } }),
             credentials: HashSet::from([Path::keys(&["spec", "private_key"])]),
-        }
+        })
     }
 }
 
 impl Comparable for TargetSpec {
-    fn compared(&self) -> ComparableValues {
+    fn compared(&self) -> Result<ComparableValues, EncryptionError> {
         compare_target(self, |_, name| name.to_owned())
     }
 }
@@ -171,7 +173,7 @@ impl Comparable for TargetSpec {
 pub fn compare_target(
     spec: &TargetSpec,
     resolve: impl Fn(ResourceKind, &str) -> String,
-) -> ComparableValues {
+) -> Result<ComparableValues, EncryptionError> {
     let mut spec = spec.clone();
     spec.group = spec
         .group
@@ -194,26 +196,30 @@ pub fn compare_target(
         .as_ref()
         .map(|key| resolve(ResourceKind::SshClientKey, key));
 
+    // resources' secrets must be decrypted before comparison due to different salts
+    for slot in spec.options.secrets_mut() {
+        slot.reveal_inline()?;
+    }
+
     let mut value = to_value(&spec);
     spec.references.put(&mut value);
-    ComparableValues {
+    Ok(ComparableValues {
         credentials: credential_paths(&spec.options),
         value: json!({ "spec": value }),
-    }
+    })
 }
 
 /// A literal key compares by its public key, so the same key in another
 /// format is no change; a reference compares as written. Null if a literal
 /// isn't a private key.
-pub fn key_identity(spec: &SshClientKeySpec) -> Value {
-    match &spec.private_key {
-        MaybeSecretRef::Inline(secret) => secret
-            .reveal()
-            .ok()
-            .and_then(|pem| public_key_of_pem(pem.expose_secret()).ok())
-            .map_or(Value::Null, Value::String),
+pub fn key_identity(spec: &SshClientKeySpec) -> Result<Value, EncryptionError> {
+    Ok(match &spec.private_key {
+        MaybeSecretRef::Inline(secret) => {
+            public_key_of_private_key(secret.reveal()?.expose_secret())
+                .map_or(Value::Null, Value::String)
+        }
         other => to_value(other),
-    }
+    })
 }
 
 /// Paths of every credential field, found as the fields that redaction
@@ -334,7 +340,10 @@ mod tests {
     }
 
     fn planned(before: &Row<TargetSpec>, after: &Row<TargetSpec>) -> Vec<PlannedField> {
-        let fields = before.compared().changes_to(&after.compared());
+        let fields = before
+            .compared()
+            .unwrap()
+            .changes_to(&after.compared().unwrap());
         fields.iter().map(PlannedField::from).collect()
     }
 
@@ -431,7 +440,10 @@ mod tests {
 
     #[test]
     fn contents_are_the_set_fields_without_credential_values() {
-        let fields = mysql("db", 3306, "old-secret").compared().contents();
+        let fields = mysql("db", 3306, "old-secret")
+            .compared()
+            .unwrap()
+            .contents();
         let port = fields
             .iter()
             .find(|field| field.path == "spec.options.mysql.port");

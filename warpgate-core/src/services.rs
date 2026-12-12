@@ -15,14 +15,17 @@ use tokio::sync::{Mutex, broadcast};
 use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::auth::{AuthState, CredentialKind};
+use warpgate_common::helpers::net::PreAuth;
 use warpgate_common::{
-    GlobalParams, Protocol, Secret, TargetId, UserId, UserSessionId, WarpgateConfig, WarpgateError,
+    GlobalParams, PostQuantumPolicy, PostQuantumService, Protocol, Secret, TargetId, UserId,
+    UserSessionId, WarpgateConfig, WarpgateError,
 };
 use warpgate_db_entities::Parameters::MfaEnforcement;
 use warpgate_db_entities::{
     OtpCredential, Parameters, SsoCredential, TargetSession, Ticket, TicketRequest, UserSession,
     begin_write,
 };
+use warpgate_tls::{HandshakeFuture, TlsCryptoLevel};
 
 use crate::auth_state_store::ApprovalRequestSink;
 use crate::cluster::{Cluster, ClusterNotification, REAP_INTERVAL};
@@ -33,7 +36,7 @@ use crate::rate_limiting::RateLimiterRegistry;
 use crate::recordings::SessionRecordings;
 use crate::resources::AdmittedSessions;
 use crate::{
-    AuthStateStore, ConfigProvider, ConfigProviderEnum, DatabaseConfigProvider,
+    AuthStateStore, CachedParameter, ConfigProvider, ConfigProviderEnum, DatabaseConfigProvider,
     ListenerStatusRegistry, SecretBackendRegistry, SessionsFilter, State,
 };
 
@@ -52,6 +55,7 @@ pub struct Services {
     pub global_params: Arc<GlobalParams>,
     pub listener_status: ListenerStatusRegistry,
     pub secret_backends: Arc<SecretBackendRegistry>,
+    pub(crate) post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
 }
 
 /// How often a node picks up self approvals decided elsewhere. One query per
@@ -198,7 +202,11 @@ impl Services {
 
         let config = Arc::new(Mutex::new(config));
 
-        let config_provider = Arc::new(DatabaseConfigProvider::new(&db).into());
+        let post_quantum_policy = Arc::new(CachedParameter::new(db.clone(), |db| {
+            Box::pin(Parameters::Entity::post_quantum_policy(db))
+        }));
+        let config_provider =
+            Arc::new(DatabaseConfigProvider::new(&db, post_quantum_policy.clone()).into());
 
         let login_protection = Arc::new(LoginProtectionService::new(db.clone()).await?);
 
@@ -254,7 +262,12 @@ impl Services {
             db: db.clone(),
             recordings,
             config: config.clone(),
-            state: State::new(&db, &rate_limiter_registry, cluster.node_id),
+            state: State::new(
+                &db,
+                &rate_limiter_registry,
+                cluster.node_id,
+                post_quantum_policy.clone(),
+            ),
             cluster,
             rate_limiter_registry,
             config_provider,
@@ -264,6 +277,7 @@ impl Services {
             global_params: Arc::new(params),
             listener_status: Arc::default(),
             secret_backends,
+            post_quantum_policy,
         };
 
         {
@@ -317,6 +331,37 @@ impl Services {
         Ok(services)
     }
 
+    /// The policy in force on this node. It is re-read from the database
+    /// every few seconds, which applies a change on every node without a
+    /// restart
+    pub async fn post_quantum_policy(&self) -> Result<PostQuantumPolicy, WarpgateError> {
+        self.post_quantum_policy.get().await
+    }
+
+    pub async fn service_crypto_level(
+        &self,
+        service: PostQuantumService,
+    ) -> Result<TlsCryptoLevel, WarpgateError> {
+        Ok(self.post_quantum_policy().await?.service_level(service))
+    }
+
+    /// A predicate for `protocol`'s listener. It is true while clients
+    /// without a post-quantum key exchange must be refused, and an error
+    /// while the policy is unknown. The listener evaluates it per connection
+    pub fn post_quantum_required_for_clients(
+        &self,
+        protocol: Protocol,
+    ) -> impl Fn() -> HandshakeFuture<bool> + Send + Sync + 'static {
+        let policy = self.post_quantum_policy.clone();
+        move || {
+            let policy = policy.clone();
+            Box::pin(async move {
+                let policy = policy.get().await.map_err(std::io::Error::other)?;
+                Ok(policy.clients.contains(protocol))
+            })
+        }
+    }
+
     pub async fn admin_approval_timeout(&self) -> Result<Duration, WarpgateError> {
         crate::approvals::admin_approval_timeout(&self.db).await
     }
@@ -364,6 +409,8 @@ impl Services {
             .exec(&self.db)
             .await?;
 
+        let pre_auth = self.pre_auth(session_id).await;
+
         Ok(self.auth_state_store.lock().await.create(
             session_id,
             &user,
@@ -371,7 +418,20 @@ impl Services {
             target_name,
             policy,
             remote_ip,
+            pre_auth,
         ))
+    }
+
+    /// The unauthenticated phase of a local connection-bound session
+    pub(crate) async fn pre_auth(&self, session_id: &UserSessionId) -> Option<PreAuth> {
+        let session = self
+            .state
+            .lock()
+            .await
+            .user_sessions
+            .get(session_id)
+            .cloned()?;
+        session.lock().await.pre_auth().cloned()
     }
 
     async fn user_has_sso_credential(&self, user_id: UserId) -> Result<bool, WarpgateError> {

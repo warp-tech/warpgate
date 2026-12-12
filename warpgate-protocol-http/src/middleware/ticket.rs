@@ -124,6 +124,7 @@ impl<E: Endpoint> Endpoint for TicketMiddlewareEndpoint<E> {
                     &ticket_secret,
                     client_ip,
                     crate::common::PROTOCOL_NAME,
+                    &ctx.services().post_quantum_policy().await?,
                 )
                 .await?
                 {

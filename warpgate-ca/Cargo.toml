@@ -1,6 +1,6 @@
 [package]
 name = "warpgate-ca"
-version = "0.31.1"
+version = "0.32.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -12,7 +12,7 @@ data-encoding.workspace = true
 der = { version = "0.7", default-features = false, features = ["pem", "alloc"] }
 
 hex = { workspace = true, features = ["alloc"] }
-pem = { version = "3.0", default-features = false }
+pem = { version = "3.0", default-features = false, features = ["std"] }
 rcgen.workspace = true
 spki = { version = "0.7", default-features = false, features = ["pem"] }
 thiserror.workspace = true

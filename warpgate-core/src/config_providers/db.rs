@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use data_encoding::BASE64;
 use sea_orm::sea_query::{Expr, ExprTrait, Func, IntoIden, Query};
@@ -18,16 +19,19 @@ use warpgate_common::auth::{
 use warpgate_common::helpers::hash::{hash_secret, verify_password_hash};
 use warpgate_common::helpers::otp::verify_totp;
 use warpgate_common::{
-    Protocol, Target, TargetId, User, UserAuthCredential, UserId, UserPublicKeyCredential,
-    UserRequireCredentialsPolicy, UserSsoCredential, WarpgateError,
+    PostQuantumPolicy, PostQuantumService, Protocol, Target, TargetId, User, UserAuthCredential,
+    UserId, UserPublicKeyCredential, UserRequireCredentialsPolicy, UserSsoCredential,
+    WarpgateError,
 };
 use warpgate_db_entities as entities;
 use warpgate_sso::SsoProviderConfig;
 
-use super::{ConfigProvider, ValidatedApiToken};
+use super::{ConfigProvider, ValidatedApiToken, connectable_target};
+use crate::CachedParameter;
 
 pub struct DatabaseConfigProvider {
     db: DatabaseConnection,
+    post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
 }
 
 /// Joins active (non-revoked, non-expired) user role assignments to target
@@ -200,8 +204,44 @@ async fn stored_public_key(
 }
 
 impl DatabaseConfigProvider {
-    pub fn new(db: &DatabaseConnection) -> Self {
-        Self { db: db.clone() }
+    pub fn new(
+        db: &DatabaseConnection,
+        post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
+    ) -> Self {
+        Self {
+            db: db.clone(),
+            post_quantum_policy,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_policy(db: &DatabaseConnection) -> Self {
+        Self::new(
+            db,
+            Arc::new(CachedParameter::new(db.clone(), |_| {
+                Box::pin(async { Ok(PostQuantumPolicy::default()) })
+            })),
+        )
+    }
+
+    /// Apply the PQ policy to targets and return their Target::for_connection
+    async fn connectable<C: FromIterator<Target>>(
+        &self,
+        targets: impl IntoIterator<Item = entities::Target::Model>,
+    ) -> Result<C, WarpgateError> {
+        let policy = self.post_quantum_policy.get().await?;
+        targets
+            .into_iter()
+            .map(|target| connectable_target(target, &policy))
+            .collect()
+    }
+
+    async fn ldap_crypto_level(&self) -> Result<warpgate_tls::TlsCryptoLevel, WarpgateError> {
+        Ok(self
+            .post_quantum_policy
+            .get()
+            .await?
+            .service_level(PostQuantumService::Ldap))
     }
 
     async fn sync_ldap_ssh_keys(
@@ -227,7 +267,7 @@ impl DatabaseConfigProvider {
             return Ok(());
         }
 
-        let ldap_config = warpgate_ldap::LdapConfig::try_from(&ldap_server)?;
+        let ldap_config = ldap_server.ldap_config(self.ldap_crypto_level().await?)?;
 
         // Find user in LDAP by object UUID
         let ldap_user = warpgate_ldap::find_user_by_uuid(&ldap_config, ldap_object_uuid).await?;
@@ -321,8 +361,9 @@ impl DatabaseConfigProvider {
         let mut ldap_server_id = None;
         let mut ldap_object_uuid = None;
 
+        let crypto_level = self.ldap_crypto_level().await?;
         for ldap_server in ldap_servers {
-            let ldap_config = warpgate_ldap::LdapConfig::try_from(&ldap_server).map_err(|e| {
+            let ldap_config = ldap_server.ldap_config(crypto_level).map_err(|e| {
                 warn!(
                     "Failed to parse LDAP config for server {}: {}",
                     ldap_server.name, e
@@ -489,9 +530,7 @@ impl ConfigProvider for DatabaseConfigProvider {
             .all(db)
             .await?;
 
-        let targets: Result<Vec<Target>, _> = targets.into_iter().map(TryInto::try_into).collect();
-
-        Ok(targets?)
+        self.connectable(targets).await
     }
 
     async fn get_target_by_name(&self, name: &str) -> Result<Option<Target>, WarpgateError> {
@@ -502,19 +541,14 @@ impl ConfigProvider for DatabaseConfigProvider {
             .one(db)
             .await?;
 
-        target
-            .map(TryInto::try_into)
-            .transpose()
-            .map_err(Into::into)
+        Ok(self.connectable::<Vec<_>>(target).await?.pop())
     }
 
     async fn get_target_by_id(&self, id: TargetId) -> Result<Option<Target>, WarpgateError> {
-        entities::Target::Entity::find_by_id(id)
+        let target = entities::Target::Entity::find_by_id(id)
             .one(&self.db)
-            .await?
-            .map(TryInto::try_into)
-            .transpose()
-            .map_err(Into::into)
+            .await?;
+        Ok(self.connectable::<Vec<_>>(target).await?.pop())
     }
 
     async fn get_target_by_hostname(
@@ -542,10 +576,7 @@ impl ConfigProvider for DatabaseConfigProvider {
             .one(db)
             .await?;
 
-        target
-            .map(TryInto::try_into)
-            .transpose()
-            .map_err(Into::into)
+        Ok(self.connectable::<Vec<_>>(target).await?.pop())
     }
 
     async fn get_credential_policy(
@@ -1309,6 +1340,109 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_loaded_target_is_held_to_the_post_quantum_policy() {
+        use warpgate_common::{SshCryptoLevel, TargetOptions};
+        use warpgate_tls::TlsCryptoLevel;
+
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+
+        let add_target = async |name: &str, kind, options| {
+            entities::Target::ActiveModel {
+                id: Set(TargetId(Uuid::new_v4())),
+                name: Set(name.into()),
+                description: Set(String::new()),
+                kind: Set(kind),
+                options: Set(options),
+                rate_limit_bytes_per_second: Set(None),
+                group_id: Set(None),
+                ticket_max_duration_seconds: Set(None),
+                ticket_requests_disabled: Set(false),
+                ticket_require_approval: Set(false),
+                ticket_max_uses: Set(None),
+                require_approval: Set(false),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap()
+            .id
+        };
+        let id = add_target(
+            "legacy-box",
+            entities::Target::TargetKind::Ssh,
+            serde_json::json!({"ssh": {"host": "h"}}),
+        )
+        .await;
+
+        let policy = Arc::new(std::sync::Mutex::new(PostQuantumPolicy::default()));
+        let provider = DatabaseConfigProvider::new(
+            &db,
+            Arc::new(CachedParameter::every(
+                std::time::Duration::ZERO,
+                db.clone(),
+                {
+                    let policy = policy.clone();
+                    move |_| {
+                        let policy = policy.lock().unwrap().clone();
+                        Box::pin(async move { Ok(policy) })
+                    }
+                },
+            )),
+        );
+        let level = |target: Option<Target>| match target.unwrap().options {
+            TargetOptions::Ssh(options) => options.crypto_level,
+            other => panic!("{other:?}"),
+        };
+
+        assert_eq!(
+            level(provider.get_target_by_id(id).await.unwrap()),
+            SshCryptoLevel::Modern
+        );
+
+        *policy.lock().unwrap() = PostQuantumPolicy {
+            targets: [Protocol::Ssh].into_iter().collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            level(provider.get_target_by_id(id).await.unwrap()),
+            SshCryptoLevel::PostQuantumOnly
+        );
+        assert_eq!(
+            level(provider.get_target_by_name("legacy-box").await.unwrap()),
+            SshCryptoLevel::PostQuantumOnly
+        );
+        assert_eq!(
+            level(provider.list_targets().await.unwrap().pop()),
+            SshCryptoLevel::PostQuantumOnly
+        );
+
+        add_target(
+            "app",
+            entities::Target::TargetKind::Http,
+            serde_json::json!({
+                "http": {"url": "http://app.internal", "external_host": "app.example.com"},
+            }),
+        )
+        .await;
+        *policy.lock().unwrap() = PostQuantumPolicy {
+            targets: [Protocol::Http].into_iter().collect(),
+            ..Default::default()
+        };
+        let by_hostname = provider
+            .get_target_by_hostname("app.example.com")
+            .await
+            .unwrap();
+        match by_hostname.unwrap().options {
+            TargetOptions::Http(options) => {
+                assert_eq!(options.tls.crypto_level, TlsCryptoLevel::PostQuantumOnly);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// Two users may enrol the very same public key. Keyed on the material
     /// alone they would be one credential, and an approval remembered for one
     /// would be matched by the other.
@@ -1325,7 +1459,7 @@ mod tests {
         add_key(&db, alice, key).await;
         add_key(&db, bob, key).await;
 
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
         let offered = offered_key(key);
         let for_alice = provider
             .validate_credential("alice", &offered)
@@ -1358,7 +1492,7 @@ mod tests {
         let user_id = user_named(&db, "alice").await;
         let credential_id = add_key(&db, user_id, old).await;
 
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
         let before = provider
             .validate_credential("alice", &offered_key(old))
             .await
@@ -1403,7 +1537,7 @@ mod tests {
         migrate_database(&db).await.unwrap();
         user_with_password(&db, "alice", "same-password").await;
 
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
         let submitted = AuthCredential::Password("same-password".to_string().into());
         let before = provider
             .validate_credential("alice", &submitted)
@@ -1457,7 +1591,7 @@ mod tests {
         user_with_password(&db, "alice", "same-password").await;
         user_with_password(&db, "bob", "same-password").await;
 
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
         let submitted = AuthCredential::Password("same-password".to_string().into());
 
         let alice = provider
@@ -1564,7 +1698,7 @@ mod tests {
             },
         }))
         .unwrap();
-        DatabaseConfigProvider::new(db)
+        DatabaseConfigProvider::without_policy(db)
             .username_for_sso_credential(login, None, config)
             .await
             .unwrap()
@@ -1700,7 +1834,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
         for (login, valid) in [
             (by_subject("keycloak", "sub-alice"), true),
             (by_subject("keycloak", "other"), false),
@@ -1723,7 +1857,7 @@ mod tests {
         user_named(&db, "sso-only").await;
         user_with_password(&db, "has-password", "password").await;
 
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
         for (username, expected) in [
             ("sso-only", CredentialKind::WebUserApproval),
             ("has-password", CredentialKind::Password),

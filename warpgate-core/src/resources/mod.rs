@@ -14,10 +14,9 @@ use sea_orm::prelude::Expr;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QuerySelect, TryGetable,
 };
-use warpgate_common::{
-    MaybeSecretRef, ProviderId, RowId, StoredSecret, UserSessionId, WarpgateError,
-};
+use warpgate_common::{ProviderId, RowId, UserSessionId, WarpgateError};
 use warpgate_resources::ResourceKind;
+use warpgate_tls::RustlsSetupError;
 
 use crate::db::is_unique_violation;
 
@@ -41,6 +40,8 @@ pub enum ResourceError {
     KeyTaken,
     #[error("at least one SSH client key must remain")]
     LastClientKey,
+    #[error("invalid TLS CA certificate: {0}")]
+    InvalidTlsCa(RustlsSetupError),
 
     #[error(transparent)]
     Other(#[from] WarpgateError),
@@ -162,14 +163,6 @@ pub async fn release<E: OwnedEntity, C: ConnectionTrait>(
     };
     set_owner::<E, C>(db, id, None).await?;
     Ok(Some(owner))
-}
-
-/// Decrypts an inline credential, so that it compares with a file's literal
-fn reveal_inline(slot: &mut MaybeSecretRef) -> Result<(), WarpgateError> {
-    if let MaybeSecretRef::Inline(secret) = slot {
-        *secret = StoredSecret::from(secret.reveal()?.expose_secret().clone());
-    }
-    Ok(())
 }
 
 const fn check_name(name: &str) -> Result<(), ResourceError> {

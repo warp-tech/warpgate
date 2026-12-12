@@ -1,0 +1,1 @@
+tests/fixtures/invalid/crypto-level.yaml:9:7 spec.options.ssh.allow_insecure_algos: contradicts `crypto_level`, which decides; remove this deprecated field

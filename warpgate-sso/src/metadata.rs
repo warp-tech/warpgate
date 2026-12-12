@@ -6,12 +6,12 @@ use std::time::{Duration, Instant};
 
 use openidconnect::http::Uri;
 use openidconnect::url::Url;
-use openidconnect::{AsyncHttpClient, HttpRequest, IssuerUrl, ProviderMetadataWithLogout, reqwest};
+use openidconnect::{AsyncHttpClient, HttpRequest, IssuerUrl, ProviderMetadataWithLogout};
 use tokio::sync::Mutex;
 use warpgate_common_cache::Cache;
 
-use crate::SsoError;
 use crate::config::SsoInternalProviderConfig;
+use crate::{HttpClient, SsoError};
 
 const METADATA_CACHE_TTL: Duration = Duration::from_secs(300);
 
@@ -127,7 +127,7 @@ async fn discover<'c, C: AsyncHttpClient<'c>>(
 async fn discover_at(
     issuer: IssuerUrl,
     discovery_url: &Url,
-    http_client: &reqwest::Client,
+    http_client: &HttpClient,
 ) -> Result<ProviderMetadataWithLogout, SsoError> {
     let well_known = issuer.join(".well-known/openid-configuration")?;
     let discovery_uri: Uri = discovery_url
@@ -146,7 +146,7 @@ async fn discover_at(
 
 pub async fn discover_metadata(
     config: &SsoInternalProviderConfig,
-    http_client: &reqwest::Client,
+    http_client: &HttpClient,
 ) -> Result<ProviderMetadataWithLogout, SsoError> {
     let issuer = config.issuer_url()?;
     METADATA_CACHE
@@ -187,7 +187,7 @@ async fn evict_for_forced_refresh(key: &MetadataCacheKey) -> bool {
 
 pub async fn refresh_metadata(
     config: &SsoInternalProviderConfig,
-    http_client: &reqwest::Client,
+    http_client: &HttpClient,
 ) -> Result<ProviderMetadataWithLogout, SsoError> {
     evict_for_forced_refresh(&metadata_cache_key(config)?).await;
     discover_metadata(config, http_client).await
@@ -404,9 +404,9 @@ pub mod tests {
         (base, task)
     }
 
-    fn client() -> openidconnect::reqwest::Client {
+    fn client() -> crate::HttpClient {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        openidconnect::reqwest::Client::new()
+        crate::HttpClient::new(reqwest::Client::new())
     }
 
     fn custom_config(issuer: &str, discovery: Option<String>) -> crate::SsoInternalProviderConfig {

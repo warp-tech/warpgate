@@ -4,9 +4,11 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
+use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ServerConfig};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use crate::PostQuantumPreferringServerConfig;
 
 #[derive(thiserror::Error, Debug)]
 pub enum MaybeTlsStreamError {
@@ -224,15 +226,16 @@ impl<S> UpgradableStream<tokio_rustls::server::TlsStream<PrefixedStream<S>>> for
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    type UpgradeConfig = Arc<ServerConfig>;
+    type UpgradeConfig = PostQuantumPreferringServerConfig;
 
     async fn upgrade(
         self,
         tls_config: Self::UpgradeConfig,
         leftover: Bytes,
     ) -> Result<tokio_rustls::server::TlsStream<PrefixedStream<S>>, MaybeTlsStreamError> {
-        let acceptor = tokio_rustls::TlsAcceptor::from(tls_config);
-        Ok(acceptor.accept(PrefixedStream::new(self, leftover)).await?)
+        Ok(tls_config
+            .accept(PrefixedStream::new(self, leftover))
+            .await?)
     }
 }
 

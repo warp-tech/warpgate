@@ -16,8 +16,8 @@ use warpgate_common::auth::{
 use warpgate_common::{Protocol, Secret, UserSessionId, WarpgateError};
 
 use crate::approvals::{GateOutcome, GatedConnection};
-use crate::auth::submit_credential;
-use crate::login_protection::FailedAttemptInfo;
+use crate::auth::{submit_credential, unless_refused};
+use crate::auth_state_store::TIMEOUT;
 use crate::{
     ApprovedTarget, AuthorizedIdentity, Services, TargetAuthorization, authorize_and_spend_ticket,
     authorize_for_target_by_name, wait_for_auth_completion,
@@ -115,23 +115,6 @@ pub async fn run_db_authorization<T: DbAuthTransport>(
     selector: AuthSelector,
     remote_ip: IpAddr,
 ) -> Result<Option<ApprovedTarget>, T::Error> {
-    // A lookup error must fail closed: propagate it rather than letting a
-    // possibly-blocked IP through.
-    if let Some(block_info) = services
-        .login_protection
-        .check_ip_blocked(&remote_ip)
-        .await?
-    {
-        warn!(
-            ip = %remote_ip,
-            expires_at = %block_info.expires_at,
-            protocol = %T::PROTOCOL,
-            "Auth from blocked IP"
-        );
-        transport.send_denied().await?;
-        return Ok(None);
-    }
-
     match selector {
         AuthSelector::User {
             username,
@@ -155,6 +138,7 @@ pub async fn run_db_authorization<T: DbAuthTransport>(
                 &secret,
                 Some(remote_ip),
                 T::PROTOCOL,
+                &services.post_quantum_policy().await?,
             )
             .await?
             else {
@@ -205,18 +189,6 @@ async fn authorize_user<T: DbAuthTransport>(
     remote_ip: IpAddr,
     auth_ok: AuthOkPermit,
 ) -> Result<Option<ApprovedTarget>, T::Error> {
-    // As with the IP check above, a lookup error fails closed.
-    if services
-        .login_protection
-        .check_user_locked(username)
-        .await?
-        .is_some()
-    {
-        warn!(%username, protocol = %T::PROTOCOL, "Auth for locked user");
-        transport.send_denied().await?;
-        return Ok(None);
-    }
-
     let state_arc = services
         .create_auth_state(
             &session_id,
@@ -227,7 +199,11 @@ async fn authorize_user<T: DbAuthTransport>(
             Some(remote_ip),
             Some("password"),
         )
-        .await?;
+        .await;
+    let Some(state_arc) = unless_refused(state_arc)? else {
+        transport.send_denied().await?;
+        return Ok(None);
+    };
 
     // Sent before the approval prompt because some clients discard anything that
     // arrives ahead of it, which spends the permit early.
@@ -257,7 +233,10 @@ async fn authorize_user<T: DbAuthTransport>(
                 .await?
                 else {
                     warn!("Target {target_name} not authorized for user {username}");
-                    record_password_failure(services, username, remote_ip, T::PROTOCOL).await;
+                    services
+                        .login_protection
+                        .note_failed_login(remote_ip, username, T::PROTOCOL, "password")
+                        .await;
                     transport.send_denied().await?;
                     return Ok(None);
                 };
@@ -305,12 +284,9 @@ async fn authorize_user<T: DbAuthTransport>(
                     services.config_provider.as_ref(),
                     &services.login_protection,
                 )
-                .await?;
+                .await;
 
-                // Only an invalid password counts toward brute-force protection;
-                // a valid one that needs a further factor does not.
-                if !outcome.is_valid() {
-                    record_password_failure(services, username, remote_ip, T::PROTOCOL).await;
+                if !unless_refused(outcome)?.is_some_and(|outcome| outcome.is_valid()) {
                     transport.send_denied().await?;
                     return Ok(None);
                 }
@@ -361,6 +337,7 @@ async fn authorize_user<T: DbAuthTransport>(
                     return Ok(None);
                 }
 
+                state_arc.lock().await.awaiting_web_approval(*TIMEOUT);
                 if !matches!(
                     wait_for_auth_completion(&state_arc).await,
                     AuthResult::Accepted { .. }
@@ -378,27 +355,13 @@ async fn authorize_user<T: DbAuthTransport>(
             }
 
             AuthResult::Rejected => {
-                record_password_failure(services, username, remote_ip, T::PROTOCOL).await;
+                services
+                    .login_protection
+                    .note_failed_login(remote_ip, username, T::PROTOCOL, "password")
+                    .await;
                 transport.send_denied().await?;
                 return Ok(None);
             }
         }
     }
-}
-
-async fn record_password_failure(
-    services: &Services,
-    username: &str,
-    remote_ip: IpAddr,
-    protocol: Protocol,
-) {
-    let _ = services
-        .login_protection
-        .record_failed_attempt(FailedAttemptInfo {
-            username: username.to_owned(),
-            remote_ip,
-            protocol,
-            credential_type: "password".to_owned(),
-        })
-        .await;
 }
