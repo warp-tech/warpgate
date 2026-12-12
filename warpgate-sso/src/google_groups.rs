@@ -1,7 +1,8 @@
-use openidconnect::reqwest;
-use serde::Deserialize;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
-use yup_oauth2::{ServiceAccountAuthenticator, ServiceAccountKey};
 
 use crate::SsoError;
 use crate::config::SsoInternalProviderConfig;
@@ -22,6 +23,25 @@ struct DirectoryGroup {
 const DIRECTORY_SCOPE: &str = "https://www.googleapis.com/auth/admin.directory.group.readonly";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const DIRECTORY_GROUPS_URL: &str = "https://admin.googleapis.com/admin/directory/v1/groups";
+const JWT_BEARER_GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+const ASSERTION_LIFETIME_SECONDS: u64 = 3600;
+
+/// The service account's assertion for a token as `sub`, through domain-wide
+/// delegation
+#[derive(Serialize)]
+struct ServiceAccountAssertion<'a> {
+    iss: &'a str,
+    sub: &'a str,
+    scope: &'a str,
+    aud: &'a str,
+    iat: u64,
+    exp: u64,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    access_token: String,
+}
 
 /// Fetches the user's Google Workspace group memberships via the Directory API.
 ///
@@ -32,6 +52,7 @@ const DIRECTORY_GROUPS_URL: &str = "https://admin.googleapis.com/admin/directory
 /// Returns `Ok(None)` if not a Google provider or service account is not configured.
 pub async fn fetch_groups_if_configured(
     config: &SsoInternalProviderConfig,
+    http_client: &reqwest::Client,
     user_email: Option<&str>,
 ) -> Result<Option<Vec<String>>, SsoError> {
     let SsoInternalProviderConfig::Google {
@@ -51,9 +72,12 @@ pub async fn fetch_groups_if_configured(
 
     debug!("Fetching Google groups for {user_email}");
 
-    let http_client = reqwest::ClientBuilder::new().build()?;
-    let access_token = get_access_token(sa_email, sa_key, admin_email).await?;
-    let groups = fetch_user_groups(&http_client, &access_token, user_email).await?;
+    let access_token = get_access_token(http_client, sa_email, sa_key, admin_email)
+        .await
+        .inspect_err(|_| {
+            warn!("Ensure that domain-wide delegation is enabled for your service account's client ID with a {DIRECTORY_SCOPE} scope and that Admin SDK API is enabled for your Google Cloud project: https://console.cloud.google.com/apis/library/admin.googleapis.com");
+        })?;
+    let groups = fetch_user_groups(http_client, &access_token, user_email).await?;
 
     debug!("Google groups for {user_email}: {groups:?}");
     Ok(Some(groups))
@@ -72,40 +96,59 @@ async fn parse_json_response<T: serde::de::DeserializeOwned>(
 }
 
 async fn get_access_token(
+    http_client: &reqwest::Client,
     service_account_email: &str,
     private_key_pem: &str,
     admin_email: &str,
 ) -> Result<String, SsoError> {
-    let key = ServiceAccountKey {
-        key_type: None,
-        project_id: None,
-        private_key_id: None,
-        private_key: private_key_pem.to_string(),
-        client_email: service_account_email.to_string(),
-        client_id: None,
-        auth_uri: None,
-        token_uri: GOOGLE_TOKEN_URL.to_string(),
-        auth_provider_x509_cert_url: None,
-        client_x509_cert_url: None,
-    };
+    let iat = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| token_error("request failed", e))?
+        .as_secs();
+    let assertion = sign_assertion(service_account_email, private_key_pem, admin_email, iat)?;
 
-    let auth = ServiceAccountAuthenticator::builder(key)
-        .subject(admin_email.to_string())
-        .build()
+    let response = http_client
+        .post(GOOGLE_TOKEN_URL)
+        .form(&[("grant_type", JWT_BEARER_GRANT), ("assertion", &assertion)])
+        .send()
         .await
-        .map_err(|e| SsoError::GoogleDirectory(format!("authenticator init failed: {e}")))?;
+        .map_err(|e| token_error("request failed", e))?;
+    if !response.status().is_success() {
+        return Err(SsoError::GoogleDirectory(format!(
+            "service account token request failed with status {}: {}",
+            response.status(),
+            response.text().await.unwrap_or_default()
+        )));
+    }
+    let token: TokenResponse = parse_json_response(response, "token response").await?;
+    Ok(token.access_token)
+}
 
-    let token = auth
-        .token(&[DIRECTORY_SCOPE])
-        .await
-        .map_err(|e| SsoError::GoogleDirectory(format!("service account token request failed: {e}"))).inspect_err(|_| {
-            warn!("Ensure that domain-wide delegation is enabled for your service account's client ID with a {DIRECTORY_SCOPE} scope and that Admin SDK API is enabled for your Google Cloud project: https://console.cloud.google.com/apis/library/admin.googleapis.com");
-        })?;
+fn sign_assertion(
+    service_account_email: &str,
+    private_key_pem: &str,
+    admin_email: &str,
+    iat: u64,
+) -> Result<String, SsoError> {
+    let key = EncodingKey::from_rsa_pem(private_key_pem.as_bytes())
+        .map_err(|e| token_error("key is invalid", e))?;
+    jsonwebtoken::encode(
+        &Header::new(Algorithm::RS256),
+        &ServiceAccountAssertion {
+            iss: service_account_email,
+            sub: admin_email,
+            scope: DIRECTORY_SCOPE,
+            aud: GOOGLE_TOKEN_URL,
+            iat,
+            exp: iat + ASSERTION_LIFETIME_SECONDS,
+        },
+        &key,
+    )
+    .map_err(|e| token_error("signing failed", e))
+}
 
-    Ok(token
-        .token()
-        .ok_or(SsoError::GoogleDirectory("no access token received".into()))?
-        .to_string())
+fn token_error(context: &str, error: impl std::fmt::Display) -> SsoError {
+    SsoError::GoogleDirectory(format!("service account token {context}: {error}"))
 }
 
 async fn fetch_user_groups(
@@ -157,4 +200,45 @@ async fn fetch_user_groups(
     }
 
     Ok(all_groups)
+}
+
+#[cfg(test)]
+mod tests {
+    use jsonwebtoken::{DecodingKey, Validation};
+
+    use super::*;
+
+    #[test]
+    fn the_assertion_asks_for_the_directory_scope_as_the_admin() {
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
+        let assertion = sign_assertion(
+            "sync@project.iam.gserviceaccount.com",
+            &key_pair.serialize_pem(),
+            "admin@example.com",
+            1_000,
+        )
+        .unwrap();
+
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.validate_exp = false;
+        validation.set_audience(&[GOOGLE_TOKEN_URL]);
+        let claims = jsonwebtoken::decode::<serde_json::Value>(
+            &assertion,
+            &DecodingKey::from_rsa_der(key_pair.public_key_raw()),
+            &validation,
+        )
+        .unwrap()
+        .claims;
+        assert_eq!(
+            claims,
+            serde_json::json!({
+                "iss": "sync@project.iam.gserviceaccount.com",
+                "sub": "admin@example.com",
+                "scope": DIRECTORY_SCOPE,
+                "aud": GOOGLE_TOKEN_URL,
+                "iat": 1_000,
+                "exp": 4_600,
+            })
+        );
+    }
 }

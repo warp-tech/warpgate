@@ -110,7 +110,13 @@ mod m00102_recording_node_id;
 mod m00103_ldap_object_uuid_type;
 mod m00104_ticket_origin;
 mod m00105_sso_credential_subject;
-mod m00106_ssh_show_qr_code;
+mod m00106_gitops_and_ssh_key_permissions;
+mod m00107_preauth_limits;
+mod m00108_ssh_post_quantum_host_key;
+mod m00109_post_quantum_policy;
+mod m00110_ssh_post_quantum_client_key;
+mod m00111_post_quantum_services;
+mod m00112_ssh_show_qr_code;
 
 pub(crate) mod helpers;
 
@@ -225,7 +231,13 @@ impl MigratorTrait for Migrator {
             Box::new(m00103_ldap_object_uuid_type::Migration),
             Box::new(m00104_ticket_origin::Migration),
             Box::new(m00105_sso_credential_subject::Migration),
-            Box::new(m00106_ssh_show_qr_code::Migration),
+            Box::new(m00106_gitops_and_ssh_key_permissions::Migration),
+            Box::new(m00107_preauth_limits::Migration),
+            Box::new(m00108_ssh_post_quantum_host_key::Migration),
+            Box::new(m00109_post_quantum_policy::Migration),
+            Box::new(m00110_ssh_post_quantum_client_key::Migration),
+            Box::new(m00111_post_quantum_services::Migration),
+            Box::new(m00112_ssh_show_qr_code::Migration),
         ]
     }
 }

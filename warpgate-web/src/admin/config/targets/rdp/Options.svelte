@@ -1,11 +1,14 @@
 <script lang="ts">
     import { FormGroup, Input } from '@sveltestrap/sveltestrap'
     import {
+        PostQuantumTargetProtocol,
         RdpTargetCompression,
         RdpTlsSecurity,
         type TargetOptionsTargetRdpOptions,
+        TlsCryptoLevel,
     } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
+    import PostQuantumOverride from 'admin/lib/PostQuantumOverride.svelte'
     import Section from 'admin/lib/Section.svelte'
     import SecretRefInput from 'common/SecretRefInput.svelte'
 
@@ -91,7 +94,17 @@
 
 <Section title="TLS" id="tls">
     <FormGroup floating label="Security level">
-        <Input type="select" bind:value={options.tlsSecurity}>
+        <!-- The OpenSSL profiles have no TLS 1.3, and the server would
+             switch a post-quantum only target back to TLS 1.2 -->
+        <Input
+            type="select"
+            bind:value={options.tlsSecurity}
+            onchange={() => {
+                if (options.tlsSecurity !== RdpTlsSecurity.Tls12) {
+                    options.cryptoLevel = TlsCryptoLevel.Normal
+                }
+            }}
+        >
             <option value={RdpTlsSecurity.Tls12}>
                 Windows 2016 / 10+ (TLS 1.2)
             </option>
@@ -103,6 +116,26 @@
             </option>
         </Input>
     </FormGroup>
+
+    {#if options.tlsSecurity === RdpTlsSecurity.Tls12}
+        <FormGroup floating label="Crypto level">
+            <Input
+                type="select"
+                bind:value={
+                    () => options.cryptoLevel ?? TlsCryptoLevel.Normal,
+                    level => {
+        options.cryptoLevel = level
+    }
+                }
+            >
+                <option value={TlsCryptoLevel.Normal}>Normal</option>
+                <option value={TlsCryptoLevel.PostQuantumOnly}>
+                    Post-quantum key exchange only
+                </option>
+            </Input>
+        </FormGroup>
+    {/if}
+    <PostQuantumOverride protocol={PostQuantumTargetProtocol.Rdp} />
 
     <Input
         type="switch"

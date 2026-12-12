@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bytes::Bytes;
 use ironrdp_displaycontrol::pdu::{DisplayControlMonitorLayout, MonitorLayoutEntry};
 use ironrdp_server::{
@@ -20,12 +20,11 @@ use ironrdp_server::{
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, mpsc, oneshot};
-use tokio_rustls::TlsAcceptor;
-use tokio_rustls::rustls::ServerConfig as TlsServerConfig;
 use tracing::{Instrument as _, Span, debug, warn};
 use warpgate_core::{DesktopInput, Scancode};
 #[cfg(test)]
 use warpgate_desktop_ui::DEFAULT_SIZE;
+use warpgate_tls::PostQuantumPreferringServerConfig;
 
 use super::clipboard::ViewerClipboard;
 use super::protocol::{AuthVerdict, Event, Input};
@@ -49,8 +48,7 @@ const MAX_DYNAMIC_CHANNEL_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 /// two channels) is `Send`, so only the state machine itself stays pinned here.
 pub fn run_on_thread<S>(
     stream: S,
-    cert_pem: String,
-    key_pem: String,
+    tls: PostQuantumPreferringServerConfig,
     size: (u16, u16),
     out_tx: mpsc::UnboundedSender<Event>,
     in_rx: mpsc::Receiver<Input>,
@@ -73,8 +71,7 @@ where
                 return;
             }
         };
-        let result =
-            runtime.block_on(run(stream, cert_pem, key_pem, size, out_tx, in_rx).instrument(span));
+        let result = runtime.block_on(run(stream, tls, size, out_tx, in_rx).instrument(span));
         let _ = done_tx.send(result);
     });
     done_rx
@@ -83,8 +80,7 @@ where
 /// Run the RDP server state machine against an accepted viewer connection.
 async fn run<S>(
     stream: S,
-    cert_pem: String,
-    key_pem: String,
+    tls: PostQuantumPreferringServerConfig,
     size: (u16, u16),
     out_tx: mpsc::UnboundedSender<Event>,
     in_rx: mpsc::Receiver<Input>,
@@ -92,12 +88,6 @@ async fn run<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
 {
-    // `ironrdp-server` pulls in tokio-rustls with the aws-lc-rs provider (its default);
-    // install it as the process default so `ServerConfig::builder()` works.
-    let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
-
-    let tls = build_tls_acceptor(&cert_pem, &key_pem)?;
-
     let (frame_tx, frame_rx) = mpsc::channel::<DisplayUpdate>(256);
     let size = Arc::new(Mutex::new(DesktopSize {
         width: size.0,
@@ -140,7 +130,7 @@ where
         // `run_connection()` directly with the accepted stream, so it's a harmless
         // placeholder here.
         .with_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
-        .with_tls(tls)
+        .with_tls_config_per_client(Arc::new(move |hello| tls.for_client(hello)))
         .with_input_handler(input)
         .with_display_handler(display)
         // Opt in to calling `request_initial_size`; without it the acceptor ignores the
@@ -163,29 +153,6 @@ where
 
     router.abort();
     Ok(())
-}
-
-/// Build a rustls `TlsAcceptor` from PEM cert + key.
-fn build_tls_acceptor(cert_pem: &str, key_pem: &str) -> Result<TlsAcceptor> {
-    let mut cert_reader = cert_pem.as_bytes();
-    let certs = rustls_pemfile::certs(&mut cert_reader)
-        .collect::<Result<Vec<_>, _>>()
-        .context("parsing TLS certificate PEM")?;
-    if certs.is_empty() {
-        anyhow::bail!("no certificate found in TLS certificate PEM");
-    }
-
-    let mut key_reader = key_pem.as_bytes();
-    let key = rustls_pemfile::private_key(&mut key_reader)
-        .context("parsing TLS private key PEM")?
-        .context("no private key found in TLS private key PEM")?;
-
-    let config = TlsServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .context("building rustls server config")?;
-
-    Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
 /// Shared display state used while routing Warpgate framebuffer messages.
@@ -870,5 +837,68 @@ mod framed_tests {
             .await
             .expect("read_by_hint spun instead of returning");
         assert!(result.is_err());
+    }
+}
+
+#[cfg(test)]
+mod tls_tests {
+    use std::sync::Arc;
+
+    use rustls::ClientConfig;
+    use rustls::crypto::aws_lc_rs::kx_group;
+    use rustls::pki_types::ServerName;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::mpsc;
+    use warpgate_tls::{
+        DummyTlsVerifier, PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey,
+        TlsCertificateBundle, TlsPrivateKey,
+    };
+
+    use super::run_on_thread;
+
+    #[tokio::test]
+    async fn viewer_listing_a_classical_group_first_gets_a_post_quantum_one() {
+        let (certificate, key) = warpgate_ca::issue_ca_root_certificate().unwrap();
+        let tls = PostQuantumPreferringServerConfig::with_single_certificate(
+            TlsCertificateAndPrivateKey {
+                certificate: TlsCertificateBundle::from_bytes(certificate.into_bytes()).unwrap(),
+                private_key: TlsPrivateKey::from_bytes(key.into_bytes()).unwrap(),
+            },
+            || Box::pin(async { Ok(false) }),
+        )
+        .unwrap();
+
+        let (mut viewer, server_io) = tokio::io::duplex(65536);
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (_in_tx, in_rx) = mpsc::channel(1);
+        let _done = run_on_thread(server_io, tls, (1024, 768), out_tx, in_rx);
+
+        // X.224 Connection Request asking for TLS; the Connection Confirm that
+        // answers it is the same length
+        let request = [3, 0, 0, 19, 14, 0xe0, 0, 0, 0, 0, 0, 1, 0, 8, 0, 1, 0, 0, 0];
+        viewer.write_all(&request).await.unwrap();
+        viewer.read_exact(&mut [0; 19]).await.unwrap();
+
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![kx_group::X25519, kx_group::X25519MLKEM768];
+        let client = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(DummyTlsVerifier))
+            .with_no_client_auth();
+        let stream = tokio_rustls::TlsConnector::from(Arc::new(client))
+            .connect(ServerName::try_from("warpgate").unwrap(), viewer)
+            .await
+            .unwrap();
+        assert_eq!(
+            stream
+                .get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .unwrap()
+                .name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
     }
 }

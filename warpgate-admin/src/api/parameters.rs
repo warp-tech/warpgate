@@ -1,18 +1,23 @@
+use poem::Request;
 use poem_openapi::param::Query;
 use poem_openapi::payload::Json;
 use poem_openapi::types::{ParseError, ParseFromJSON, ParseResult};
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::ActiveValue::NotSet;
 use sea_orm::sea_query::Expr;
-use sea_orm::{ConnectionTrait, EntityTrait, IntoActiveModel, Set};
+use sea_orm::{
+    ActiveModelTrait, ConnectionTrait, EntityTrait, IdenStatic, IntoActiveModel, Iterable, Set,
+};
 use serde::Serialize;
 use serde_json::Value;
 use warpgate_aws::S3Storage;
 use warpgate_azure::AzureBlobStorage;
 use warpgate_common::{
-    AdminPermission, PasswordPolicy, StoredSecret, StoredSecrets, UserRequireCredentialsPolicy,
+    AdminPermission, PasswordPolicy, PostQuantumPolicy, PostQuantumService,
+    PostQuantumTargetProtocol, Protocol, StoredSecret, StoredSecrets, UserRequireCredentialsPolicy,
     WarpgateError,
 };
+use warpgate_common_http::{TlsConnectionInfo, tls_connection_info};
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
 use warpgate_db_entities::Parameters;
 use warpgate_db_entities::Parameters::{GitopsSource, RecordingsStorageConfig};
@@ -21,6 +26,17 @@ use super::AdminContext;
 use super::limited_json::LimitedJson;
 
 pub struct Api;
+
+fn would_lock_out_itself(
+    current: &PostQuantumPolicy,
+    requested_clients: Option<&[Protocol]>,
+    connection: Option<&TlsConnectionInfo>,
+) -> bool {
+    let newly_required = requested_clients
+        .is_some_and(|protocols| protocols.contains(&Protocol::Http))
+        && !current.clients.contains(Protocol::Http);
+    newly_required && !connection.is_some_and(|connection| connection.post_quantum)
+}
 
 /// correctly deserialize Option<Option<>> (x?: T|null)
 #[allow(clippy::option_option)]
@@ -120,6 +136,7 @@ struct ParameterValues {
     pub ssh_client_auth_password: bool,
     pub ssh_client_auth_keyboard_interactive: bool,
     pub ssh_host_key_verification: Parameters::SshHostKeyVerificationMode,
+    pub ssh_post_quantum_host_key_enabled: bool,
     pub ssh_show_qr_code: bool,
     pub password_login_mode: Parameters::PasswordLoginMode,
     pub mfa_enforcement: Parameters::MfaEnforcement,
@@ -151,8 +168,17 @@ struct ParameterValues {
     pub lp_user_auto_unlock: bool,
     pub lp_user_lockout_duration_seconds: i32,
     pub lp_user_exempt_admins: bool,
+    pub lp_preauth_max_connections: i32,
+    pub lp_preauth_max_connections_per_source: i32,
+    pub lp_preauth_timeout_seconds: i32,
     pub banner: String,
     pub web_clients_enabled: bool,
+    /// Protocols whose clients must use a post-quantum key exchange
+    pub post_quantum_only_clients: Vec<Protocol>,
+    /// Protocols whose targets must be reached with a post-quantum key exchange
+    pub post_quantum_only_targets: Vec<PostQuantumTargetProtocol>,
+    /// Services that Warpgate must reach with a post-quantum key exchange
+    pub post_quantum_only_services: Vec<PostQuantumService>,
     pub logo_etag: Option<String>,
     pub web_auth_max_age_seconds: Option<i64>,
     pub web_approval_grace_period_seconds: Option<i64>,
@@ -177,6 +203,7 @@ impl ParameterValues {
     /// Credentials are as stored. Call [`StoredSecrets::redact`] before
     /// returning the result
     fn stored(parameters: &Parameters::Model) -> Result<Self, WarpgateError> {
+        let post_quantum_policy = parameters.post_quantum_policy();
         Ok(Self {
             allow_own_credential_management: parameters.allow_own_credential_management,
             rate_limit_bytes_per_second: parameters.rate_limit_bytes_per_second.map(|x| x as u32),
@@ -184,6 +211,7 @@ impl ParameterValues {
             ssh_client_auth_password: parameters.ssh_client_auth_password,
             ssh_client_auth_keyboard_interactive: parameters.ssh_client_auth_keyboard_interactive,
             ssh_host_key_verification: parameters.ssh_host_key_verification,
+            ssh_post_quantum_host_key_enabled: parameters.ssh_post_quantum_host_key_enabled,
             ssh_show_qr_code: parameters.ssh_show_qr_code,
             password_login_mode: parameters.password_login_mode,
             mfa_enforcement: parameters.mfa_enforcement,
@@ -215,9 +243,19 @@ impl ParameterValues {
             lp_user_auto_unlock: parameters.lp_user_auto_unlock,
             lp_user_lockout_duration_seconds: parameters.lp_user_lockout_duration_seconds,
             lp_user_exempt_admins: parameters.lp_user_exempt_admins,
+            lp_preauth_max_connections: parameters.lp_preauth_max_connections,
+            lp_preauth_max_connections_per_source: parameters.lp_preauth_max_connections_per_source,
+            lp_preauth_timeout_seconds: parameters.lp_preauth_timeout_seconds,
             banner: parameters.banner.clone(),
             logo_etag: parameters.logo_etag(),
             web_clients_enabled: parameters.web_clients_enabled,
+            post_quantum_only_clients: post_quantum_policy.clients.iter().collect(),
+            post_quantum_only_targets: post_quantum_policy
+                .targets
+                .iter()
+                .filter_map(PostQuantumTargetProtocol::of)
+                .collect(),
+            post_quantum_only_services: post_quantum_policy.services.iter().collect(),
             web_auth_max_age_seconds: parameters.web_auth_max_age_seconds,
             web_approval_grace_period_seconds: parameters.web_approval_grace_period_seconds,
             admin_approval_timeout_seconds: parameters.admin_approval_timeout_seconds,
@@ -295,6 +333,7 @@ struct ParameterUpdate {
     pub ssh_client_auth_password: Option<bool>,
     pub ssh_client_auth_keyboard_interactive: Option<bool>,
     pub ssh_host_key_verification: Option<Parameters::SshHostKeyVerificationMode>,
+    pub ssh_post_quantum_host_key_enabled: Option<bool>,
     pub ssh_show_qr_code: Option<bool>,
     pub password_login_mode: Option<Parameters::PasswordLoginMode>,
     pub mfa_enforcement: Option<Parameters::MfaEnforcement>,
@@ -339,8 +378,17 @@ struct ParameterUpdate {
     #[oai(validator(minimum(value = "1")))]
     pub lp_user_lockout_duration_seconds: Option<i32>,
     pub lp_user_exempt_admins: Option<bool>,
+    #[oai(validator(minimum(value = "1"), maximum(value = "100000")))]
+    pub lp_preauth_max_connections: Option<i32>,
+    #[oai(validator(minimum(value = "1"), maximum(value = "100000")))]
+    pub lp_preauth_max_connections_per_source: Option<i32>,
+    #[oai(validator(minimum(value = "1")))]
+    pub lp_preauth_timeout_seconds: Option<i32>,
     pub banner: Option<String>,
     pub web_clients_enabled: Option<bool>,
+    pub post_quantum_only_clients: Option<Vec<Protocol>>,
+    pub post_quantum_only_targets: Option<Vec<PostQuantumTargetProtocol>>,
+    pub post_quantum_only_services: Option<Vec<PostQuantumService>>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
     pub web_auth_max_age_seconds: Option<Option<i64>>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
@@ -483,9 +531,12 @@ impl Api {
     async fn api_update_parameters(
         &self,
         admin: AdminContext,
+        req: &Request,
         body: Json<ParameterUpdate>,
     ) -> Result<UpdateParametersResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin
+            .require(AdminPermission::GitopsManage)
+            .or_else(|_| admin.require(AdminPermission::ConfigEdit))?;
 
         let services = admin.services();
         let db = &services.db;
@@ -524,6 +575,8 @@ impl Api {
             .ssh_client_auth_keyboard_interactive
             .map_or(NotSet, Set);
         parameters.ssh_host_key_verification = body.ssh_host_key_verification.map_or(NotSet, Set);
+        parameters.ssh_post_quantum_host_key_enabled =
+            body.ssh_post_quantum_host_key_enabled.map_or(NotSet, Set);
         parameters.ssh_show_qr_code = body.ssh_show_qr_code.map_or(NotSet, Set);
         parameters.password_login_mode = body.password_login_mode.map_or(NotSet, Set);
         parameters.mfa_enforcement = body.mfa_enforcement.map_or(NotSet, Set);
@@ -581,8 +634,27 @@ impl Api {
         parameters.lp_user_lockout_duration_seconds =
             body.lp_user_lockout_duration_seconds.map_or(NotSet, Set);
         parameters.lp_user_exempt_admins = body.lp_user_exempt_admins.map_or(NotSet, Set);
+        parameters.lp_preauth_max_connections = body.lp_preauth_max_connections.map_or(NotSet, Set);
+        parameters.lp_preauth_max_connections_per_source = body
+            .lp_preauth_max_connections_per_source
+            .map_or(NotSet, Set);
+        parameters.lp_preauth_timeout_seconds = body.lp_preauth_timeout_seconds.map_or(NotSet, Set);
         parameters.banner = body.banner.clone().map_or(NotSet, Set);
         parameters.web_clients_enabled = body.web_clients_enabled.map_or(NotSet, Set);
+        parameters.post_quantum_only_clients = body
+            .post_quantum_only_clients
+            .as_ref()
+            .map_or(NotSet, |protocols| Set(protocols.iter().copied().collect()));
+        parameters.post_quantum_only_targets = body
+            .post_quantum_only_targets
+            .as_ref()
+            .map_or(NotSet, |protocols| {
+                Set(protocols.iter().copied().map(Protocol::from).collect())
+            });
+        parameters.post_quantum_only_services = body
+            .post_quantum_only_services
+            .as_ref()
+            .map_or(NotSet, |services| Set(services.iter().copied().collect()));
         parameters.web_auth_max_age_seconds = body.web_auth_max_age_seconds.map_or(NotSet, Set);
         parameters.web_approval_grace_period_seconds =
             body.web_approval_grace_period_seconds.map_or(NotSet, Set);
@@ -601,6 +673,28 @@ impl Api {
         parameters.gitops_sync_on_startup = body.gitops_sync_on_startup.map_or(NotSet, Set);
         parameters.gitops_webhook_secret = gitops_webhook_secret;
         parameters.gitops_prune = body.gitops_prune.map_or(NotSet, Set);
+
+        // A `gitops_*` parameter decides what a sync applies or when it runs
+        for column in Parameters::Column::iter() {
+            if parameters.get(column).is_set() {
+                admin.require(if column.as_str().starts_with("gitops_") {
+                    AdminPermission::GitopsManage
+                } else {
+                    AdminPermission::ConfigEdit
+                })?;
+            }
+        }
+
+        if would_lock_out_itself(
+            &current.post_quantum_policy(),
+            body.post_quantum_only_clients.as_deref(),
+            tls_connection_info(req),
+        ) {
+            return Err(WarpgateError::InvalidRequest(
+                "this connection has no post-quantum key exchange and enabling the policy would lock it out"
+                    .into(),
+            ));
+        }
 
         let updated = Parameters::Entity::update(parameters).exec(db).await?;
         audit::updated(db, admin.changed_by(), &Audit(&current), &Audit(&updated)).await;
@@ -664,15 +758,20 @@ impl Api {
         // The UI never receives the stored secret, so fill it back in before testing.
         let config = merge_secret(body.0, &current.recordings_storage_config()?)?;
 
+        let crypto_level = current
+            .post_quantum_policy()
+            .service_level(PostQuantumService::RecordingStorage);
         let error = match config {
-            RecordingsStorageConfig::S3(s3) => match S3Storage::new(&s3).await {
+            RecordingsStorageConfig::S3(s3) => match S3Storage::new(&s3, crypto_level).await {
                 Ok(storage) => storage.test().await.err().map(|e| e.to_string()),
                 Err(e) => Some(e.to_string()),
             },
-            RecordingsStorageConfig::Azure(azure) => match AzureBlobStorage::new(&azure) {
-                Ok(storage) => storage.test().await.err().map(|e| e.to_string()),
-                Err(e) => Some(e.to_string()),
-            },
+            RecordingsStorageConfig::Azure(azure) => {
+                match AzureBlobStorage::new(&azure, crypto_level) {
+                    Ok(storage) => storage.test().await.err().map(|e| e.to_string()),
+                    Err(e) => Some(e.to_string()),
+                }
+            }
             // Disk is always reachable; nothing to test.
             RecordingsStorageConfig::Disk(_) => None,
         };
@@ -704,6 +803,47 @@ mod tests {
         Audit, Audited, LogoUpdate, ParameterUpdate, Parameters, RecordingsStorageConfig,
         merge_git_password, merge_secret, storage_to_save,
     };
+
+    #[test]
+    fn requiring_post_quantum_http_clients_is_refused_only_where_it_locks_the_caller_out() {
+        use warpgate_common::{PostQuantumPolicy, Protocol};
+        use warpgate_common_http::TlsConnectionInfo;
+
+        use super::would_lock_out_itself;
+
+        let connection = |post_quantum| TlsConnectionInfo {
+            version: "TLS 1.3".into(),
+            key_exchange: Some("X25519".into()),
+            post_quantum,
+        };
+        let (classical, post_quantum) = (connection(false), connection(true));
+        let off = PostQuantumPolicy::default();
+        let on = PostQuantumPolicy {
+            clients: [Protocol::Http].into_iter().collect(),
+            ..Default::default()
+        };
+        let http: &[Protocol] = &[Protocol::Http];
+        let ssh: &[Protocol] = &[Protocol::Ssh];
+
+        // (stored, requested clients, request's connection) -> refused
+        let cases = [
+            (&off, Some(http), Some(&classical), true),
+            (&off, Some(http), None, true),
+            (&off, Some(http), Some(&post_quantum), false),
+            // Re-sending a stored list adds no requirement
+            (&on, Some(http), Some(&classical), false),
+            (&off, Some(ssh), Some(&classical), false),
+            (&off, None, Some(&classical), false),
+            (&on, Some(&[]), Some(&classical), false),
+        ];
+        for (stored, requested, connection, refused) in cases {
+            assert_eq!(
+                would_lock_out_itself(stored, requested, connection),
+                refused,
+                "{stored:?} {requested:?} {connection:?}"
+            );
+        }
+    }
 
     fn git(url: &str, password: &str) -> GitopsSource {
         let update = ParameterUpdate::parse_from_json(Some(json!({ "gitops_source": {
@@ -1044,6 +1184,8 @@ mod tests {
             json!({ "ticket_max_duration_seconds": 0 }),
             json!({ "lp_ip_max_attempts": -5 }),
             json!({ "lp_ip_block_duration_multiplier": 0.5 }),
+            json!({ "lp_preauth_max_connections_per_source": 0 }),
+            json!({ "lp_preauth_timeout_seconds": -1 }),
         ] {
             assert!(
                 ParameterUpdate::parse_from_json(Some(body.clone())).is_err(),
