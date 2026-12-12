@@ -348,7 +348,7 @@ widest one anywhere in the list. -->
         <DelayedSpinner />
     {/if}
 {:else}
-    <div class="d-flex align-items-center mb-2" hidden={!loaded}>
+    <div class="d-flex align-items-center mb-2 flex-wrap" hidden={!loaded}>
         <!-- either filtering or not filtering and there are at least some items at all -->
         {#if showSearch && (filter || !!list.length)}
             <Input
