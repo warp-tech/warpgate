@@ -420,7 +420,8 @@ impl Services {
             "Approval is required to connect to {target_name}{account}: {} \
              The request waits {} more minute(s).",
             context.reason,
-            minutes.max(0)
+            // Named in full: sea-orm's `ExprTrait` (in scope here) has a `max` too.
+            Ord::max(minutes, 0)
         ))
     }
 }
