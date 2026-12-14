@@ -723,7 +723,8 @@ fn username_of(block: &Value) -> String {
 /// The later of two expiries, where `None` is never.
 fn latest(a: Option<OffsetDateTime>, b: Option<OffsetDateTime>) -> Option<OffsetDateTime> {
     match (a, b) {
-        (Some(a), Some(b)) => Some(a.max(b)),
+        // Named in full: sea-orm's `ExprTrait` has a `max` and a `min` too.
+        (Some(a), Some(b)) => Some(Ord::max(a, b)),
         _ => None,
     }
 }
@@ -731,7 +732,7 @@ fn latest(a: Option<OffsetDateTime>, b: Option<OffsetDateTime>) -> Option<Offset
 /// The earlier of two expiries, where `None` is never.
 fn earliest(a: Option<OffsetDateTime>, b: Option<OffsetDateTime>) -> Option<OffsetDateTime> {
     match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), Some(b)) => Some(Ord::min(a, b)),
         (Some(a), None) => Some(a),
         (None, b) => b,
     }

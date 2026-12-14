@@ -209,7 +209,7 @@ async fn resolve_ssh_chain(
         let (username, account) = match (index, destination.take()) {
             (0, Some((username, account))) => (username, account),
             _ => {
-                let Some(account) = primary_account(&services.db, id).await? else {
+                let Some(account) = primary_account(&services.db, id.0).await? else {
                     return Err(WarpgateError::InvalidRequest(format!(
                         "The SSH target {} has no primary account to sign in with as a jump host. Set one in its Accounts.",
                         t.name

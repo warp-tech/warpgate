@@ -147,7 +147,7 @@ impl Api {
         Ok(match accounts {
             Ok(accounts) => GetTargetAccountsResponse::Ok(Json(accounts)),
             Err(message) => {
-                warn!(user = %user.username, target = %target.name, message, "No account to connect to the target with");
+                warn!(user = %user.username, target = %target.name, reason = %message, "No account to connect to the target with");
                 GetTargetAccountsResponse::NoAccount(Json(message))
             }
         })
