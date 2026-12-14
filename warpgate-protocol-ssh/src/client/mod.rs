@@ -30,8 +30,7 @@ use uuid::Uuid;
 use warpgate_aws::AwsError;
 use warpgate_common::{
     FromTargetOptions, PostQuantumService, SSHTargetAuth, SshCryptoLevel, TargetId, TargetOptions,
-    TargetOptionsVariant, TargetSSHOptions, UserFacingReason, UserSessionId, WarpgateError,
-    io_connect_reason,
+    TargetSSHOptions, UserFacingReason, UserSessionId, WarpgateError, io_connect_reason,
 };
 use warpgate_core::access_control::{
     AccessError, ConnectingUser, ConnectionAccess, apply_account, primary_account, remote_username,

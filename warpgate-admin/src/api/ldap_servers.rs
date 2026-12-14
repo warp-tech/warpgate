@@ -587,6 +587,7 @@ fn bind_destination_changed(server: &LdapServer::Model, body: &UpdateLdapServerR
         username_attribute: _,
         ssh_key_attribute: _,
         uuid_attribute: _,
+        authenticate_users: _,
     } = server;
     *host != body.host
         || *port != body.port
