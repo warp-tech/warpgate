@@ -193,10 +193,10 @@ pub fn connect_with_keyboard_layout(
         .instrument(span),
     );
 
-    DesktopClientHandles {
+    Ok(DesktopClientHandles {
         event_rx,
         input_tx,
         abort_tx,
         logon_state: sign_in,
-    }
+    })
 }
