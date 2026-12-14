@@ -89,14 +89,19 @@
         }
     }
 
-    if (protocol === 'Ssh') {
+    // SSH accounts choose among Warpgate's own keys and the secret backends
+    // (for Vault-signed certificates). Re-run if the protocol changes.
+    $effect(() => {
+        if (protocol !== 'Ssh') {
+            return
+        }
         api.getSshOwnKeys().then(keys => {
             clientKeys = keys
         })
         loadSecretBackends().then(list => {
             backends = list.map(b => ({ value: b.name, label: b.name }))
         })
-    }
+    })
 
     // ---- what each protocol takes ----
     const kindOptions = $derived(
