@@ -59,7 +59,7 @@ jobs:
       - name: Install tools
         run: |
           cargo install --locked just@1.4.0
-          cargo install --locked cargo-cyclonedx@^0.5
+          cargo install --locked sbom-attest@0.4.9
           rm -rf ~/.cargo/registry
 
       - name: Install CycloneDX
@@ -97,8 +97,8 @@ jobs:
 
       - name: Generate Rust BOM
         run: |
-          cargo cyclonedx --all-features
-          mv warpgate*/*.cdx.xml cdx/
+          sbom-attest generate --locked --package warpgate --all-features --target ${{ matrix.target }} --cdx warpgate.cdx.json
+          ./cyclonedx convert --input-file warpgate.cdx.json --output-file cdx/warpgate.cdx.xml --output-format xml
 
       - name: Merge BOMs
         run: ./cyclonedx merge --input-files cdx/* --input-format xml --output-format xml > cdx.xml
