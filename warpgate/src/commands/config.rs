@@ -3,8 +3,8 @@ use std::process::exit;
 
 use anyhow::Result;
 use sea_orm::DatabaseConnection;
-use warpgate_common::encryption::{EncryptionError, validate_encryption_config};
-use warpgate_common::{GlobalParams, ProviderId, WarpgateError, warnings};
+use warpgate_common::encryption::{env_keyring, validate_encryption_config};
+use warpgate_common::{GlobalParams, ProviderId, warnings};
 use warpgate_core::SecretBackendRegistry;
 use warpgate_core::db::{connect_to_db, has_pending_migrations};
 use warpgate_core::logging::flush_database_logger;
@@ -155,16 +155,19 @@ async fn prepare(
         );
         exit(1);
     }
-    let current = match load_current(&db).await {
-        Ok(current) => current,
-        Err(WarpgateError::Encryption(error @ EncryptionError::NoKey { .. })) => {
-            eprintln!(
-                "{error}: stored credentials are encrypted, and comparing them needs the key"
-            );
-            exit(1);
-        }
-        Err(error) => return Err(error.into()),
-    };
+
+    // apply needs the same encrytion key as the live service
+    if let Some(key) = Parameters::Entity::get(&db).await?.encryption_key_fp
+        && env_keyring()
+            .primary()
+            .is_none_or(|own| own.fingerprint() != key)
+    {
+        eprintln!(
+            "Stored credentials are encrypted with key {key}: set WARPGATE_ENCRYPTION_KEY correctly"
+        );
+        exit(1);
+    }
+    let current = load_current(&db).await?;
 
     // Deleting a target closes the sessions it admitted, which needs the
     // running server's session registry; the server prunes, the CLI previews

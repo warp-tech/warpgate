@@ -1,4 +1,5 @@
 use tracing::{debug, info};
+use warpgate_tls::TlsCryptoLevel;
 
 use crate::AwsError;
 use crate::error::AwsResourceType;
@@ -10,13 +11,17 @@ pub struct EksClusterInfo {
 }
 
 /// Find the EKS cluster name that matches the given API server URL.
-pub async fn find_eks_cluster_by_url(cluster_url: &str) -> Result<EksClusterInfo, AwsError> {
+pub async fn find_eks_cluster_by_url(
+    cluster_url: &str,
+    crypto_level: TlsCryptoLevel,
+) -> Result<EksClusterInfo, AwsError> {
     let region_name =
         parse_eks_region(cluster_url).ok_or_else(|| AwsError::RegionUnknown(cluster_url.into()))?;
 
     let region = aws_sdk_eks::config::Region::new(region_name.clone());
     let config = crate::load_config(
         aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region),
+        crypto_level,
     )
     .await;
     let client = aws_sdk_eks::Client::new(&config);
@@ -55,7 +60,11 @@ pub async fn find_eks_cluster_by_url(cluster_url: &str) -> Result<EksClusterInfo
 ///
 /// This produces a token in the format `k8s-aws-v1.<base64url(presigned_url)>`,
 /// compatible with the `aws-iam-authenticator` / EKS token exchange.
-pub async fn generate_eks_token(cluster_name: &str, region: &str) -> Result<String, AwsError> {
+pub async fn generate_eks_token(
+    cluster_name: &str,
+    region: &str,
+    crypto_level: TlsCryptoLevel,
+) -> Result<String, AwsError> {
     // EKS rust SDK doesn't have a convenience fn for this like the RDS SDK
     use std::time::SystemTime;
 
@@ -68,6 +77,7 @@ pub async fn generate_eks_token(cluster_name: &str, region: &str) -> Result<Stri
     let region_obj = aws_sdk_sts::config::Region::new(region.to_string());
     let config = crate::load_config(
         aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region_obj),
+        crypto_level,
     )
     .await;
 

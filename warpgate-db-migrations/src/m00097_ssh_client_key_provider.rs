@@ -61,7 +61,7 @@ mod tests {
             db.execute_raw(insert(label)).await.unwrap();
         }
 
-        Migrator::up(&db, None).await.unwrap();
+        Migrator::up(&db, Some(1)).await.unwrap();
 
         let rows = db
             .query_all_raw(Statement::from_string(

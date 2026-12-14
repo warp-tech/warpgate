@@ -5,7 +5,6 @@
 //! to an [`OtpAction`] differs (RDP scancodes / Unicode, VNC X11 keysyms), and that stays in
 //! each protocol's holding screen.
 
-use std::net::IpAddr;
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
@@ -15,7 +14,6 @@ use warpgate_common::helpers::otp::OTP_DIGITS;
 use warpgate_common::{Protocol, Secret};
 use warpgate_core::Services;
 use warpgate_core::auth::submit_credential;
-use warpgate_core::login_protection::FailedAttemptInfo;
 
 /// Max wrong one-time passwords before the holding screen gives up.
 pub const MAX_OTP_ATTEMPTS: usize = 3;
@@ -57,15 +55,13 @@ impl OtpEntry {
     }
 
     /// Apply one key action. A completed entry (Enter, or a full field) is validated against
-    /// `state`, recording a failed attempt on a wrong code. Returns `true` when too many wrong
+    /// `state`. Returns `true` when too many wrong
     /// OTPs have been entered and the session should be abandoned.
     pub async fn apply(
         &mut self,
         action: OtpAction,
         services: &Services,
         state: &Arc<Mutex<AuthState>>,
-        username: &str,
-        remote_ip: IpAddr,
     ) -> OtpActionApplyOutcome {
         let submit = match action {
             OtpAction::Digit(c) => {
@@ -105,15 +101,6 @@ impl OtpEntry {
             "Incorrect one-time password"
         );
         self.failures += 1;
-        let _ = services
-            .login_protection
-            .record_failed_attempt(FailedAttemptInfo {
-                username: username.to_string(),
-                remote_ip,
-                protocol: self.protocol,
-                credential_type: "otp".to_string(),
-            })
-            .await;
 
         if self.failures >= MAX_OTP_ATTEMPTS {
             OtpActionApplyOutcome::TooManyFailures

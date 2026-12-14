@@ -7,12 +7,13 @@ use futures::future::BoxFuture;
 use poem::{EndpointExt, Route, Server};
 use rustls::ServerConfig;
 use tracing::info;
-use warpgate_common::{ListenEndpoint, TargetId, TargetKubernetesOptions};
+use warpgate_common::{ListenEndpoint, Protocol, TargetId, TargetKubernetesOptions};
 use warpgate_common_http::HTTP2_MAX_CONCURRENT_STREAMS_PER_CONN;
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_core::Services;
 use warpgate_tls::{
-    PossessionOnlyClientCertVerifier, ResolveServerCert, TlsCertificateAndPrivateKey,
+    PossessionOnlyClientCertVerifier, PostQuantumPreferringServerConfig, ResolveServerCert,
+    TlsCertificateAndPrivateKey,
 };
 
 use crate::correlator::RequestCorrelator;
@@ -59,18 +60,24 @@ pub async fn bind_server(
         .context("Kubernetes requires a TLS certificate and key")?;
 
     // Create TLS configuration with client certificate verification. The
-    // verifier shares this provider so it validates handshake signatures with
-    // the same algorithms the server negotiates.
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let tls_config = ServerConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| anyhow::anyhow!("Failed to configure TLS protocol versions: {e}"))?
-        .with_client_cert_verifier(Arc::new(PossessionOnlyClientCertVerifier::optional(
-            provider,
-        )))
-        .with_cert_resolver(Arc::new(ResolveServerCert(Arc::new(
-            certificate_and_key.clone().into(),
-        ))));
+    // verifier shares the config's provider so it validates handshake
+    // signatures with the same algorithms the server negotiates.
+    let resolver = Arc::new(ResolveServerCert(Arc::new(certificate_and_key.into())));
+    let tls_config = PostQuantumPreferringServerConfig::new(
+        |level| {
+            let provider = level.crypto_provider();
+            Ok::<_, rustls::Error>(
+                ServerConfig::builder_with_provider(provider.clone())
+                    .with_protocol_versions(level.protocol_versions())?
+                    .with_client_cert_verifier(Arc::new(
+                        PossessionOnlyClientCertVerifier::optional(provider),
+                    ))
+                    .with_cert_resolver(resolver.clone()),
+            )
+        },
+        services.post_quantum_required_for_clients(Protocol::Kubernetes),
+    )
+    .context("Failed to configure TLS")?;
 
     let tcp_acceptor = address.poem_acceptor().await?;
     let cert_capturing_acceptor =

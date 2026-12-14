@@ -199,6 +199,7 @@ impl Cluster {
         path: &str,
     ) -> Result<reqwest::RequestBuilder, WarpgateError> {
         let PeerConnection { tls, addrs, port } = self.peer_connection(peer).await?;
+        #[allow(clippy::disallowed_methods)] // peers use the cluster's pinned TLS
         let client = reqwest::Client::builder()
             .use_preconfigured_tls(tls)
             .resolve_to_addrs(CLUSTER_TLS_SNI_NAME, &addrs)

@@ -13,7 +13,7 @@ use super::gfx::GfxServerFactory;
 use super::handler::{KeyboardEvent, MouseEvent, RdpServerInputHandler};
 use super::server::{
     ConnectionBinder, ConnectionHandler, ConnectionPolicy, CredentialValidator, RdpServer, RdpServerOptions,
-    RdpServerSecurity, StaticChannelFactory,
+    RdpServerSecurity, StaticChannelFactory, TlsConfigSelector,
 };
 use crate::error::ServerResult;
 #[cfg(feature = "usb")]
@@ -107,6 +107,15 @@ impl RdpServerBuilder<WantsSecurity> {
             state: WantsHandler {
                 addr: self.state.addr,
                 security: RdpServerSecurity::Tls(acceptor.into()),
+            },
+        }
+    }
+
+    pub fn with_tls_config_per_client(self, select: TlsConfigSelector) -> RdpServerBuilder<WantsHandler> {
+        RdpServerBuilder {
+            state: WantsHandler {
+                addr: self.state.addr,
+                security: RdpServerSecurity::TlsPerClient(select),
             },
         }
     }

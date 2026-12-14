@@ -2,6 +2,7 @@
     import { FormGroup } from '@sveltestrap/sveltestrap'
     import {
         KubernetesImpersonation,
+        PostQuantumTargetProtocol,
         type TargetOptionsTargetKubernetesOptions,
     } from 'admin/lib/api'
     import Section from 'admin/lib/Section.svelte'
@@ -28,7 +29,10 @@
             placeholder="https://kubernetes.example.com:6443"
         >
     </FormGroup>
-    <TlsConfiguration bind:value={options.tls} />
+    <TlsConfiguration
+        bind:value={options.tls}
+        protocol={PostQuantumTargetProtocol.Kubernetes}
+    />
 </Section>
 
 <Section title="Authentication" id="authentication">

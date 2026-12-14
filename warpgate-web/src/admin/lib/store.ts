@@ -110,11 +110,33 @@ export const ADMIN_PERMISSIONS = [
         deps: ['ticketsCreate'] as AdminRolePermissionKey[],
     },
     {
+        key: 'sshKeysCreate' as const,
+        label: 'Create',
+        category: 'SSH keys' as const,
+        deps: ['sshKeysEdit'] as AdminRolePermissionKey[],
+    },
+    {
+        key: 'sshKeysEdit' as const,
+        label: 'Edit',
+        category: 'SSH keys' as const,
+    },
+    {
+        key: 'sshKeysDelete' as const,
+        label: 'Delete',
+        category: 'SSH keys' as const,
+        deps: ['sshKeysCreate', 'sshKeysEdit'] as AdminRolePermissionKey[],
+    },
+    {
         key: 'configEdit' as const,
         label: 'Edit configuration',
         category: 'Configuration' as const,
+    },
+    {
+        key: 'gitopsManage' as const,
+        label: 'Manage GitOps',
+        category: 'Configuration' as const,
         dangerous:
-            'Includes GitOps configuration, which can change any target and access role and export credentials; use with care.',
+            'A GitOps sync can change any target, access role and SSH key, and an export contains their credentials; use with care.',
     },
     {
         key: 'ticketRequestsManage' as const,

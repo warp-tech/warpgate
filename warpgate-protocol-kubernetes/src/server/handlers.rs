@@ -482,7 +482,7 @@ async fn _handle_normal_request_inner(
     let target_id = target.id;
     let client = upstream_clients
         .get_or_build(&target_id, k8s_options, || async {
-            create_authenticated_client(k8s_options, services)
+            create_authenticated_client(k8s_options, services, false)
                 .await?
                 .build()
                 .context("building reqwest client")
@@ -728,9 +728,8 @@ async fn _handle_websocket_request_inner(
     let k8s_options = target.options();
     let full_url = construct_target_url(req, api_path, k8s_options)?;
 
-    let client = create_authenticated_client(k8s_options, services)
+    let client = create_authenticated_client(k8s_options, services, true)
         .await?
-        .http1_only()
         .build()?;
 
     // Classified independently of recording: an audit trail must not depend on

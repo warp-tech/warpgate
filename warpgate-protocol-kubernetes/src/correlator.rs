@@ -162,7 +162,7 @@ impl KubernetesTargetSession {
         if current.id != self.admitted.target().id {
             return Err(WarpgateError::InvalidTarget);
         }
-        SpecificTarget::new(current).map(SessionTarget)
+        SpecificTarget::try_new(current).map(SessionTarget)
     }
 
     /// Runs `write` on the session's API recording, starting one if needed.

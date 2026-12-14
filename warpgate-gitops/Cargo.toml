@@ -33,3 +33,7 @@ walkdir = "2.5"
 warpgate-common = { path = "../warpgate-common" }
 warpgate-db-entities = { path = "../warpgate-db-entities" }
 warpgate-resources = { path = "../warpgate-resources" }
+warpgate-tls = { path = "../warpgate-tls" }
+
+[dev-dependencies]
+reqwest = { workspace = true, features = ["blocking"] }

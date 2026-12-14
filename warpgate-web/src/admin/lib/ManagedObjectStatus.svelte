@@ -52,7 +52,7 @@
         </DropdownToggle>
         <DropdownMenu end>
             <DropdownItem
-                disabled={!$adminPermissions.configEdit}
+                disabled={!$adminPermissions.gitopsManage}
                 onclick={confirmRelease}
             >
                 Release

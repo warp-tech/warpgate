@@ -85,6 +85,12 @@ pub struct AdminPermissions {
     config_edit: bool,
     admin_roles_manage: bool,
     ticket_requests_manage: bool,
+
+    gitops_manage: bool,
+
+    ssh_keys_create: bool,
+    ssh_keys_edit: bool,
+    ssh_keys_delete: bool,
 }
 
 impl From<AdminPermissionSet> for AdminPermissions {
@@ -109,6 +115,10 @@ impl From<AdminPermissionSet> for AdminPermissions {
             config_edit: set.contains(AdminPermission::ConfigEdit),
             admin_roles_manage: set.contains(AdminPermission::AdminRolesManage),
             ticket_requests_manage: set.contains(AdminPermission::TicketRequestsManage),
+            gitops_manage: set.contains(AdminPermission::GitopsManage),
+            ssh_keys_create: set.contains(AdminPermission::SshKeysCreate),
+            ssh_keys_edit: set.contains(AdminPermission::SshKeysEdit),
+            ssh_keys_delete: set.contains(AdminPermission::SshKeysDelete),
         }
     }
 }

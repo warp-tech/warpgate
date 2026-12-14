@@ -3,10 +3,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
-use warpgate_common::{Secret, SecretError, SecretRef, SecretResolver};
+use warpgate_common::{PostQuantumService, Secret, SecretError, SecretRef, SecretResolver};
 use warpgate_common_cache::Cache;
-use warpgate_db_entities::SecretBackend;
+use warpgate_db_entities::{Parameters, SecretBackend};
 use warpgate_secrets_vault::VaultBackend;
+use warpgate_tls::TlsCryptoLevel;
 
 use crate::logging::AuditEvent;
 
@@ -14,7 +15,7 @@ use crate::logging::AuditEvent;
 pub struct SecretBackendRegistry {
     db: DatabaseConnection,
     // Key = backend name
-    clients: Cache<String, SecretBackend::Model, Arc<VaultBackend>>,
+    clients: Cache<String, (SecretBackend::Model, TlsCryptoLevel), Arc<VaultBackend>>,
 }
 
 impl SecretBackendRegistry {
@@ -35,9 +36,16 @@ impl SecretBackendRegistry {
                 backend: name.to_owned(),
             })?;
 
+        let crypto_level = Parameters::Entity::post_quantum_policy(&self.db)
+            .await
+            .map_err(|e| SecretError::Backend(e.to_string()))?
+            .service_level(PostQuantumService::SecretBackends);
+        let config = (row, crypto_level);
         self.clients
-            .get_or_build(&row.name, &row, || async {
-                Ok(Arc::new(VaultBackend::new(&row.config()).await?))
+            .get_or_build(&config.0.name, &config, || async {
+                Ok(Arc::new(
+                    VaultBackend::new(&config.0.config(), crypto_level).await?,
+                ))
             })
             .await
     }

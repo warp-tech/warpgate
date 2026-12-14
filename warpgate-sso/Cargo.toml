@@ -1,6 +1,6 @@
 [package]
 name = "warpgate-sso"
-version = "0.31.1"
+version = "0.32.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -14,10 +14,9 @@ jsonwebtoken = { version = "10", default-features = false, features = [
     "aws_lc_rs",
 ] }
 openidconnect = { version = "4.0", default-features = false, features = [
-    "reqwest",
     "accept-string-booleans",
 ] }
-reqwest_12 = { workspace = true, features = ["json"] }
+reqwest = { workspace = true, features = ["form", "json", "query"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -26,11 +25,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 warpgate-common-cache = { path = "../warpgate-common-cache" }
-yup-oauth2 = { version = "12", default-features = false, features = [
-    "service-account",
-    "hyper-rustls",
-    "ring",
-] }
+warpgate-tls = { path = "../warpgate-tls" }
 
 [dev-dependencies]
 rcgen.workspace = true

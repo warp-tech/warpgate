@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use poem_openapi::registry::{MetaSchemaRef, Registry};
 use poem_openapi::types::{ParseError, ParseFromJSON, ParseResult, ToJSON, Type};
-use poem_openapi::{NewType, Object};
+use poem_openapi::{Enum, NewType, Object};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -198,11 +198,23 @@ impl ToJSON for ProviderId {
     }
 }
 
-/// Identity of a Warpgate protocol. Used wherever code branches on the
-/// protocol (credential policies, auth states) so that a protocol can't be
-/// misspelled or silently unmatched; the wire/DB/audit string form is
-/// [`Protocol::name`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumIter)]
+// Code branches on this enum and not on protocol names, to get exhaustive
+// matches. Stored policies and audit entries use `Protocol::name`. serde and
+// the API use the variant name.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    Enum,
+    strum::EnumIter,
+)]
 pub enum Protocol {
     Http,
     Ssh,

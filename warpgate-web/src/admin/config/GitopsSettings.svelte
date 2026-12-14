@@ -141,7 +141,7 @@
     async function exportUnmanaged(): Promise<void> {
         if (
             !confirm(
-                'The export contains the credentials of every unmanaged target and SSH client key in plain text. Download it?',
+                'The export contains the credentials of every unmanaged target and SSH client key in plain text unless encryption at rest is on. Download it?',
             )
         ) {
             return
@@ -167,8 +167,8 @@
     </div>
 
     <PermissionGate
-        perm="configEdit"
-        message="You have no permission to edit GitOps settings."
+        perm="gitopsManage"
+        message="You have no permission to manage GitOps."
     >
         {#if error}
             <Alert color="danger">{error}</Alert>

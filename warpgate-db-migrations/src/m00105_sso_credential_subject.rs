@@ -185,7 +185,7 @@ mod tests {
         .await
         .unwrap();
 
-        Migrator::up(&db, None).await.unwrap();
+        Migrator::up(&db, Some(1)).await.unwrap();
         assert_eq!(emails(&db).await, [None, Some("a@b".into())]);
 
         Migrator::down(&db, Some(1)).await.unwrap();

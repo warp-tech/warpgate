@@ -1,6 +1,6 @@
 [package]
 name = "warpgate-common"
-version = "0.31.1"
+version = "0.32.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -66,4 +66,4 @@ webpki = { version = "0.22", default-features = false }
 x509-parser = { version = "0.18.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["user"] }
+nix = { version = "0.31", features = ["resource", "user"] }

@@ -11,7 +11,7 @@ use warpgate_core::Services;
 
 use crate::request::trusted_client_ip;
 
-fn remote_socket_addr(remote_addr: &RemoteAddr) -> Option<SocketAddr> {
+pub(crate) fn remote_socket_addr(remote_addr: &RemoteAddr) -> Option<SocketAddr> {
     match remote_addr {
         // An acceptor that learned something during the TLS handshake carries
         // it after the socket address (see `mtls_acceptor::annotate_remote_addr`)

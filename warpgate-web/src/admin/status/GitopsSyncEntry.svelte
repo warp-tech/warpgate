@@ -40,7 +40,7 @@
     let plan: Promise<PlannedChange[]> | undefined = $state()
 
     function togglePlan(): void {
-        if (!$adminPermissions.configEdit || !hasPlan(item)) {
+        if (!$adminPermissions.gitopsManage || !hasPlan(item)) {
             return
         }
         plan = plan ? undefined : api.getGitopsSyncPlan({ id: item.id })
@@ -144,7 +144,7 @@
         {#if item.error}
             <pre class="mt-1 mb-0">{item.error}</pre>
         {/if}
-        {#if $adminPermissions.configEdit && hasPlan(item)}
+        {#if $adminPermissions.gitopsManage && hasPlan(item)}
             {#if plan}
                 <div class="mt-2">
                     <Loadable promise={plan}>

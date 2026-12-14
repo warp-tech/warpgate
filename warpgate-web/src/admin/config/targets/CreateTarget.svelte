@@ -5,6 +5,7 @@
         KubernetesImpersonation,
         RdpTargetCompression,
         RdpTlsSecurity,
+        SshCryptoLevel,
         type TargetGroup,
         type TargetOptions,
         TlsMode,
@@ -37,6 +38,7 @@
                     port: DEFAULT_PORTS.Ssh,
                     username: 'root',
                     allowInsecureAlgos: false,
+                    cryptoLevel: SshCryptoLevel.Modern,
                     auth: {
                         kind: 'PublicKey' as const,
                     },

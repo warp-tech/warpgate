@@ -28,42 +28,32 @@ pub async fn ensure_host_keys(
     keys_path: &Path,
 ) -> Result<(), WarpgateError> {
     let row = Parameters::Entity::get(db).await?;
-    let stored = [
-        (
-            SshHostKeyKind::Ed25519,
-            &row.ssh_host_key_ed25519,
-            Parameters::Column::SshHostKeyEd25519,
-        ),
-        (
-            SshHostKeyKind::Rsa,
-            &row.ssh_host_key_rsa,
-            Parameters::Column::SshHostKeyRsa,
-        ),
-    ];
-    for (kind, stored, column) in stored {
+    for kind in SshHostKeyKind::ALL {
+        let stored = row.ssh_host_key(kind);
+        let column = Parameters::Column::ssh_host_key(kind);
         let file = host_key_file(keys_path, kind);
-        let pem = if file.exists() {
-            let pem = std::fs::read_to_string(&file)?;
+        let private_key = if file.exists() {
+            let private_key = std::fs::read_to_string(&file)?;
             if stored
                 .reveal()
-                .is_ok_and(|stored| stored.expose_secret() == &pem)
+                .is_ok_and(|stored| stored.expose_secret() == &private_key)
             {
                 continue;
             }
             info!("Importing SSH host key from {file:?} into the database");
-            pem
+            private_key
         } else if stored
             .reveal()
             .is_ok_and(|stored| stored.expose_secret().is_empty())
         {
             info!("Generating SSH host key ({kind:?})");
-            kind.generate_pem()?
+            kind.generate_openssh()?
         } else {
             continue;
         };
         // CAS write to prevent race between nodes at cluster boot
         Parameters::Entity::update_many()
-            .col_expr(column, Expr::value(StoredSecret::encrypted(pem)?))
+            .col_expr(column, Expr::value(StoredSecret::encrypted(private_key)?))
             .filter(column.eq(stored.clone()))
             .exec(db)
             .await?;
@@ -74,9 +64,12 @@ pub async fn ensure_host_keys(
 /// The host keys stored in the parameters row.
 pub async fn load_host_keys(db: &DatabaseConnection) -> Result<Vec<PrivateKey>, WarpgateError> {
     let row = Parameters::Entity::get(db).await?;
-    [row.ssh_host_key_ed25519, row.ssh_host_key_rsa]
+    SshHostKeyKind::ALL
         .into_iter()
-        .map(|stored| Ok(decode_secret_key(stored.reveal()?.expose_secret(), None)?))
+        .map(|kind| {
+            let private_key = row.ssh_host_key(kind).reveal()?;
+            Ok(decode_secret_key(private_key.expose_secret(), None)?)
+        })
         .collect()
 }
 
@@ -84,9 +77,6 @@ pub async fn load_host_keys(db: &DatabaseConnection) -> Result<Vec<PrivateKey>, 
 /// fresh ones on brand-new installs. Runs only while the key table is empty,
 /// so keys later deleted through the admin API don't resurrect from disk.
 /// Call at startup.
-///
-/// The bootstrap keys are stored as default so a target with no specific key
-/// selected is offered all of them, matching the previous on-disk behaviour.
 pub async fn ensure_client_keys(
     db: &DatabaseConnection,
     keys_path: &Path,
@@ -116,6 +106,7 @@ pub async fn ensure_client_keys(
                 },
                 "client-rsa",
             ),
+            (Algorithm::MlDsa44Ed25519, "client-mldsa44-ed25519"),
         ] {
             info!("Generating SSH client key ({algo:?})");
             let key = PrivateKey::random(&mut get_crypto_rng(), algo)
@@ -186,7 +177,7 @@ pub async fn load_client_keys(
             stored => stored
                 .resolve(secret_backend)
                 .await
-                .and_then(|pem| Ok(decode_secret_key(pem.expose_secret(), None)?)),
+                .and_then(|private_key| Ok(decode_secret_key(private_key.expose_secret(), None)?)),
         };
         match key {
             Ok(key) => keys.push(key),
@@ -219,4 +210,66 @@ async fn load_and_sync_referenced_client_key(
         ssh_client_keys::refresh_public_key(db, model.id, public_key).await?;
     }
     Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use russh::keys::Algorithm;
+    use sea_orm::sea_query::Expr;
+    use sea_orm::{Database, DatabaseConnection, EntityTrait};
+    use warpgate_common::{SshHostKeyKind, StoredSecret};
+    use warpgate_db_entities::Parameters;
+    use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
+    use warpgate_db_migrations::migrate_database;
+
+    use super::{ensure_host_keys, load_host_keys};
+
+    async fn test_db() -> DatabaseConnection {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        db
+    }
+
+    #[tokio::test]
+    async fn an_install_missing_one_host_key_gets_it_and_keeps_the_others() {
+        let db = test_db().await;
+        let existing = StoredSecret::from(SshHostKeyKind::Ed25519.generate_openssh().unwrap());
+        Parameters::Entity::update_many()
+            .col_expr(
+                Parameters::Column::SshHostKeyEd25519,
+                Expr::value(existing.clone()),
+            )
+            .col_expr(
+                Parameters::Column::SshHostKeyRsa,
+                Expr::value(existing.clone()),
+            )
+            .exec(&db)
+            .await
+            .unwrap();
+
+        ensure_host_keys(&db, Path::new("/nonexistent"))
+            .await
+            .unwrap();
+
+        let row = Parameters::Entity::get(&db).await.unwrap();
+        assert_eq!(row.ssh_host_key_ed25519, existing);
+        assert_eq!(row.ssh_host_key_rsa, existing);
+        let algorithms: Vec<_> = load_host_keys(&db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|key| key.algorithm())
+            .collect();
+        assert_eq!(
+            algorithms,
+            [
+                Algorithm::Ed25519,
+                Algorithm::Ed25519,
+                Algorithm::MlDsa44Ed25519
+            ]
+        );
+    }
 }

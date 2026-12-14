@@ -12,7 +12,17 @@
     let parameters: ParameterValues | undefined = $state()
 </script>
 
-<ParametersForm title="SSH" bind:parameters>
+<ParametersForm
+    title="SSH"
+    fields={[
+        'sshClientAuthKeyboardInteractive',
+        'sshClientAuthPassword',
+        'sshClientAuthPublickey',
+        'sshHostKeyVerification',
+        'sshPostQuantumHostKeyEnabled',
+    ]}
+    bind:parameters
+>
     {#snippet children(parameters)}
         <Section id="methods" title="Allowed authentication methods">
             <HelpText>
@@ -82,6 +92,27 @@
                     </select>
                 </FormGroup>
             </Subsection>
+        </Section>
+
+        <Section id="host-keys" title="Host keys">
+            <label
+                for="sshPostQuantumHostKeyEnabled"
+                class="d-flex align-items-center"
+            >
+                <Input
+                    id="sshPostQuantumHostKeyEnabled"
+                    class="mb-0 me-2"
+                    type="switch"
+                    bind:checked={parameters.sshPostQuantumHostKeyEnabled}
+                />
+                <div>Offer the ML-DSA-44 + Ed25519 (post-quantum) host key</div>
+            </label>
+            <HelpText>
+                If the ML-DSA key has not been previously enabled, clients that
+                already trust Warpgate might report "unknown/changed host key"
+                once you enable it. OpenSSH already knows to prefer the known
+                key type and will handle this gracefully.
+            </HelpText>
         </Section>
     {/snippet}
 </ParametersForm>

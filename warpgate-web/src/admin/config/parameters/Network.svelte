@@ -7,7 +7,11 @@
     let parameters: ParameterValues | undefined = $state()
 </script>
 
-<ParametersForm title="network" bind:parameters>
+<ParametersForm
+    title="network"
+    fields={['rateLimitBytesPerSecond']}
+    bind:parameters
+>
     {#snippet children(parameters, refreshValidity)}
         <Section id="bandwidth-limit" title="Global bandwidth limit">
             <RateLimitInput

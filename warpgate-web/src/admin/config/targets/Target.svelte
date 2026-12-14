@@ -11,11 +11,11 @@
     } from '@sveltestrap/sveltestrap'
     import {
         api,
+        PostQuantumTargetProtocol,
         type Role,
+        SshCryptoLevel,
         type Target,
-        TargetDataRequestToJSON,
         type TargetGroup,
-        TargetOptionsTargetSSHOptionsToJSON,
     } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
     import { variantLabel } from 'admin/lib/jsonSchema'
@@ -88,25 +88,13 @@
                 target.options.externalHost =
                     target.options.externalHost || undefined
             }
-            let updateApi = api
-            if (
-                target.options.kind === 'Ssh' &&
-                !target.options.inactivityTimeout
-            ) {
-                const body = JSON.stringify({
-                    ...TargetDataRequestToJSON(target),
-                    options: {
-                        ...TargetOptionsTargetSSHOptionsToJSON(target.options),
-                        inactivity_timeout: null,
-                    },
-                })
-                // Override the serialized body to send null despite the client type.
-                updateApi = api.withPreMiddleware(async ({ url, init }) => ({
-                    url,
-                    init: { ...init, body },
-                }))
+            if (target.options.kind === 'Ssh') {
+                // Deprecated but still required; a server that predates
+                // cryptoLevel reads only this
+                target.options.allowInsecureAlgos =
+                    target.options.cryptoLevel === SshCryptoLevel.AllowLegacy
             }
-            target = await updateApi.updateTarget({
+            target = await api.updateTarget({
                 id: params.id,
                 targetDataRequest: target,
             })
@@ -297,21 +285,6 @@
                                 name={target.name}
                                 options={target.options}
                             />
-                            <Section id="advanced" title="Advanced">
-                                <FormGroup floating label="Inactivity timeout">
-                                    <input
-                                        class="form-control"
-                                        type="text"
-                                        placeholder="global setting"
-                                        bind:value={target.options
-                                            .inactivityTimeout}
-                                    >
-                                    <small class="form-text text-muted">
-                                        Can only be shorter than the global SSH
-                                        inactivity timeout.
-                                    </small>
-                                </FormGroup>
-                            </Section>
                         {/if}
 
                         {#if target.options.kind === 'Vnc'}
@@ -341,6 +314,7 @@
 
                                 <TlsConfiguration
                                     bind:value={target.options.tls}
+                                    protocol={PostQuantumTargetProtocol.Http}
                                 />
                             </Section>
 
@@ -424,6 +398,7 @@
 
                                 <TlsConfiguration
                                     bind:value={target.options.tls}
+                                    protocol={target.options.kind}
                                 />
                             </Section>
 

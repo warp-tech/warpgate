@@ -57,7 +57,7 @@ def test_target_inactivity_timeout(
     )
     with admin_client(f"https://localhost:{inactivity_wg.http_port}") as api:
         options = target_a.options.actual_instance
-        options.inactivity_timeout = "3s"
+        options.inactivity_timeout_seconds = 3
         api.update_target(
             target_a.id,
             sdk.TargetDataRequest(

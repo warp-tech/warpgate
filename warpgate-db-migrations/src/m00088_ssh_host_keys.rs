@@ -11,6 +11,9 @@ use crate::m00010_parameters::parameters;
 #[derive(DeriveMigrationName)]
 pub struct Migration;
 
+// `SshHostKeyKind::ALL` grows; a later kind gets its column from its own migration
+const KINDS: [SshHostKeyKind; 2] = [SshHostKeyKind::Ed25519, SshHostKeyKind::Rsa];
+
 fn column(kind: SshHostKeyKind) -> Alias {
     Alias::new(format!("ssh_host_key_{}", kind.name()))
 }
@@ -19,7 +22,7 @@ fn column(kind: SshHostKeyKind) -> Alias {
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let backend = manager.get_database_backend();
-        for kind in SshHostKeyKind::ALL {
+        for kind in KINDS {
             manager
                 .alter_table(
                     Table::alter()
@@ -38,7 +41,7 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        for kind in SshHostKeyKind::ALL {
+        for kind in KINDS {
             manager
                 .alter_table(
                     Table::alter()
