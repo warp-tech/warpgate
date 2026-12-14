@@ -207,40 +207,6 @@
             <Callout>This group grants no target</Callout>
         {/snippet}
     </ItemList>
-
-    <StickyActionBar>
-        {#snippet start()}
-            <a
-                href="/log/access-role/{params.id}"
-                use:link
-                class="btn btn-secondary"
-            >
-                Audit log
-            </a>
-        {/snippet}
-
-        {#snippet children()}
-            <AsyncButton
-                color="primary"
-                disabled={!$adminPermissions.accessRolesEdit ||
-                    !!role?.provider}
-                class="ms-auto"
-                click={update}
-            >
-                Update
-            </AsyncButton>
-
-            <AsyncButton
-                class="ms-2"
-                disabled={!$adminPermissions.accessRolesDelete ||
-                    !!role?.provider}
-                color="danger"
-                click={remove}
-            >
-                Remove
-            </AsyncButton>
-        {/snippet}
-    </StickyActionBar>
 </div>
 
 <ConfirmDialog
