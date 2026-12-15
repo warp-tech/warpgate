@@ -20,8 +20,16 @@
         SecretBackendAuth,
         SecretBackendRequest,
     } from 'admin/lib/api'
+    import {
+        faCertificate,
+        faKey,
+        faLock,
+    } from '@fortawesome/free-solid-svg-icons'
+    import AsyncButton from 'common/AsyncButton.svelte'
+    import CollapsibleBlock from 'common/CollapsibleBlock.svelte'
     import { stringifyError } from 'common/errors'
     import InfoBox from 'common/InfoBox.svelte'
+    import Fa from 'svelte-fa'
 
     interface Props {
         isOpen: boolean
@@ -46,7 +54,6 @@
     let tlsSkipVerify = $state(false)
     let allowedPaths = $state('')
     let allowedTags = $state('')
-    let previewing = $state(false)
     let preview = $state<ListingResponse>()
     let previewError = $state<string>()
     let azureCredentials: AzureCredentials = $state({ mode: 'ManagedIdentity' })
@@ -145,7 +152,6 @@
 
     // Lists what the backend would serve with the form as it stands, saved or not
     async function runPreview() {
-        previewing = true
         preview = undefined
         previewError = undefined
         try {
@@ -154,8 +160,6 @@
             })
         } catch (e) {
             previewError = await stringifyError(e)
-        } finally {
-            previewing = false
         }
     }
 
@@ -163,16 +167,21 @@
     const hiddenItems = $derived(preview?.items.filter(i => !i.allowed) ?? [])
 
     const KIND_LABEL: Record<BackendItem['kind'], string> = {
-        secret: 'secret',
-        key: 'key',
+        secret: 'Secret',
+        key: 'Key',
         ssh_role: 'SSH role',
     }
 
-    function tagList(item: BackendItem): string {
+    const KIND_ICON = {
+        secret: faLock,
+        key: faKey,
+        ssh_role: faCertificate,
+    } satisfies Record<BackendItem['kind'], unknown>
+
+    function tagBadges(item: BackendItem): string[] {
         return Object.entries(item.tags)
             .map(([k, v]) => (v ? `${k}=${v}` : k))
             .sort()
-            .join(', ')
     }
 
     function _cancel() {
@@ -419,16 +428,11 @@
                 </Alert>
             {/if}
 
-            <Button
-                type="button"
-                color="secondary"
-                size="sm"
-                class="mt-3"
-                disabled={previewing}
-                on:click={runPreview}
-            >
-                {previewing ? 'Listing…' : 'Preview what is allowed'}
-            </Button>
+            <div class="mt-3">
+                <AsyncButton color="secondary" click={runPreview}>
+                    Preview what is allowed
+                </AsyncButton>
+            </div>
             {#if previewError}
                 <Alert color="danger" class="mt-2">{previewError}</Alert>
             {/if}
@@ -437,40 +441,49 @@
                     Couldn't list this backend: {preview.error}
                 </Alert>
             {:else if preview}
-                <div class="mt-2">
-                    <strong>{allowedItems.length} allowed</strong>,
-                    {hiddenItems.length} hidden
+                <div class="text-muted small mt-3">
+                    {allowedItems.length} allowed, {hiddenItems.length} hidden
                     {#if preview.truncated}
-                        <span class="text-muted">
-                            (list cut short; more items exist)
-                        </span>
+                        (list cut short; more items exist)
                     {/if}
                 </div>
-                <ul class="list-unstyled small mb-0" style="max-height: 10rem; overflow-y: auto">
-                    {#each allowedItems as item (item.kind + item.name)}
-                        <li>
-                            <Badge color="success">{KIND_LABEL[item.kind]}</Badge>
-                            <code>{item.name}</code>
-                            {#if !item.enabled}
-                                <span class="text-muted">disabled or expired</span>
-                            {/if}
-                            <span class="text-muted">{tagList(item)}</span>
-                        </li>
-                    {/each}
-                </ul>
+                {#snippet itemRow(item: BackendItem)}
+                    <div class="list-group-item d-flex align-items-center gap-2 px-0">
+                        <Fa fw icon={KIND_ICON[item.kind]} />
+                        <div class="me-auto">
+                            <div>{item.name}</div>
+                            <small class="text-muted">{KIND_LABEL[item.kind]}</small>
+                        </div>
+                        {#each tagBadges(item) as tag (tag)}
+                            <Badge color="secondary">{tag}</Badge>
+                        {/each}
+                        {#if !item.enabled}
+                            <Badge color="warning">Disabled or expired</Badge>
+                        {/if}
+                    </div>
+                {/snippet}
+                {#if allowedItems.length}
+                    <div class="list-group list-group-flush preview-list mb-2">
+                        {#each allowedItems as item (item.kind + item.name)}
+                            {@render itemRow(item)}
+                        {/each}
+                    </div>
+                {:else}
+                    <div class="text-muted mb-2">
+                        Nothing is allowed by these filters.
+                    </div>
+                {/if}
                 {#if hiddenItems.length}
-                    <details class="small">
-                        <summary>Hidden by the filters</summary>
-                        <ul class="list-unstyled mb-0" style="max-height: 10rem; overflow-y: auto">
+                    <CollapsibleBlock
+                        label="Hidden by the filters ({hiddenItems.length})"
+                        persistKey="secret-backend-preview-hidden"
+                    >
+                        <div class="list-group list-group-flush preview-list text-muted">
                             {#each hiddenItems as item (item.kind + item.name)}
-                                <li>
-                                    <Badge color="secondary">{KIND_LABEL[item.kind]}</Badge>
-                                    <code>{item.name}</code>
-                                    <span class="text-muted">{tagList(item)}</span>
-                                </li>
+                                {@render itemRow(item)}
                             {/each}
-                        </ul>
-                    </details>
+                        </div>
+                    </CollapsibleBlock>
                 {/if}
             {/if}
         </ModalBody>
@@ -490,3 +503,10 @@
         </ModalFooter>
     </Form>
 </Modal>
+
+<style lang="scss">
+    .preview-list {
+        max-height: 15rem;
+        overflow-y: auto;
+    }
+</style>
