@@ -7,12 +7,12 @@ use sea_orm::{
 use uuid::Uuid;
 pub use warpgate_common::TargetDataRequest;
 use warpgate_common::{
-    RoleId, RowId, SSHTargetAuth, SshClientKeyId, StoredSecrets, Target as TargetConfig,
-    TargetGroupId, TargetId, TargetOptions, WarpgateError,
+    BackendType, RoleId, RowId, SSHTargetAuth, SshClientKeyId, StoredSecrets,
+    Target as TargetConfig, TargetGroupId, TargetId, TargetOptions, WarpgateError,
 };
 use warpgate_db_entities::{
-    KnownHost, Role, SshClientKey, Target, TargetGroup, TargetRoleAssignment, TargetSession,
-    Ticket, TicketRequest, begin_write,
+    KnownHost, Role, SecretBackend, SshClientKey, Target, TargetGroup, TargetRoleAssignment,
+    TargetSession, Ticket, TicketRequest, begin_write,
 };
 use warpgate_resources::{
     Comparable, ComparableValues, OptionReferences, ResourceKind, Row, TargetSpec,
@@ -38,6 +38,30 @@ fn serialize_options_for_storage(
 ) -> Result<serde_json::Value, WarpgateError> {
     options.encrypt_all()?;
     Ok(serde_json::to_value(options)?)
+}
+
+/// A Vault or OpenBao reference names one field of an entry, which is only
+/// found out when it is resolved. Say so now. A backend that does not exist
+/// yet is let through, as a resource file may create it in the same apply.
+async fn check_secret_refs<C: ConnectionTrait>(
+    db: &C,
+    options: &TargetOptions,
+) -> Result<(), ResourceError> {
+    for reference in options.secret_references() {
+        if reference.field.is_some() {
+            continue;
+        }
+        let backend = SecretBackend::Entity::find()
+            .filter(SecretBackend::Column::Name.eq(&reference.backend))
+            .one(db)
+            .await?;
+        if backend.is_some_and(|b| b.backend_type != BackendType::AzureKeyVault) {
+            return Err(ResourceError::InvalidSecretRef(format!(
+                "{reference} has no #field; a Vault or OpenBao reference is secret://backend/mount/path#field"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn set_data(
@@ -159,6 +183,7 @@ pub async fn create<C: ConnectionTrait>(
     data: &TargetDataRequest,
 ) -> Result<Unaudited<Target::Model>, ResourceError> {
     check_name(&data.name)?;
+    check_secret_refs(db, &data.options).await?;
     let mut model = Target::ActiveModel {
         id: Set(TargetId(Uuid::new_v4())),
         kind: Set((&data.options).into()),
@@ -177,6 +202,7 @@ pub async fn update<C: ConnectionTrait>(
     data: &TargetDataRequest,
 ) -> Result<Unaudited<Target::Model>, ResourceError> {
     check_name(&data.name)?;
+    check_secret_refs(db, &data.options).await?;
     let before = Target::Entity::find_by_id(id)
         .one(db)
         .await?
