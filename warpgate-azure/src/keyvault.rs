@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 
@@ -12,7 +13,7 @@ use azure_security_keyvault_secrets::{SecretClient, SecretClientOptions};
 use futures::TryStreamExt;
 use russh::keys::PublicKey;
 use tracing::info;
-use warpgate_common::secrets::path_allowed;
+use warpgate_common::secrets::{NameAccess, access_for_name, tags_allowed};
 use warpgate_common::{
     Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, VaultAuthConfig,
 };
@@ -31,8 +32,10 @@ pub struct KeyVaultBackend {
     name: String,
     client: SecretClient,
     keys: KeyClient,
-    /// Secret names this backend may be asked for, empty = any.
+    /// Secret and key names this backend may be asked for, and the tags that
+    /// also admit one; both empty = any.
     allowed_paths: Vec<String>,
+    allowed_tags: Vec<String>,
 }
 
 impl KeyVaultBackend {
@@ -76,7 +79,19 @@ impl KeyVaultBackend {
             client,
             keys,
             allowed_paths: config.allowed_paths.clone(),
+            allowed_tags: config.allowed_tags.clone(),
         })
+    }
+
+    fn not_allowed(&self, path: &str) -> SecretError {
+        SecretError::PathNotAllowed {
+            backend: self.name.clone(),
+            path: path.to_owned(),
+        }
+    }
+
+    fn tagged_allowed(&self, tags: Option<&HashMap<String, String>>) -> bool {
+        tags.is_some_and(|tags| tags_allowed(&self.allowed_tags, tags))
     }
 
     /// Lists one page of secret names, which proves the vault is reachable and
@@ -116,11 +131,9 @@ impl KeyVaultBackend {
         if !valid_name(key_name) {
             return Err(invalid(format!("key name {key_name:?}")));
         }
-        if !path_allowed(&self.allowed_paths, key_name) {
-            return Err(SecretError::PathNotAllowed {
-                backend: self.name.clone(),
-                path: key_name.to_owned(),
-            });
+        let access = access_for_name(&self.allowed_paths, &self.allowed_tags, key_name);
+        if access == NameAccess::Denied {
+            return Err(self.not_allowed(key_name));
         }
         if principal.is_empty()
             || principal.contains(',')
@@ -140,13 +153,15 @@ impl KeyVaultBackend {
             },
             _ => SecretError::Backend(format!("Key Vault key {key_name}: {e}")),
         };
-        let key = timed(async { self.keys.get_key(key_name, None).await?.into_model() })
+        let bundle = timed(async { self.keys.get_key(key_name, None).await?.into_model() })
             .await?
-            .map_err(failed)?
-            .key
-            .ok_or_else(|| SecretError::NotFound {
-                path: key_name.to_owned(),
-            })?;
+            .map_err(failed)?;
+        if access == NameAccess::NeedsTags && !self.tagged_allowed(bundle.tags.as_ref()) {
+            return Err(self.not_allowed(key_name));
+        }
+        let key = bundle.key.ok_or_else(|| SecretError::NotFound {
+            path: key_name.to_owned(),
+        })?;
         let ca = CaKey::from_jwk(&key).map_err(SecretError::Backend)?;
         // Signs with the version whose public key was just read, so a rotation
         // in between cannot pair one version's signature with another's key.
@@ -190,11 +205,9 @@ impl KeyVaultBackend {
 impl SecretResolver for KeyVaultBackend {
     async fn resolve(&self, reference: &SecretRef) -> Result<Secret<String>, SecretError> {
         let (name, version) = secret_location(reference)?;
-        if !path_allowed(&self.allowed_paths, &reference.path) {
-            return Err(SecretError::PathNotAllowed {
-                backend: self.name.clone(),
-                path: reference.path.clone(),
-            });
+        let access = access_for_name(&self.allowed_paths, &self.allowed_tags, &reference.path);
+        if access == NameAccess::Denied {
+            return Err(self.not_allowed(&reference.path));
         }
 
         let options = SecretClientGetSecretOptions {
@@ -215,6 +228,9 @@ impl SecretResolver for KeyVaultBackend {
             _ => SecretError::Backend(format!("Key Vault read {}: {e}", reference.path)),
         })?;
 
+        if access == NameAccess::NeedsTags && !self.tagged_allowed(secret.tags.as_ref()) {
+            return Err(self.not_allowed(&reference.path));
+        }
         let value = secret.value.ok_or_else(|| SecretError::NotFound {
             path: reference.path.clone(),
         })?;
@@ -346,6 +362,7 @@ mod tests {
             auth,
             tls_skip_verify: false,
             allowed_paths: vec!["db-password".into()],
+            allowed_tags: vec![],
         }
     }
 

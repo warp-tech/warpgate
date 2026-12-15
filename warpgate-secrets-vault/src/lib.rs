@@ -8,7 +8,7 @@ use vaultrs::api::ssh::requests::SignSSHKeyRequest;
 use vaultrs::api::ssh::responses::SignSSHKeyResponse;
 use vaultrs::client::{Client, VaultClient, VaultClientSettingsBuilder};
 use vaultrs::error::ClientError;
-use warpgate_common::secrets::path_allowed;
+use warpgate_common::secrets::{NameAccess, access_for_name, tags_allowed};
 use warpgate_common::{
     Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, StoredSecret,
     VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth, VaultTokenAuth,
@@ -40,6 +40,9 @@ pub struct VaultBackend {
     /// Path prefixes this backend may be asked for, from the config, empty =
     /// any: `mount/path` for a KV read, `mount/sign/role` for SSH signing.
     allowed_paths: Vec<String>,
+    /// Custom metadata of a KV entry that also admits it. An SSH signing role
+    /// has none, so only a path prefix admits one.
+    allowed_tags: Vec<String>,
     last_reauth: Mutex<Option<Instant>>,
 }
 
@@ -112,6 +115,7 @@ impl VaultBackend {
             client: Arc::new(RwLock::new(client)),
             auth_config: config.auth.clone(),
             allowed_paths: config.allowed_paths.clone(),
+            allowed_tags: config.allowed_tags.clone(),
             last_reauth: Mutex::new(None),
         };
 
@@ -151,15 +155,42 @@ impl VaultBackend {
         });
     }
 
-    fn assert_path_allowed(&self, path: String) -> Result<(), SecretError> {
-        if path_allowed(&self.allowed_paths, &path) {
-            Ok(())
-        } else {
-            Err(SecretError::PathNotAllowed {
-                backend: self.name.clone(),
-                path,
-            })
+    fn not_allowed(&self, path: String) -> SecretError {
+        SecretError::PathNotAllowed {
+            backend: self.name.clone(),
+            path,
         }
+    }
+
+    fn assert_signing_allowed(&self, path: String) -> Result<(), SecretError> {
+        match access_for_name(&self.allowed_paths, &self.allowed_tags, &path) {
+            NameAccess::Allowed => Ok(()),
+            NameAccess::Denied | NameAccess::NeedsTags => Err(self.not_allowed(path)),
+        }
+    }
+
+    /// Whether the entry carries an allowed tag. One extra read, which needs
+    /// access to the entry's `metadata/` path.
+    async fn entry_tagged(&self, entry: &KvEntry<'_>) -> Result<bool, SecretError> {
+        let read = || async {
+            let client = self.client.read().await;
+            vaultrs::kv2::read_metadata(&*client, entry.mount, entry.path).await
+        };
+        let metadata = match read().await {
+            Err(ClientError::APIError { code: 403, .. }) if self.reauthenticate().await? => {
+                read().await
+            }
+            other => other,
+        }
+        .map_err(|e| {
+            SecretError::Backend(format!(
+                "KV v2 metadata {}/{}: {e}",
+                entry.mount, entry.path
+            ))
+        })?;
+        Ok(metadata
+            .custom_metadata
+            .is_some_and(|tags| tags_allowed(&self.allowed_tags, &tags)))
     }
 
     async fn read_kv(&self, entry: &KvEntry<'_>) -> Result<SecretDataMap, ClientError> {
@@ -199,7 +230,7 @@ impl VaultBackend {
     ) -> Result<String, SecretError> {
         validate_path_segment(mount)?;
         validate_path_segment(role)?;
-        self.assert_path_allowed(format!("{mount}/sign/{role}"))?;
+        self.assert_signing_allowed(format!("{mount}/sign/{role}"))?;
         // Vault reads `valid_principals` as a comma-separated list, so a comma
         // would widen the certificate to accounts nobody named.
         if principal.is_empty()
@@ -262,7 +293,15 @@ impl VaultBackend {
 impl SecretResolver for VaultBackend {
     async fn resolve(&self, reference: &SecretRef) -> Result<Secret<String>, SecretError> {
         let entry = KvEntry::of(reference)?;
-        self.assert_path_allowed(reference.path.clone())?;
+        match access_for_name(&self.allowed_paths, &self.allowed_tags, &reference.path) {
+            NameAccess::Allowed => {}
+            NameAccess::Denied => return Err(self.not_allowed(reference.path.clone())),
+            NameAccess::NeedsTags => {
+                if !self.entry_tagged(&entry).await? {
+                    return Err(self.not_allowed(reference.path.clone()));
+                }
+            }
+        }
 
         let data = match self.read_kv(&entry).await {
             Ok(data) => data,

@@ -8770,7 +8770,8 @@
           "address",
           "auth",
           "tls_skip_verify",
-          "allowed_paths"
+          "allowed_paths",
+          "allowed_tags"
         ],
         "properties": {
           "id": {
@@ -8796,6 +8797,12 @@
             "type": "boolean"
           },
           "allowed_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_tags": {
             "type": "array",
             "items": {
               "type": "string"
@@ -8961,6 +8968,16 @@
           "allowed_paths": {
             "type": "array",
             "description": "Path prefixes the backend may be used for, matched on whole segments:\n`mount/path` for KV secrets, `mount/sign/role` for SSH certificate\nsigning, a secret name for Azure Key Vault. Empty allows any.",
+            "default": [],
+            "items": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "maxItems": 256
+          },
+          "allowed_tags": {
+            "type": "array",
+            "description": "Tags that also admit a secret or key, whatever its name: `key=value`\nfor an exact tag, a bare `key` for any value. Azure Key Vault tags, or\ncustom metadata of a Vault / OpenBao KV v2 entry. Empty adds none.",
             "default": [],
             "items": {
               "type": "string",

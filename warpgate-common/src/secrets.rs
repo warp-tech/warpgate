@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -165,6 +166,9 @@ pub struct SecretBackendConfig {
     /// for a KV read, `mount/sign/role` for SSH certificate signing, the
     /// secret name for Azure Key Vault
     pub allowed_paths: Vec<String>,
+    /// Tags that also admit an item, empty = none: `key=value` or a bare
+    /// `key`. See [`access_for_name`].
+    pub allowed_tags: Vec<String>,
 }
 
 /// Prefixes match whole path segments: `secret/app` covers `secret/app/db`
@@ -178,6 +182,53 @@ pub fn path_allowed(allowed: &[String], path: &str) -> bool {
                     .strip_prefix(prefix)
                     .is_some_and(|rest| rest.starts_with('/'))
         })
+}
+
+/// What the name of an item settles about whether a backend may serve it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameAccess {
+    Allowed,
+    Denied,
+    /// The name does not settle it, the item's tags do: [`tags_allowed`]
+    NeedsTags,
+}
+
+/// An item is allowed when no filter is set, when its name matches a path
+/// prefix, or when it carries an allowed tag.
+pub fn access_for_name(
+    allowed_paths: &[String],
+    allowed_tags: &[String],
+    name: &str,
+) -> NameAccess {
+    let by_name = !allowed_paths.is_empty() && path_allowed(allowed_paths, name);
+    if (allowed_paths.is_empty() && allowed_tags.is_empty()) || by_name {
+        NameAccess::Allowed
+    } else if allowed_tags.is_empty() {
+        NameAccess::Denied
+    } else {
+        NameAccess::NeedsTags
+    }
+}
+
+/// `key=value` matches the exact tag, a bare `key` any value of it.
+pub fn tags_allowed(allowed_tags: &[String], tags: &HashMap<String, String>) -> bool {
+    allowed_tags
+        .iter()
+        .any(|entry| match entry.split_once('=') {
+            Some((key, value)) => tags.get(key).is_some_and(|v| v == value),
+            None => tags.contains_key(entry.as_str()),
+        })
+}
+
+/// An entry of `allowed_tags`, as `key=value` or `key`
+pub fn validate_tag_filter(entry: &str) -> Result<(), String> {
+    let key = entry.split_once('=').map_or(entry, |(key, _)| key);
+    if key.is_empty() || key != key.trim() || entry.chars().any(char::is_control) {
+        return Err(format!(
+            "'{entry}' is not a tag filter: use key=value, or key for any value"
+        ));
+    }
+    Ok(())
 }
 
 pub const REFERENCE_SCHEME: &str = "secret://";
@@ -584,6 +635,47 @@ mod tests {
         assert!(!path_allowed(&allowed, "secret/app-admin/db"));
         assert!(!path_allowed(&allowed, "kv/teams/x"));
         assert!(path_allowed(&[], "anything/at/all"));
+    }
+
+    fn tags(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_name_or_a_tag_admits_an_item() {
+        let paths = vec!["app".to_string()];
+        let filter = vec!["warpgate=true".to_string(), "shared".to_string()];
+        assert_eq!(access_for_name(&[], &[], "x"), NameAccess::Allowed);
+        assert_eq!(access_for_name(&paths, &[], "app-db"), NameAccess::Denied);
+        assert_eq!(access_for_name(&paths, &[], "app/v1"), NameAccess::Allowed);
+        assert_eq!(access_for_name(&paths, &filter, "app"), NameAccess::Allowed);
+        assert_eq!(
+            access_for_name(&paths, &filter, "other"),
+            NameAccess::NeedsTags
+        );
+        // Tags alone: an empty prefix list must not allow every name
+        assert_eq!(access_for_name(&[], &filter, "x"), NameAccess::NeedsTags);
+
+        assert!(tags_allowed(&filter, &tags(&[("warpgate", "true")])));
+        assert!(!tags_allowed(&filter, &tags(&[("warpgate", "false")])));
+        assert!(tags_allowed(&filter, &tags(&[("shared", "")])));
+        assert!(tags_allowed(&filter, &tags(&[("shared", "anything")])));
+        assert!(!tags_allowed(&filter, &tags(&[("Shared", "x")])));
+        assert!(!tags_allowed(&filter, &HashMap::new()));
+        assert!(!tags_allowed(&[], &tags(&[("shared", "x")])));
+    }
+
+    #[test]
+    fn tag_filters_need_a_key() {
+        for ok in ["a", "a=b", "a=", "a=b=c"] {
+            assert!(validate_tag_filter(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "=b", " a", "a =b", "a\n=b"] {
+            assert!(validate_tag_filter(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

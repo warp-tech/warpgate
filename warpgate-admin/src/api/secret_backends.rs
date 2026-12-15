@@ -10,7 +10,7 @@ use sea_orm::{
 };
 use serde::Serialize;
 use uuid::Uuid;
-use warpgate_common::secrets::validate_backend_name;
+use warpgate_common::secrets::{validate_backend_name, validate_tag_filter};
 use warpgate_common::{
     AdminPermission, BackendType, SecretError, SecretRef, SecretResolver as _, StoredSecret,
     StoredSecrets, VaultAuthConfig, WarpgateError,
@@ -32,12 +32,14 @@ pub struct SecretBackendModel {
     pub auth: VaultAuthConfig,
     pub tls_skip_verify: bool,
     pub allowed_paths: Vec<String>,
+    pub allowed_tags: Vec<String>,
 }
 
 impl From<SecretBackend::Model> for SecretBackendModel {
     fn from(model: SecretBackend::Model) -> Self {
         Self {
             allowed_paths: model.allowed_paths(),
+            allowed_tags: model.allowed_tags(),
             auth: model.auth.redacted(),
             id: model.id,
             name: model.name,
@@ -110,6 +112,11 @@ pub struct SecretBackendRequest {
     /// signing, a secret name for Azure Key Vault. Empty allows any.
     #[oai(default, validator(max_items = 256, max_length = 1024))]
     pub allowed_paths: Vec<String>,
+    /// Tags that also admit a secret or key, whatever its name: `key=value`
+    /// for an exact tag, a bare `key` for any value. Azure Key Vault tags, or
+    /// custom metadata of a Vault / OpenBao KV v2 entry. Empty adds none.
+    #[oai(default, validator(max_items = 256, max_length = 1024))]
+    pub allowed_tags: Vec<String>,
 }
 
 #[derive(Object)]
@@ -173,7 +180,7 @@ enum GetSecretBackendsSummaryResponse {
 #[derive(ApiResponse)]
 enum GetSecretBackendResponse {
     #[oai(status = 200)]
-    Ok(Json<SecretBackendModel>),
+    Ok(Json<Box<SecretBackendModel>>),
     #[oai(status = 404)]
     NotFound,
 }
@@ -264,6 +271,9 @@ fn update_active_model(
     existing: Option<&SecretBackend::Model>,
 ) -> Result<(), WarpgateError> {
     validate_backend_name(&body.name)?;
+    for entry in &body.allowed_tags {
+        validate_tag_filter(entry).map_err(WarpgateError::InvalidRequest)?;
+    }
     if !body.auth.fits(body.backend_type) {
         return Err(WarpgateError::InvalidRequest(
             "This authentication method does not apply to this backend type".into(),
@@ -292,6 +302,7 @@ fn update_active_model(
             name: _,
             backend_type: _,
             allowed_paths: _,
+            allowed_tags: _,
         } = existing;
         *address == body.address
             && *namespace == body.namespace
@@ -325,6 +336,7 @@ fn update_active_model(
     model.auth = Set(auth);
     model.tls_skip_verify = Set(body.tls_skip_verify);
     model.allowed_paths = Set(body.allowed_paths.join("\n"));
+    model.allowed_tags = Set(body.allowed_tags.join("\n"));
     Ok(())
 }
 
@@ -470,7 +482,7 @@ impl Api {
         else {
             return Ok(GetSecretBackendResponse::NotFound);
         };
-        Ok(GetSecretBackendResponse::Ok(Json(backend.into())))
+        Ok(GetSecretBackendResponse::Ok(Json(Box::new(backend.into()))))
     }
 
     #[oai(
@@ -657,6 +669,7 @@ mod tests {
             auth: token("stored-token"),
             tls_skip_verify: false,
             allowed_paths: String::new(),
+            allowed_tags: String::new(),
         }
     }
 
@@ -680,6 +693,7 @@ mod tests {
             auth: token(""),
             tls_skip_verify: stored.tls_skip_verify,
             allowed_paths: vec![],
+            allowed_tags: vec![],
         };
         edit(&mut body);
         let mut model = SecretBackend::ActiveModel::default();
@@ -697,6 +711,10 @@ mod tests {
         assert_eq!(update(&stored(), |b| b.name = "renamed".into()), kept);
         assert_eq!(
             update(&stored(), |b| b.allowed_paths = vec!["kv/a".into()]),
+            kept
+        );
+        assert_eq!(
+            update(&stored(), |b| b.allowed_tags = vec!["team=a".into()]),
             kept
         );
 
@@ -754,6 +772,7 @@ mod tests {
             auth,
             tls_skip_verify: false,
             allowed_paths: vec![],
+            allowed_tags: vec![],
         }
     }
 
@@ -789,6 +808,21 @@ mod tests {
         assert!(apply(&body).is_err());
         let mut body = request(BackendType::AzureKeyVault, azure());
         body.tls_skip_verify = true;
+        assert!(apply(&body).is_err());
+    }
+
+    #[test]
+    fn tag_filters_are_validated_and_stored_one_per_line() {
+        let mut body = request(BackendType::Vault, kubernetes());
+        body.allowed_tags = vec!["team=a".into(), "shared".into()];
+        let mut model = SecretBackend::ActiveModel::default();
+        update_active_model(&mut model, &body, None).unwrap();
+        assert_eq!(
+            model.allowed_tags,
+            ActiveValue::Set("team=a\nshared".into())
+        );
+
+        body.allowed_tags = vec!["=a".into()];
         assert!(apply(&body).is_err());
     }
 }
