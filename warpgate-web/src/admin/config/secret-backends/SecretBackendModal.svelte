@@ -29,6 +29,7 @@
     import CollapsibleBlock from 'common/CollapsibleBlock.svelte'
     import { stringifyError } from 'common/errors'
     import InfoBox from 'common/InfoBox.svelte'
+    import FilterListEditor from './FilterListEditor.svelte'
     import Fa from 'svelte-fa'
 
     interface Props {
@@ -52,8 +53,8 @@
     let secretId = $state('')
     let kubernetesRole = $state('')
     let tlsSkipVerify = $state(false)
-    let allowedPaths = $state('')
-    let allowedTags = $state('')
+    let allowedPaths = $state<string[]>([])
+    let allowedTags = $state<string[]>([])
     let preview = $state<ListingResponse>()
     let previewError = $state<string>()
     let azureCredentials: AzureCredentials = $state({ mode: 'ManagedIdentity' })
@@ -105,17 +106,14 @@
         secretId = ''
         kubernetesRole = auth?.method === 'Kubernetes' ? auth.role : ''
         tlsSkipVerify = instance?.tlsSkipVerify ?? false
-        allowedPaths = instance?.allowedPaths.join('\n') ?? ''
-        allowedTags = instance?.allowedTags.join('\n') ?? ''
+        allowedPaths = [...(instance?.allowedPaths ?? [])]
+        allowedTags = [...(instance?.allowedTags ?? [])]
         preview = undefined
         previewError = undefined
     }
 
-    function lines(text: string): string[] {
-        return text
-            .split('\n')
-            .map(p => p.trim())
-            .filter(p => p)
+    function lines(values: string[]): string[] {
+        return values.map(p => p.trim()).filter(p => p)
     }
 
     function auth(): SecretBackendAuth {
@@ -366,17 +364,14 @@
                 </FormGroup>
             {/if}
 
-            <FormGroup
-                floating
-                label="Allowed path prefixes, one per line (empty: any)"
-                class="mt-3"
-            >
-                <Input
-                    type="textarea"
-                    style="height: 5rem"
-                    bind:value={allowedPaths}
-                />
-            </FormGroup>
+            <FilterListEditor
+                bind:values={allowedPaths}
+                label={isAzure
+                    ? 'Allowed name prefixes (none: any)'
+                    : 'Allowed path prefixes (none: any)'}
+                placeholder={isAzure ? 'e.g. warpgate-' : 'e.g. secret/warpgate/'}
+                addLabel="Add prefix"
+            />
             <InfoBox>
                 {#if isAzure}
                     Use secret or key names; each covers every version. One
@@ -391,17 +386,12 @@
                 {/if}
             </InfoBox>
 
-            <FormGroup
-                floating
-                label="Allowed tags, one per line (key=value, or key)"
-                class="mt-3"
-            >
-                <Input
-                    type="textarea"
-                    style="height: 5rem"
-                    bind:value={allowedTags}
-                />
-            </FormGroup>
+            <FilterListEditor
+                bind:values={allowedTags}
+                label="Allowed tags"
+                placeholder="key=value, or key"
+                addLabel="Add tag"
+            />
             <InfoBox>
                 {#if isAzure}
                     A secret or key carrying one of these tags is allowed
