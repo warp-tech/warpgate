@@ -58,11 +58,10 @@
                 min="1"
                 step="1"
                 class="form-control"
-                placeholder={placeholder ?? (
-                    placeholderSeconds != null && selectedUnit
+                placeholder={placeholder ??
+                    (placeholderSeconds != null && selectedUnit
                         ? String(placeholderSeconds / selectedUnit.seconds)
-                        : ' '
-                )}
+                        : ' ')}
                 bind:value={count}
                 onchange={emit}
             >
