@@ -34,6 +34,9 @@ const MAX_SSH_KEY_ID: usize = 256;
 const CERTIFICATE_TTL: &str = "5m";
 /// How deep a listing follows KV folders
 const MAX_LIST_DEPTH: usize = 8;
+/// How long a whole listing may take. Each request has its own timeout, but a
+/// large tree is many of them.
+const LIST_DEADLINE: Duration = Duration::from_secs(30);
 /// LIST requests one listing may make. Folders do not count towards the cap
 /// on items, so without this a wide tree is walked to the end.
 const MAX_LIST_REQUESTS: usize = 1000;
@@ -356,6 +359,16 @@ impl VaultBackend {
     /// filters admit it. Needs permission to list mounts, which resolving does
     /// not. Tags are read, one request each, only where they decide admission.
     pub async fn list(&self) -> Result<Listing, SecretError> {
+        self.list_within(LIST_DEADLINE).await
+    }
+
+    async fn list_within(&self, deadline: Duration) -> Result<Listing, SecretError> {
+        tokio::time::timeout(deadline, self.list_all())
+            .await
+            .map_err(|_| SecretError::Backend("Vault did not finish listing in time".into()))?
+    }
+
+    async fn list_all(&self) -> Result<Listing, SecretError> {
         let mounts = {
             let client = self.client.read().await;
             vaultrs::sys::mount::list(&*client).await
@@ -774,7 +787,7 @@ mod tests {
 
     /// Answers every request with a folder holding three more folders, and
     /// counts the LIST requests
-    async fn endless_tree() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    async fn endless_tree(stall: bool) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
         use std::sync::atomic::Ordering;
 
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -799,6 +812,10 @@ mod tests {
                     if head.starts_with(b"LIST ") {
                         counter.fetch_add(1, Ordering::SeqCst);
                     }
+                    // Signs in, then never answers
+                    if stall && !head.starts_with(b"GET /v1/auth/token/lookup-self") {
+                        std::future::pending::<()>().await;
+                    }
                     let body = r#"{"request_id":"r","lease_id":"","renewable":false,"lease_duration":0,"data":{"keys":["a/","b/","c/"]},"wrap_info":null,"warnings":null,"auth":null}"#;
                     let _ = socket
                         .write_all(
@@ -816,10 +833,8 @@ mod tests {
         (address, lists)
     }
 
-    #[tokio::test]
-    async fn a_wide_tree_is_cut_short_after_the_request_cap() {
+    async fn backend_at(address: String) -> VaultBackend {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let (address, lists) = endless_tree().await;
         let config = SecretBackendConfig {
             name: "v".into(),
             address,
@@ -831,9 +846,25 @@ mod tests {
             allowed_paths: vec![],
             allowed_tags: vec![],
         };
-        let backend = VaultBackend::new(&config, TlsCryptoLevel::Normal)
+        VaultBackend::new(&config, TlsCryptoLevel::Normal)
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_never_finishes_is_given_up_on() {
+        let (address, _) = endless_tree(true).await;
+        let backend = backend_at(address).await;
+        let started = Instant::now();
+        let result = backend.list_within(Duration::from_millis(200)).await;
+        assert!(matches!(result, Err(SecretError::Backend(m)) if m.contains("in time")));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_wide_tree_is_cut_short_after_the_request_cap() {
+        let (address, lists) = endless_tree(false).await;
+        let backend = backend_at(address).await;
         let mut listing = Listing::default();
         let mut requests = MAX_LIST_REQUESTS;
         backend
