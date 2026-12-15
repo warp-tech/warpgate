@@ -19,6 +19,12 @@
 
     auth.backend ??= ''
     auth.mount ??= 'ssh'
+
+    // A Key Vault signs with one of its keys; there is no engine or role.
+    let keyVault = $derived(
+        backends.find(b => b.name === auth.backend)?.backendType ===
+            'azurekeyvault',
+    )
 </script>
 
 <div class="row">
@@ -32,14 +38,22 @@
             </select>
         </FormGroup>
     </div>
-    <div class="col">
-        <FormGroup floating label="SSH engine mount">
-            <input class="form-control" bind:value={auth.mount} required>
-        </FormGroup>
-    </div>
-    <div class="col">
-        <FormGroup floating label="Signing role">
-            <input class="form-control" bind:value={auth.role} required>
-        </FormGroup>
-    </div>
+    {#if keyVault}
+        <div class="col">
+            <FormGroup floating label="Key Vault key">
+                <input class="form-control" bind:value={auth.role} required>
+            </FormGroup>
+        </div>
+    {:else}
+        <div class="col">
+            <FormGroup floating label="SSH engine mount">
+                <input class="form-control" bind:value={auth.mount} required>
+            </FormGroup>
+        </div>
+        <div class="col">
+            <FormGroup floating label="Signing role">
+                <input class="form-control" bind:value={auth.role} required>
+            </FormGroup>
+        </div>
+    {/if}
 </div>

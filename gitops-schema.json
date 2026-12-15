@@ -411,14 +411,14 @@
         },
         "mount": {
           "default": "ssh",
-          "description": "Mount of the SSH secrets engine",
+          "description": "Mount of the SSH secrets engine; unused by an Azure Key Vault backend",
           "maxLength": 255,
           "minLength": 1,
           "pattern": "^[A-Za-z0-9_-]+$",
           "type": "string"
         },
         "role": {
-          "description": "Signing role",
+          "description": "Signing role, or the name of the signing key in an Azure Key Vault",
           "maxLength": 255,
           "minLength": 1,
           "pattern": "^[A-Za-z0-9_-]+$",

@@ -1,13 +1,16 @@
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use azure_core::http::StatusCode;
+use azure_security_keyvault_keys::models::{KeyClientSignOptions, SignParameters};
+use azure_security_keyvault_keys::{KeyClient, KeyClientOptions};
 use azure_security_keyvault_secrets::models::{
     SecretClientGetSecretOptions, SecretClientListSecretPropertiesOptions,
 };
 use azure_security_keyvault_secrets::{SecretClient, SecretClientOptions};
 use futures::TryStreamExt;
+use russh::keys::PublicKey;
 use tracing::info;
 use warpgate_common::secrets::path_allowed;
 use warpgate_common::{
@@ -17,6 +20,7 @@ use warpgate_tls::TlsCryptoLevel;
 
 use crate::blob::client_options;
 use crate::credentials::token_credential;
+use crate::ssh_ca::{CaKey, Unsigned};
 
 /// Bounds every Key Vault round-trip, sign-in included, so a stalled endpoint
 /// fails a connection attempt instead of holding it.
@@ -26,6 +30,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct KeyVaultBackend {
     name: String,
     client: SecretClient,
+    keys: KeyClient,
     /// Secret names this backend may be asked for, empty = any.
     allowed_paths: Vec<String>,
 }
@@ -49,6 +54,15 @@ impl KeyVaultBackend {
             .map_err(|e| SecretError::Backend(format!("Key Vault client: {e}")))?;
         let credential = token_credential(&auth.credentials, &client_options)
             .map_err(|e| SecretError::Backend(format!("Azure credentials: {e}")))?;
+        let keys = KeyClient::new(
+            &config.address,
+            credential.clone(),
+            Some(KeyClientOptions {
+                client_options: client_options.clone(),
+                ..Default::default()
+            }),
+        )
+        .map_err(|e| SecretError::Backend(format!("create Key Vault client: {e}")))?;
         let options = SecretClientOptions {
             client_options,
             ..Default::default()
@@ -60,6 +74,7 @@ impl KeyVaultBackend {
         Ok(Self {
             name: config.name.clone(),
             client,
+            keys,
             allowed_paths: config.allowed_paths.clone(),
         })
     }
@@ -85,6 +100,89 @@ impl KeyVaultBackend {
             Err(e) if e.http_status() == Some(StatusCode::Forbidden) => Ok(()),
             Err(e) => Err(SecretError::Backend(format!("Key Vault check: {e}"))),
         }
+    }
+    /// Signs `public_key` (OpenSSH format) for `principal` with the Key Vault
+    /// key `key_name`, returning the certificate in OpenSSH format. The key
+    /// never leaves the vault: Warpgate builds the certificate, Key Vault signs
+    /// its digest, and the result is refused unless it verifies.
+    pub async fn sign_ssh_key(
+        &self,
+        key_name: &str,
+        public_key: &str,
+        principal: &str,
+        key_id: &str,
+    ) -> Result<String, SecretError> {
+        let invalid = |what: String| SecretError::InvalidSshSigningRequest(what);
+        if !valid_name(key_name) {
+            return Err(invalid(format!("key name {key_name:?}")));
+        }
+        if !path_allowed(&self.allowed_paths, key_name) {
+            return Err(SecretError::PathNotAllowed {
+                backend: self.name.clone(),
+                path: key_name.to_owned(),
+            });
+        }
+        if principal.is_empty()
+            || principal.contains(',')
+            || principal.chars().any(char::is_control)
+        {
+            return Err(invalid(format!("principal {principal:?}")));
+        }
+        if key_id.chars().any(char::is_control) {
+            return Err(invalid(format!("key ID {key_id:?}")));
+        }
+        let subject =
+            PublicKey::from_openssh(public_key).map_err(|e| invalid(format!("public key: {e}")))?;
+
+        let failed = |e: azure_core::Error| match e.http_status() {
+            Some(StatusCode::NotFound) => SecretError::NotFound {
+                path: key_name.to_owned(),
+            },
+            _ => SecretError::Backend(format!("Key Vault key {key_name}: {e}")),
+        };
+        let key = timed(async { self.keys.get_key(key_name, None).await?.into_model() })
+            .await?
+            .map_err(failed)?
+            .key
+            .ok_or_else(|| SecretError::NotFound {
+                path: key_name.to_owned(),
+            })?;
+        let ca = CaKey::from_jwk(&key).map_err(SecretError::Backend)?;
+        // Signs with the version whose public key was just read, so a rotation
+        // in between cannot pair one version's signature with another's key.
+        let version = key
+            .kid
+            .as_deref()
+            .and_then(|kid| kid.rsplit('/').next())
+            .map(str::to_owned);
+
+        let unsigned = Unsigned::new(subject.key_data(), principal, key_id, SystemTime::now());
+        let digest = ca.digest(&unsigned.to_be_signed(&ca).map_err(SecretError::Backend)?);
+        let parameters = SignParameters {
+            algorithm: Some(ca.algorithm()),
+            value: Some(digest),
+        };
+        let options = KeyClientSignOptions {
+            key_version: version,
+            ..Default::default()
+        };
+        let signed = timed(async {
+            self.keys
+                .sign(key_name, parameters.try_into()?, Some(options))
+                .await?
+                .into_model()
+        })
+        .await?
+        .map_err(failed)?
+        .result
+        .ok_or_else(|| SecretError::Backend("Key Vault returned no signature".into()))?;
+
+        let certificate = unsigned
+            .sign(&ca, ca.signature(&signed).map_err(SecretError::Backend)?)
+            .map_err(SecretError::Backend)?;
+        certificate
+            .to_openssh()
+            .map_err(|e| SecretError::Backend(format!("encode the certificate: {e}")))
     }
 }
 
@@ -154,13 +252,20 @@ async fn timed<T>(request: impl Future<Output = T>) -> Result<T, SecretError> {
 
 /// `name[/version]`. Both are interpolated into the request path, so they are
 /// held to the characters Key Vault allows.
+/// The characters Key Vault allows in a secret or key name.
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 127
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 fn secret_location(reference: &SecretRef) -> Result<(&str, Option<&str>), SecretError> {
     let invalid = || SecretError::InvalidRef(reference.to_string());
     let (name, version) = match reference.path.split_once('/') {
         Some((name, version)) => (name, Some(version)),
         None => (&*reference.path, None),
     };
-    let name_ok = name.len() <= 127 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let name_ok = valid_name(name);
     let version_ok = version.is_none_or(|v| v.chars().all(|c| c.is_ascii_alphanumeric()));
     if !name_ok || !version_ok {
         return Err(invalid());
