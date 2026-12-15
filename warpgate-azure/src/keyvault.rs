@@ -8,7 +8,7 @@ use azure_core::time::OffsetDateTime;
 use azure_security_keyvault_keys::models::{KeyClientSignOptions, SignParameters};
 use azure_security_keyvault_keys::{KeyClient, KeyClientOptions};
 use azure_security_keyvault_secrets::models::{
-    SecretClientGetSecretOptions, SecretClientListSecretPropertiesOptions,
+    SecretClientGetSecretOptions, SecretClientListSecretPropertiesOptions, SecretProperties,
 };
 use azure_security_keyvault_secrets::{SecretClient, SecretClientOptions};
 use futures::TryStreamExt;
@@ -209,31 +209,8 @@ impl KeyVaultBackend {
             return Err(self.not_allowed(name));
         }
         let mut found = timed(async {
-            let mut found = Vec::new();
-            let mut versions = self.client.list_secret_properties_versions(name, None)?;
-            while let Some(p) = versions.try_next().await? {
-                let attributes = p.attributes.unwrap_or_default();
-                let tags = p.tags.unwrap_or_default();
-                let admitted =
-                    access == NameAccess::Allowed || tags_allowed(&self.allowed_tags, &tags);
-                let Some(version) = p.id.as_deref().and_then(last_segment) else {
-                    continue;
-                };
-                if admitted && found.len() < MAX_VERSIONS {
-                    found.push((
-                        attributes.created,
-                        ItemVersion {
-                            version: version.to_owned(),
-                            enabled: usable(
-                                attributes.enabled,
-                                attributes.not_before,
-                                attributes.expires,
-                            ),
-                        },
-                    ));
-                }
-            }
-            Ok::<_, azure_core::Error>(found)
+            let versions = self.client.list_secret_properties_versions(name, None)?;
+            admitted_versions(versions, access, &self.allowed_tags).await
         })
         .await?
         .map_err(|e| match e.http_status() {
@@ -429,6 +406,43 @@ fn usable(
     enabled != Some(false) && not_before.is_none_or(|t| t <= now) && expires.is_none_or(|t| t > now)
 }
 
+/// The first [`MAX_VERSIONS`] versions the filters admit. The rest are not
+/// fetched: each page is a round-trip.
+async fn admitted_versions<S>(
+    mut versions: S,
+    access: NameAccess,
+    allowed_tags: &[String],
+) -> Result<Vec<(Option<OffsetDateTime>, ItemVersion)>, azure_core::Error>
+where
+    S: futures::Stream<Item = Result<SecretProperties, azure_core::Error>> + Unpin,
+{
+    let mut found = Vec::new();
+    while found.len() < MAX_VERSIONS
+        && let Some(p) = versions.try_next().await?
+    {
+        let attributes = p.attributes.unwrap_or_default();
+        let tags = p.tags.unwrap_or_default();
+        let admitted = access == NameAccess::Allowed || tags_allowed(allowed_tags, &tags);
+        let Some(version) = p.id.as_deref().and_then(last_segment) else {
+            continue;
+        };
+        if admitted {
+            found.push((
+                attributes.created,
+                ItemVersion {
+                    version: version.to_owned(),
+                    enabled: usable(
+                        attributes.enabled,
+                        attributes.not_before,
+                        attributes.expires,
+                    ),
+                },
+            ));
+        }
+    }
+    Ok(found)
+}
+
 async fn timed<T>(request: impl Future<Output = T>) -> Result<T, SecretError> {
     tokio::time::timeout(REQUEST_TIMEOUT, request)
         .await
@@ -476,6 +490,46 @@ mod tests {
         let reference: SecretRef = raw.parse().unwrap();
         secret_location(&reference)
             .map(|(name, version)| (name.to_owned(), version.map(str::to_owned)))
+    }
+
+    fn properties(
+        n: usize,
+        tags: serde_json::Value,
+    ) -> Result<SecretProperties, azure_core::Error> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "id": format!("https://v.vault.azure.net/secrets/s/{n:032x}"),
+            "tags": tags,
+        }))
+        .unwrap())
+    }
+
+    #[tokio::test]
+    async fn versions_are_read_only_as_far_as_the_cap() {
+        let read = std::sync::atomic::AtomicUsize::new(0);
+        let pages = futures::stream::iter((0..MAX_VERSIONS * 3).map(|n| {
+            read.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            properties(n, serde_json::json!({}))
+        }));
+        let found = admitted_versions(Box::pin(pages), NameAccess::Allowed, &[])
+            .await
+            .unwrap();
+        assert_eq!(found.len(), MAX_VERSIONS);
+        // Not one page more than needed was asked for
+        assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), MAX_VERSIONS);
+    }
+
+    #[tokio::test]
+    async fn versions_the_tags_do_not_admit_are_skipped_not_counted() {
+        let tag = |n, team: &str| properties(n, serde_json::json!({ "team": team }));
+        let pages = futures::stream::iter(vec![tag(1, "b"), tag(2, "a"), tag(3, "b")]);
+        let found = admitted_versions(
+            Box::pin(pages),
+            NameAccess::NeedsTags,
+            &["team=a".to_owned()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.len(), 1);
     }
 
     #[test]
