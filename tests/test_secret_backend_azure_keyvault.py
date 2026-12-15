@@ -128,7 +128,7 @@ class TestSecretBackendAzureKeyVault:
     def test_bad_references_are_refused(self, processes: ProcessManager):
         _, url, _ = _start(processes, "ServicePrincipal")
         # A field of a secret that is not JSON
-        assert _resolve_status(url, f"secret://{BACKEND}/{SECRET_NAME}#password") == 502
+        assert _resolve_status(url, f"secret://{BACKEND}/{SECRET_NAME}#password") == 400
         if JSON_SECRET:
             # A field the JSON secret does not have
             assert _resolve_status(url, f"secret://{BACKEND}/{JSON_SECRET}#user") == 404

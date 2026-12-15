@@ -23,6 +23,10 @@ use crate::blob::client_options;
 use crate::credentials::token_credential;
 use crate::ssh_ca::{CaKey, Unsigned};
 
+/// The target's sshd logs the certificate key ID verbatim; this keeps a long
+/// username from flooding that log.
+const MAX_SSH_KEY_ID: usize = 256;
+
 /// Bounds every Key Vault round-trip, sign-in included, so a stalled endpoint
 /// fails a connection attempt instead of holding it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -90,6 +94,18 @@ impl KeyVaultBackend {
         }
     }
 
+    /// What a missing item is reported as. Where a tag admitted the name, not
+    /// finding it must not tell a caller which names exist.
+    fn missing(&self, access: NameAccess, path: &str) -> SecretError {
+        if access == NameAccess::NeedsTags {
+            self.not_allowed(path)
+        } else {
+            SecretError::NotFound {
+                path: path.to_owned(),
+            }
+        }
+    }
+
     fn tagged_allowed(&self, tags: Option<&HashMap<String, String>>) -> bool {
         tags.is_some_and(|tags| tags_allowed(&self.allowed_tags, tags))
     }
@@ -138,16 +154,14 @@ impl KeyVaultBackend {
         {
             return Err(invalid(format!("principal {principal:?}")));
         }
-        if key_id.chars().any(char::is_control) {
+        if key_id.len() > MAX_SSH_KEY_ID || key_id.chars().any(char::is_control) {
             return Err(invalid(format!("key ID {key_id:?}")));
         }
         let subject =
             PublicKey::from_openssh(public_key).map_err(|e| invalid(format!("public key: {e}")))?;
 
         let failed = |e: azure_core::Error| match e.http_status() {
-            Some(StatusCode::NotFound) => SecretError::NotFound {
-                path: key_name.to_owned(),
-            },
+            Some(StatusCode::NotFound) => self.missing(access, key_name),
             _ => SecretError::Backend(format!("Key Vault key {key_name}: {e}")),
         };
         let bundle = timed(async { self.keys.get_key(key_name, None).await?.into_model() })
@@ -219,9 +233,7 @@ impl SecretResolver for KeyVaultBackend {
         })
         .await?
         .map_err(|e| match e.http_status() {
-            Some(StatusCode::NotFound) => SecretError::NotFound {
-                path: reference.path.clone(),
-            },
+            Some(StatusCode::NotFound) => self.missing(access, &reference.path),
             _ => SecretError::Backend(format!("Key Vault read {}: {e}", reference.path)),
         })?;
 
@@ -243,8 +255,8 @@ impl SecretResolver for KeyVaultBackend {
 fn json_field(reference: &SecretRef, value: &str, field: &str) -> Result<String, SecretError> {
     let object: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(value).map_err(|_| {
-            SecretError::Backend(format!(
-                "Key Vault secret {} is not a JSON object, so it has no field {field:?}",
+            SecretError::InvalidRef(format!(
+                "{reference}: Key Vault secret {} is not a JSON object, so it has no field {field:?}",
                 reference.path
             ))
         })?;
@@ -263,8 +275,6 @@ async fn timed<T>(request: impl Future<Output = T>) -> Result<T, SecretError> {
         .map_err(|_| SecretError::Backend("Key Vault did not answer in time".into()))
 }
 
-/// `name[/version]`. Both are interpolated into the request path, so they are
-/// held to the characters Key Vault allows.
 /// The characters Key Vault allows in a secret or key name.
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -280,6 +290,8 @@ fn health_from(result: Result<(), azure_core::Error>) -> Result<Health, SecretEr
     }
 }
 
+/// `name[/version]`. Both are interpolated into the request path, so they are
+/// held to the characters Key Vault allows.
 fn secret_location(reference: &SecretRef) -> Result<(&str, Option<&str>), SecretError> {
     let invalid = || SecretError::InvalidRef(reference.to_string());
     let (name, version) = match reference.path.split_once('/') {
@@ -355,7 +367,7 @@ mod tests {
             assert!(
                 matches!(
                     json_field(&r, not_an_object, "password"),
-                    Err(SecretError::Backend(_))
+                    Err(SecretError::InvalidRef(_))
                 ),
                 "{not_an_object}"
             );
@@ -414,6 +426,50 @@ mod tests {
                 TlsCryptoLevel::Normal
             )
             .is_err()
+        );
+    }
+
+    fn backend(allowed_tags: Vec<String>) -> KeyVaultBackend {
+        let mut config = config("https://v.vault.azure.net", azure());
+        config.allowed_tags = allowed_tags;
+        KeyVaultBackend::new(&config, TlsCryptoLevel::Normal).unwrap()
+    }
+
+    #[test]
+    fn a_missing_item_admitted_by_tag_looks_like_a_refusal() {
+        let b = backend(vec!["team=a".into()]);
+        assert!(matches!(
+            b.missing(NameAccess::NeedsTags, "x"),
+            SecretError::PathNotAllowed { .. }
+        ));
+        assert!(matches!(
+            b.missing(NameAccess::Allowed, "x"),
+            SecretError::NotFound { .. }
+        ));
+    }
+
+    /// Checked before any request, so this needs no vault.
+    #[tokio::test]
+    async fn a_long_certificate_key_id_is_refused() {
+        async fn refusal(b: &KeyVaultBackend, id: String) -> String {
+            match b
+                .sign_ssh_key("db-password", "not a key", "root", &id)
+                .await
+            {
+                Err(SecretError::InvalidSshSigningRequest(what)) => what,
+                other => panic!("{other:?}"),
+            }
+        }
+        let b = backend(vec![]);
+        assert!(
+            refusal(&b, "a".repeat(MAX_SSH_KEY_ID))
+                .await
+                .contains("public key")
+        );
+        assert!(
+            refusal(&b, "a".repeat(MAX_SSH_KEY_ID + 1))
+                .await
+                .contains("key ID")
         );
     }
 
