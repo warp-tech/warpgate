@@ -27,6 +27,7 @@ macro_rules! with_every_entity {
             Role,
             SecretBackend,
             SessionApprovalRequest,
+            SessionCommand,
             SshClientKey,
             SsoCredential,
             Target,
