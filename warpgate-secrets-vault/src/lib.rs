@@ -8,10 +8,11 @@ use vaultrs::api::ssh::requests::SignSSHKeyRequest;
 use vaultrs::api::ssh::responses::SignSSHKeyResponse;
 use vaultrs::client::{Client, VaultClient, VaultClientSettingsBuilder};
 use vaultrs::error::ClientError;
-use warpgate_common::secrets::{NameAccess, access_for_name, tags_allowed};
+use warpgate_common::secrets::{NameAccess, access_for_name, item_allowed, tags_allowed};
 use warpgate_common::{
-    Health, Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, StoredSecret,
-    VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth, VaultTokenAuth,
+    BackendItem, Health, ItemKind, Listing, Secret, SecretBackendConfig, SecretError, SecretRef,
+    SecretResolver, StoredSecret, VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth,
+    VaultTokenAuth,
 };
 use warpgate_tls::{ServerVerification, TlsCryptoLevel, UnencryptedHttp, http_client_builder};
 
@@ -31,6 +32,8 @@ const KUBERNETES_JWT_PATH: &str = "/var/run/secrets/kubernetes.io/serviceaccount
 const MAX_SSH_KEY_ID: usize = 256;
 /// Without it, a role that sets no `ttl` signs for the mount's default, 768h.
 const CERTIFICATE_TTL: &str = "5m";
+/// How deep a listing follows KV folders
+const MAX_LIST_DEPTH: usize = 8;
 
 pub struct VaultBackend {
     name: String,
@@ -293,30 +296,171 @@ impl VaultBackend {
 impl SecretResolver for VaultBackend {
     async fn resolve(&self, reference: &SecretRef) -> Result<Secret<String>, SecretError> {
         let entry = KvEntry::of(reference)?;
-        match access_for_name(&self.allowed_paths, &self.allowed_tags, &reference.path) {
-            NameAccess::Allowed => {}
-            NameAccess::Denied => return Err(self.not_allowed(reference.path.clone())),
-            NameAccess::NeedsTags => {
-                if !self.entry_tagged(&entry).await? {
-                    return Err(self.not_allowed(reference.path.clone()));
-                }
-            }
-        }
-
-        let data = match self.read_kv(&entry).await {
-            Ok(data) => data,
-            Err(ClientError::APIError { code: 403, .. }) if self.reauthenticate().await? => self
-                .read_kv(&entry)
-                .await
-                .map_err(|e| read_error(reference, e))?,
-            Err(e) => return Err(read_error(reference, e)),
-        };
-
+        let data = self.read_entry(reference, &entry).await?;
         data.get(entry.field)
             .map(|v| Secret::new(value_to_string(v)))
             .ok_or_else(|| SecretError::NotFound {
                 path: reference.path.clone(),
             })
+    }
+}
+
+impl VaultBackend {
+    /// The data of a KV entry, if the filters admit it
+    async fn read_entry(
+        &self,
+        reference: &SecretRef,
+        entry: &KvEntry<'_>,
+    ) -> Result<SecretDataMap, SecretError> {
+        match access_for_name(&self.allowed_paths, &self.allowed_tags, &reference.path) {
+            NameAccess::Allowed => {}
+            NameAccess::Denied => return Err(self.not_allowed(reference.path.clone())),
+            NameAccess::NeedsTags => {
+                if !self.entry_tagged(entry).await? {
+                    return Err(self.not_allowed(reference.path.clone()));
+                }
+            }
+        }
+
+        match self.read_kv(entry).await {
+            Ok(data) => Ok(data),
+            Err(ClientError::APIError { code: 403, .. }) if self.reauthenticate().await? => self
+                .read_kv(entry)
+                .await
+                .map_err(|e| read_error(reference, e)),
+            Err(e) => Err(read_error(reference, e)),
+        }
+    }
+
+    /// The top-level keys of the KV entry `mount/path`, never its values
+    pub async fn fields(&self, path: &str) -> Result<Vec<String>, SecretError> {
+        let reference = SecretRef {
+            backend: self.name.clone(),
+            path: path.to_owned(),
+            field: None,
+        };
+        let entry = KvEntry::of_path(&reference)?;
+        let mut keys: Vec<String> = self
+            .read_entry(&reference, &entry)
+            .await?
+            .into_keys()
+            .collect();
+        keys.sort();
+        Ok(keys)
+    }
+
+    /// Every KV v2 entry and SSH signing role, each marked with whether the
+    /// filters admit it. Needs permission to list mounts, which resolving does
+    /// not. Tags are read, one request each, only where they decide admission.
+    pub async fn list(&self) -> Result<Listing, SecretError> {
+        let mounts = {
+            let client = self.client.read().await;
+            vaultrs::sys::mount::list(&*client).await
+        }
+        .map_err(|e| SecretError::Backend(format!("list mounts: {e}")))?;
+        let mut mounts: Vec<_> = mounts.into_iter().collect();
+        mounts.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut listing = Listing::default();
+        for (mount, info) in mounts {
+            let mount = mount.trim_end_matches('/');
+            let kv2 = info
+                .options
+                .as_ref()
+                .and_then(|o| o.get("version"))
+                .is_some_and(|v| v == "2");
+            match info.mount_type.as_str() {
+                "kv" if kv2 => self.list_kv(mount, &mut listing).await?,
+                "ssh" => self.list_roles(mount, &mut listing).await?,
+                _ => {}
+            }
+            if listing.truncated {
+                break;
+            }
+        }
+        Ok(listing.sorted())
+    }
+
+    async fn list_kv(&self, mount: &str, listing: &mut Listing) -> Result<(), SecretError> {
+        let mut folders = vec![(String::new(), 0)];
+        while let Some((folder, depth)) = folders.pop() {
+            let keys = {
+                let client = self.client.read().await;
+                vaultrs::kv2::list(&*client, mount, &folder).await
+            };
+            let keys = match keys {
+                Ok(keys) => keys,
+                Err(ClientError::APIError { code: 404, .. }) => continue,
+                Err(e) => {
+                    return Err(SecretError::Backend(format!(
+                        "KV v2 list {mount}/{folder}: {e}"
+                    )));
+                }
+            };
+            for key in keys {
+                let path = format!("{folder}{key}");
+                if key.ends_with('/') {
+                    if depth < MAX_LIST_DEPTH {
+                        folders.push((path, depth + 1));
+                    }
+                    continue;
+                }
+                let name = format!("{mount}/{path}");
+                let needs_tags = access_for_name(&self.allowed_paths, &self.allowed_tags, &name)
+                    == NameAccess::NeedsTags;
+                let tags = if needs_tags {
+                    // An entry whose metadata cannot be read has no usable tags
+                    let client = self.client.read().await;
+                    vaultrs::kv2::read_metadata(&*client, mount, &path)
+                        .await
+                        .ok()
+                        .and_then(|m| m.custom_metadata)
+                        .unwrap_or_default()
+                } else {
+                    Default::default()
+                };
+                let item = BackendItem {
+                    allowed: item_allowed(&self.allowed_paths, &self.allowed_tags, &name, &tags),
+                    name,
+                    kind: ItemKind::Secret,
+                    tags,
+                    enabled: true,
+                };
+                if !listing.push(item) {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn list_roles(&self, mount: &str, listing: &mut Listing) -> Result<(), SecretError> {
+        let roles = {
+            let client = self.client.read().await;
+            vaultrs::ssh::role::list(&*client, mount).await
+        };
+        let roles = match roles {
+            Ok(roles) => roles.keys,
+            Err(ClientError::APIError { code: 404, .. }) => return Ok(()),
+            Err(e) => return Err(SecretError::Backend(format!("SSH roles of {mount}: {e}"))),
+        };
+        for role in roles {
+            let name = format!("{mount}/sign/{role}");
+            let item = BackendItem {
+                // A role has no tags, so only a path prefix admits it
+                allowed: access_for_name(&self.allowed_paths, &self.allowed_tags, &name)
+                    == NameAccess::Allowed,
+                name,
+                kind: ItemKind::SshRole,
+                tags: Default::default(),
+                // A role outside what signing accepts could not be used
+                enabled: validate_path_segment(&role).is_ok(),
+            };
+            if !listing.push(item) {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -330,10 +474,27 @@ struct KvEntry<'a> {
 
 impl<'a> KvEntry<'a> {
     fn of(reference: &'a SecretRef) -> Result<Self, SecretError> {
-        let invalid = || SecretError::InvalidRef(reference.to_string());
-        let (mount, path) = reference.path.split_once('/').ok_or_else(invalid)?;
-        let field = reference.field.as_deref().ok_or_else(invalid)?;
-        Ok(Self { mount, path, field })
+        let field = reference
+            .field
+            .as_deref()
+            .ok_or_else(|| SecretError::InvalidRef(reference.to_string()))?;
+        Ok(Self {
+            field,
+            ..Self::of_path(reference)?
+        })
+    }
+
+    /// The entry alone; `field` is empty
+    fn of_path(reference: &'a SecretRef) -> Result<Self, SecretError> {
+        let (mount, path) = reference
+            .path
+            .split_once('/')
+            .ok_or_else(|| SecretError::InvalidRef(reference.to_string()))?;
+        Ok(Self {
+            mount,
+            path,
+            field: "",
+        })
     }
 }
 

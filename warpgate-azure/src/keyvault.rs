@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use azure_core::http::StatusCode;
+use azure_core::time::OffsetDateTime;
 use azure_security_keyvault_keys::models::{KeyClientSignOptions, SignParameters};
 use azure_security_keyvault_keys::{KeyClient, KeyClientOptions};
 use azure_security_keyvault_secrets::models::{
@@ -13,9 +14,10 @@ use azure_security_keyvault_secrets::{SecretClient, SecretClientOptions};
 use futures::TryStreamExt;
 use russh::keys::PublicKey;
 use tracing::info;
-use warpgate_common::secrets::{NameAccess, access_for_name, tags_allowed};
+use warpgate_common::secrets::{NameAccess, access_for_name, item_allowed, tags_allowed};
 use warpgate_common::{
-    Health, Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, VaultAuthConfig,
+    BackendItem, Health, ItemDetails, ItemKind, ItemVersion, Listing, Secret, SecretBackendConfig,
+    SecretError, SecretRef, SecretResolver, VaultAuthConfig,
 };
 use warpgate_tls::TlsCryptoLevel;
 
@@ -26,6 +28,9 @@ use crate::ssh_ca::{CaKey, Unsigned};
 /// The target's sshd logs the certificate key ID verbatim; this keeps a long
 /// username from flooding that log.
 const MAX_SSH_KEY_ID: usize = 256;
+
+/// Versions of one secret a picker is offered
+const MAX_VERSIONS: usize = 100;
 
 /// Bounds every Key Vault round-trip, sign-in included, so a stalled endpoint
 /// fails a connection attempt instead of holding it.
@@ -127,6 +132,134 @@ impl KeyVaultBackend {
         })
         .await?;
         health_from(result.map(|_| ()))
+    }
+
+    fn item(
+        &self,
+        name: &str,
+        kind: ItemKind,
+        tags: Option<HashMap<String, String>>,
+        enabled: bool,
+    ) -> BackendItem {
+        let tags = tags.unwrap_or_default();
+        BackendItem {
+            allowed: item_allowed(&self.allowed_paths, &self.allowed_tags, name, &tags),
+            name: name.to_owned(),
+            kind,
+            tags,
+            enabled,
+        }
+    }
+
+    /// Every secret and key of the vault, each marked with whether the filters
+    /// admit it. Needs permission to list, which resolving does not.
+    pub async fn list(&self) -> Result<Listing, SecretError> {
+        let failed = |e: azure_core::Error| SecretError::Backend(format!("Key Vault list: {e}"));
+        timed(async {
+            let mut listing = Listing::default();
+            let mut secrets = self.client.list_secret_properties(None)?;
+            while let Some(p) = secrets.try_next().await? {
+                let (enabled, not_before, expires) = p
+                    .attributes
+                    .map(|a| (a.enabled, a.not_before, a.expires))
+                    .unwrap_or_default();
+                if let Some(name) = p.id.as_deref().and_then(last_segment)
+                    && !listing.push(self.item(
+                        name,
+                        ItemKind::Secret,
+                        p.tags,
+                        usable(enabled, not_before, expires),
+                    ))
+                {
+                    return Ok(listing);
+                }
+            }
+            let mut keys = self.keys.list_key_properties(None)?;
+            while let Some(p) = keys.try_next().await? {
+                let (enabled, not_before, expires) = p
+                    .attributes
+                    .map(|a| (a.enabled, a.not_before, a.expires))
+                    .unwrap_or_default();
+                if let Some(name) = p.kid.as_deref().and_then(last_segment)
+                    && !listing.push(self.item(
+                        name,
+                        ItemKind::Key,
+                        p.tags,
+                        usable(enabled, not_before, expires),
+                    ))
+                {
+                    break;
+                }
+            }
+            Ok(listing)
+        })
+        .await?
+        .map(Listing::sorted)
+        .map_err(failed)
+    }
+
+    /// The versions a reference to secret `name` can pin, and with
+    /// `with_fields` the top-level keys of its JSON value. Never the value.
+    pub async fn details(&self, name: &str, with_fields: bool) -> Result<ItemDetails, SecretError> {
+        if !valid_name(name) {
+            return Err(SecretError::InvalidRef(name.to_owned()));
+        }
+        let access = access_for_name(&self.allowed_paths, &self.allowed_tags, name);
+        if access == NameAccess::Denied {
+            return Err(self.not_allowed(name));
+        }
+        let mut found = timed(async {
+            let mut found = Vec::new();
+            let mut versions = self.client.list_secret_properties_versions(name, None)?;
+            while let Some(p) = versions.try_next().await? {
+                let attributes = p.attributes.unwrap_or_default();
+                let tags = p.tags.unwrap_or_default();
+                let admitted =
+                    access == NameAccess::Allowed || tags_allowed(&self.allowed_tags, &tags);
+                let Some(version) = p.id.as_deref().and_then(last_segment) else {
+                    continue;
+                };
+                if admitted && found.len() < MAX_VERSIONS {
+                    found.push((
+                        attributes.created,
+                        ItemVersion {
+                            version: version.to_owned(),
+                            enabled: usable(
+                                attributes.enabled,
+                                attributes.not_before,
+                                attributes.expires,
+                            ),
+                        },
+                    ));
+                }
+            }
+            Ok::<_, azure_core::Error>(found)
+        })
+        .await?
+        .map_err(|e| match e.http_status() {
+            Some(StatusCode::NotFound) => self.missing(access, name),
+            _ => SecretError::Backend(format!("Key Vault versions of {name}: {e}")),
+        })?;
+        // Only tags admit it, and no version carries one
+        if access == NameAccess::NeedsTags && found.is_empty() {
+            return Err(self.not_allowed(name));
+        }
+        found.sort_by_key(|(created, _)| std::cmp::Reverse(*created));
+
+        let fields = if with_fields {
+            let reference = SecretRef {
+                backend: self.name.clone(),
+                path: name.to_owned(),
+                field: None,
+            };
+            json_keys(&reference, self.resolve(&reference).await?.expose_secret())?
+        } else {
+            vec![]
+        };
+        Ok(ItemDetails {
+            versions: found.into_iter().map(|(_, v)| v).collect(),
+            fields,
+        })
     }
 
     /// Signs `public_key` (OpenSSH format) for `principal` with the Key Vault
@@ -267,6 +400,33 @@ fn json_field(reference: &SecretRef, value: &str, field: &str) -> Result<String,
             path: format!("{}#{field}", reference.path),
         }),
     }
+}
+
+/// The keys of a secret whose value is a JSON object
+fn json_keys(reference: &SecretRef, value: &str) -> Result<Vec<String>, SecretError> {
+    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(value)
+        .map(|object| object.keys().cloned().collect())
+        .map_err(|_| {
+            SecretError::InvalidRef(format!(
+                "{reference}: Key Vault secret {} is not a JSON object",
+                reference.path
+            ))
+        })
+}
+
+/// An item id ends with its name, or with its version after the name
+fn last_segment(id: &str) -> Option<&str> {
+    id.rsplit('/').next().filter(|s| !s.is_empty())
+}
+
+/// Not disabled, already valid and not expired
+fn usable(
+    enabled: Option<bool>,
+    not_before: Option<OffsetDateTime>,
+    expires: Option<OffsetDateTime>,
+) -> bool {
+    let now = OffsetDateTime::now_utc();
+    enabled != Some(false) && not_before.is_none_or(|t| t <= now) && expires.is_none_or(|t| t > now)
 }
 
 async fn timed<T>(request: impl Future<Output = T>) -> Result<T, SecretError> {
@@ -433,6 +593,52 @@ mod tests {
         let mut config = config("https://v.vault.azure.net", azure());
         config.allowed_tags = allowed_tags;
         KeyVaultBackend::new(&config, TlsCryptoLevel::Normal).unwrap()
+    }
+
+    #[test]
+    fn a_disabled_expired_or_future_item_is_not_usable() {
+        let now = OffsetDateTime::now_utc();
+        let day = azure_core::time::Duration::days(1);
+        assert!(usable(None, None, None));
+        assert!(usable(Some(true), Some(now - day), Some(now + day)));
+        assert!(!usable(Some(false), None, None));
+        assert!(!usable(None, None, Some(now - day)));
+        assert!(!usable(None, Some(now + day), None));
+    }
+
+    #[test]
+    fn items_are_marked_with_what_the_filters_admit() {
+        let b = backend(vec!["team=a".into()]);
+        let tagged = |team: &str| Some(HashMap::from([("team".to_owned(), team.to_owned())]));
+        // db-password is admitted by prefix, the others by their tags
+        assert!(b.item("db-password", ItemKind::Secret, None, true).allowed);
+        assert!(b.item("x", ItemKind::Key, tagged("a"), true).allowed);
+        assert!(!b.item("x", ItemKind::Key, tagged("b"), true).allowed);
+        assert!(!b.item("x", ItemKind::Secret, None, true).allowed);
+    }
+
+    #[test]
+    fn the_fields_of_a_json_secret_are_listed_without_values() {
+        let reference = location_ref("kv", "db");
+        let mut fields = json_keys(&reference, r#"{"user":"u","password":"hunter2"}"#).unwrap();
+        fields.sort();
+        assert_eq!(fields, ["password", "user"]);
+        assert!(matches!(
+            json_keys(&reference, "plain"),
+            Err(SecretError::InvalidRef(_))
+        ));
+        assert_eq!(
+            last_segment("https://v.vault.azure.net/secrets/db"),
+            Some("db")
+        );
+    }
+
+    fn location_ref(backend: &str, path: &str) -> SecretRef {
+        SecretRef {
+            backend: backend.into(),
+            path: path.into(),
+            field: None,
+        }
     }
 
     #[test]
