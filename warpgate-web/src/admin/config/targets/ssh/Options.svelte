@@ -245,13 +245,10 @@
     </FormGroup>
     <PostQuantumOverride protocol={PostQuantumTargetProtocol.Ssh} />
     <DurationInput
-        label="Inactivity timeout"
+        label="Inactivity timeout override"
         seconds={options.inactivityTimeoutSeconds}
         onChange={v => (options.inactivityTimeoutSeconds = v)}
+        placeholderSeconds={$serverInfo?.sshInactivityTimeoutSeconds}
         class="mb-1"
     />
-    <small class="form-text text-muted mb-3 d-block">
-        Empty uses the global SSH inactivity timeout, which also caps this
-        value.
-    </small>
 </Section>

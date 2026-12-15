@@ -3,6 +3,7 @@ mod from_target;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -135,6 +136,7 @@ impl ServerSession {
         mut handler_event_rx: UnboundedReceiver<ServerHandlerEvent>,
         protocol_task: AbortOnDropHandle<Result<()>>,
         pre_auth: PreAuth,
+        global_inactivity_timeout: Duration,
     ) -> Result<impl Future<Output = Result<()>> + use<>> {
         let id = server_handle.lock().await.user_session_id();
 
@@ -237,8 +239,6 @@ impl ServerSession {
                 disconnect_token.cancel();
             }
         })?;
-
-        let global_inactivity_timeout = services.config.lock().await.store.ssh.inactivity_timeout;
 
         Ok(async move {
             let result = loop {

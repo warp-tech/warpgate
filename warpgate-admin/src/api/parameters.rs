@@ -137,6 +137,9 @@ struct ParameterValues {
     pub ssh_client_auth_keyboard_interactive: bool,
     pub ssh_host_key_verification: Parameters::SshHostKeyVerificationMode,
     pub ssh_post_quantum_host_key_enabled: bool,
+    pub ssh_inactivity_timeout_seconds: i32,
+    pub ssh_keepalive_interval_seconds: Option<i32>,
+    pub ssh_target_handshake_timeout_seconds: Option<i32>,
     pub password_login_mode: Parameters::PasswordLoginMode,
     pub mfa_enforcement: Parameters::MfaEnforcement,
     pub mfa_policy_exempt_sso_users: bool,
@@ -211,6 +214,9 @@ impl ParameterValues {
             ssh_client_auth_keyboard_interactive: parameters.ssh_client_auth_keyboard_interactive,
             ssh_host_key_verification: parameters.ssh_host_key_verification,
             ssh_post_quantum_host_key_enabled: parameters.ssh_post_quantum_host_key_enabled,
+            ssh_inactivity_timeout_seconds: parameters.ssh_inactivity_timeout_seconds,
+            ssh_keepalive_interval_seconds: parameters.ssh_keepalive_interval_seconds,
+            ssh_target_handshake_timeout_seconds: parameters.ssh_target_handshake_timeout_seconds,
             password_login_mode: parameters.password_login_mode,
             mfa_enforcement: parameters.mfa_enforcement,
             mfa_policy_exempt_sso_users: parameters.mfa_policy_exempt_sso_users,
@@ -332,6 +338,12 @@ struct ParameterUpdate {
     pub ssh_client_auth_keyboard_interactive: Option<bool>,
     pub ssh_host_key_verification: Option<Parameters::SshHostKeyVerificationMode>,
     pub ssh_post_quantum_host_key_enabled: Option<bool>,
+    #[oai(validator(minimum(value = "1")))]
+    pub ssh_inactivity_timeout_seconds: Option<i32>,
+    #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
+    pub ssh_keepalive_interval_seconds: Option<Option<i32>>,
+    #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
+    pub ssh_target_handshake_timeout_seconds: Option<Option<i32>>,
     pub password_login_mode: Option<Parameters::PasswordLoginMode>,
     pub mfa_enforcement: Option<Parameters::MfaEnforcement>,
     pub mfa_policy_exempt_sso_users: Option<bool>,
@@ -574,6 +586,13 @@ impl Api {
         parameters.ssh_host_key_verification = body.ssh_host_key_verification.map_or(NotSet, Set);
         parameters.ssh_post_quantum_host_key_enabled =
             body.ssh_post_quantum_host_key_enabled.map_or(NotSet, Set);
+        parameters.ssh_inactivity_timeout_seconds =
+            body.ssh_inactivity_timeout_seconds.map_or(NotSet, Set);
+        parameters.ssh_keepalive_interval_seconds =
+            body.ssh_keepalive_interval_seconds.map_or(NotSet, Set);
+        parameters.ssh_target_handshake_timeout_seconds = body
+            .ssh_target_handshake_timeout_seconds
+            .map_or(NotSet, Set);
         parameters.password_login_mode = body.password_login_mode.map_or(NotSet, Set);
         parameters.mfa_enforcement = body.mfa_enforcement.map_or(NotSet, Set);
         parameters.mfa_policy_exempt_sso_users =
@@ -1182,6 +1201,9 @@ mod tests {
             json!({ "lp_ip_block_duration_multiplier": 0.5 }),
             json!({ "lp_preauth_max_connections_per_source": 0 }),
             json!({ "lp_preauth_timeout_seconds": -1 }),
+            json!({ "ssh_inactivity_timeout_seconds": 0 }),
+            json!({ "ssh_keepalive_interval_seconds": 0 }),
+            json!({ "ssh_target_handshake_timeout_seconds": 0 }),
         ] {
             assert!(
                 ParameterUpdate::parse_from_json(Some(body.clone())).is_err(),

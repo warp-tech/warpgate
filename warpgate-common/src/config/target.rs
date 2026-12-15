@@ -147,7 +147,7 @@ struct SerializedTargetSSHOptions {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     jump_host: Option<TargetId>,
-    /// Capped at the global `ssh.inactivity_timeout`
+    /// Capped at the global `ssh_inactivity_timeout_seconds` parameter
     #[serde(default)]
     #[oai(validator(minimum(value = "1")))]
     #[schemars(range(min = 1))]

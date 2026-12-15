@@ -166,6 +166,8 @@ pub struct Info {
     show_session_menu: bool,
     logo_etag: Option<String>,
     config_warnings: Option<Vec<String>>,
+    /// For admins
+    ssh_inactivity_timeout_seconds: Option<i32>,
     /// For admins, while a GitOps source is configured or files are pushed
     /// through the API
     gitops_sync: Option<GitopsSyncInfo>,
@@ -333,6 +335,9 @@ impl Api {
         };
 
         let can_edit_config = admin_permissions.as_ref().is_some_and(|p| p.config_edit);
+        let ssh_inactivity_timeout_seconds = admin_permissions
+            .is_some()
+            .then_some(parameters.ssh_inactivity_timeout_seconds);
 
         let should_prompt_analytics = {
             let instance_older_than_a_week = time::OffsetDateTime::now_utc()
@@ -435,6 +440,7 @@ impl Api {
             logo_etag: parameters.logo_etag(),
             show_session_menu: parameters.show_session_menu,
             config_warnings: can_edit_config.then(warnings),
+            ssh_inactivity_timeout_seconds,
             gitops_sync,
         })))
     }

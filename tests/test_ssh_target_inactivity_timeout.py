@@ -15,9 +15,11 @@ from .util import wait_port
 
 @pytest.fixture
 def inactivity_wg(processes: ProcessManager):
-    wg = processes.start_wg(config_patch={"ssh": {"inactivity_timeout": "30s"}})
+    wg = processes.start_wg()
     wait_port(wg.http_port, for_process=wg.process, recv=False)
     wait_port(wg.ssh_port, for_process=wg.process)
+    with admin_client(f"https://localhost:{wg.http_port}") as api:
+        api.update_parameters(sdk.ParameterUpdate(ssh_inactivity_timeout_seconds=30))
     yield wg
 
 
