@@ -23,6 +23,10 @@ pub struct Model {
     /// signing, a secret name for Azure Key Vault); empty allows every path.
     #[sea_orm(column_type = "Text")]
     pub allowed_paths: String,
+    /// One tag filter per line (`key=value`, or `key` for any value) that
+    /// also admits an item; see `warpgate_common::secrets::tags_allowed`.
+    #[sea_orm(column_type = "Text")]
+    pub allowed_tags: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -32,12 +36,11 @@ impl ActiveModelBehavior for ActiveModel {}
 
 impl Model {
     pub fn allowed_paths(&self) -> Vec<String> {
-        self.allowed_paths
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(String::from)
-            .collect()
+        lines(&self.allowed_paths)
+    }
+
+    pub fn allowed_tags(&self) -> Vec<String> {
+        lines(&self.allowed_tags)
     }
 
     pub fn config(&self) -> SecretBackendConfig {
@@ -48,6 +51,16 @@ impl Model {
             auth: self.auth.clone(),
             tls_skip_verify: self.tls_skip_verify,
             allowed_paths: self.allowed_paths(),
+            allowed_tags: self.allowed_tags(),
         }
     }
+}
+
+fn lines(value: &str) -> Vec<String> {
+    value
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
 }
