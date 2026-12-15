@@ -12,8 +12,9 @@ use serde::Serialize;
 use uuid::Uuid;
 use warpgate_common::secrets::{validate_backend_name, validate_tag_filter};
 use warpgate_common::{
-    AdminPermission, BackendType, Health, SecretError, SecretRef, SecretResolver as _,
-    StoredSecret, StoredSecrets, VaultAuthConfig, WarpgateError,
+    AdminPermission, BackendType, Health, SSHTargetAuth, SecretError, SecretRef,
+    SecretResolver as _, StoredSecret, StoredSecrets, TargetOptions, VaultAuthConfig,
+    WarpgateError,
 };
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
 use warpgate_db_entities::{SecretBackend, SshClientKey, Target};
@@ -346,6 +347,49 @@ fn update_active_model(
     Ok(())
 }
 
+/// Names of the SSH targets that sign their certificates with `backend_name`
+async fn certificate_targets_of(
+    db: &DatabaseConnection,
+    backend_name: &str,
+) -> Result<Vec<String>, WarpgateError> {
+    Ok(Target::Entity::find()
+        .all(db)
+        .await?
+        .into_iter()
+        .filter_map(|target| warpgate_common::Target::try_from(target).ok())
+        .filter(|target| {
+            matches!(
+                &target.options,
+                TargetOptions::Ssh(ssh) if matches!(
+                    &ssh.auth,
+                    SSHTargetAuth::Certificate(auth) if auth.backend == backend_name
+                )
+            )
+        })
+        .map(|target| target.name)
+        .collect())
+}
+
+/// A Vault SSH signing role has no tags, so only a path prefix admits one.
+/// A Vault or OpenBao backend that lists tags but no prefix would refuse every
+/// signing request it is used for.
+fn check_signing_still_possible(
+    body: &SecretBackendRequest,
+    certificate_targets: &[String],
+) -> Result<(), WarpgateError> {
+    if body.backend_type != BackendType::AzureKeyVault
+        && body.allowed_paths.is_empty()
+        && !body.allowed_tags.is_empty()
+        && !certificate_targets.is_empty()
+    {
+        return Err(WarpgateError::InvalidRequest(format!(
+            "SSH roles have no tags, so with only tags allowed this backend could not sign for {}. Add a mount/sign/role prefix",
+            certificate_targets.join(", ")
+        )));
+    }
+    Ok(())
+}
+
 async fn existing_references_to_backend(
     db: &DatabaseConnection,
     backend_name: &str,
@@ -517,6 +561,7 @@ impl Api {
             }
         }
 
+        check_signing_still_possible(&body, &certificate_targets_of(db, &existing.name).await?)?;
         let mut model: SecretBackend::ActiveModel = existing.clone().into();
         update_active_model(&mut model, &body, Some(&existing))?;
         match model.update(db).await {
@@ -663,7 +708,7 @@ mod tests {
     };
     use warpgate_db_entities::SecretBackend;
 
-    use super::{SecretBackendRequest, update_active_model};
+    use super::{SecretBackendRequest, check_signing_still_possible, update_active_model};
 
     fn stored() -> SecretBackend::Model {
         SecretBackend::Model {
@@ -830,5 +875,20 @@ mod tests {
 
         body.allowed_tags = vec!["=a".into()];
         assert!(apply(&body).is_err());
+    }
+
+    #[test]
+    fn tags_alone_cannot_sign_with_vault() {
+        let used = ["deploy".to_owned()];
+        let mut body = request(BackendType::Vault, token(""));
+        body.allowed_tags = vec!["team=a".into()];
+        assert!(check_signing_still_possible(&body, &used).is_err());
+        // Nothing signs with it, or a prefix admits the role, or it is Key Vault
+        assert!(check_signing_still_possible(&body, &[]).is_ok());
+        body.allowed_paths = vec!["ssh/sign/deploy".into()];
+        assert!(check_signing_still_possible(&body, &used).is_ok());
+        body.allowed_paths = vec![];
+        body.backend_type = BackendType::AzureKeyVault;
+        assert!(check_signing_still_possible(&body, &used).is_ok());
     }
 }
