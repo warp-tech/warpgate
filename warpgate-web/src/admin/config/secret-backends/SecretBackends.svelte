@@ -127,6 +127,10 @@
                             <Badge color="danger" title={probe.error}>
                                 Unhealthy
                             </Badge>
+                        {:else if probe?.warning}
+                            <Badge color="warning" title={probe.warning}>
+                                Reachable, not authorised
+                            </Badge>
                         {:else if probe}
                             <Badge color="success">Healthy</Badge>
                         {/if}
@@ -160,6 +164,8 @@
 
                         {#if probe?.error}
                             <span class="text-danger">· {probe.error}</span>
+                        {:else if probe?.warning}
+                            <span class="text-warning">· {probe.warning}</span>
                         {/if}
                     </div>
                 </div>

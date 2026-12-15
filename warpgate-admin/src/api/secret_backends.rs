@@ -12,8 +12,8 @@ use serde::Serialize;
 use uuid::Uuid;
 use warpgate_common::secrets::{validate_backend_name, validate_tag_filter};
 use warpgate_common::{
-    AdminPermission, BackendType, SecretError, SecretRef, SecretResolver as _, StoredSecret,
-    StoredSecrets, VaultAuthConfig, WarpgateError,
+    AdminPermission, BackendType, Health, SecretError, SecretRef, SecretResolver as _,
+    StoredSecret, StoredSecrets, VaultAuthConfig, WarpgateError,
 };
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
 use warpgate_db_entities::{SecretBackend, SshClientKey, Target};
@@ -119,9 +119,15 @@ pub struct SecretBackendRequest {
     pub allowed_tags: Vec<String>,
 }
 
+const NOT_AUTHORISED: &str =
+    "Reachable, but not authorised to list. Only items it is granted individually can be read.";
+
 #[derive(Object)]
 pub struct CheckHealthResponse {
     pub error: Option<String>,
+    /// Set when the server is reachable and accepts the credentials, but they
+    /// may not list its contents
+    pub warning: Option<String>,
 }
 
 #[derive(Object)]
@@ -572,14 +578,14 @@ impl Api {
             return Ok(CheckHealthApiResponse::NotFound);
         };
 
-        let error = services
-            .secret_backends
-            .health_of(&model.name)
-            .await
-            .err()
-            .map(|e| e.to_string());
+        let (error, warning) = match services.secret_backends.health_of(&model.name).await {
+            Ok(Health::Healthy) => (None, None),
+            Ok(Health::NotAuthorised) => (None, Some(NOT_AUTHORISED.to_owned())),
+            Err(e) => (Some(e.to_string()), None),
+        };
         Ok(CheckHealthApiResponse::Ok(Json(CheckHealthResponse {
             error,
+            warning,
         })))
     }
 

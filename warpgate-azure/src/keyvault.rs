@@ -15,7 +15,7 @@ use russh::keys::PublicKey;
 use tracing::info;
 use warpgate_common::secrets::{NameAccess, access_for_name, tags_allowed};
 use warpgate_common::{
-    Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, VaultAuthConfig,
+    Health, Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, VaultAuthConfig,
 };
 use warpgate_tls::TlsCryptoLevel;
 
@@ -95,9 +95,9 @@ impl KeyVaultBackend {
     }
 
     /// Lists one page of secret names, which proves the vault is reachable and
-    /// signs Warpgate in. A 403 still proves both: access may be granted per
-    /// secret rather than on the vault, and resolving a reference checks it.
-    pub async fn health(&self) -> Result<(), SecretError> {
+    /// signs Warpgate in. A 403 still proves both, but is reported apart:
+    /// access may be granted per secret rather than on the vault.
+    pub async fn health(&self) -> Result<Health, SecretError> {
         let options = SecretClientListSecretPropertiesOptions {
             maxresults: Some(1),
             ..Default::default()
@@ -110,12 +110,9 @@ impl KeyVaultBackend {
                 .await
         })
         .await?;
-        match result {
-            Ok(_) => Ok(()),
-            Err(e) if e.http_status() == Some(StatusCode::Forbidden) => Ok(()),
-            Err(e) => Err(SecretError::Backend(format!("Key Vault check: {e}"))),
-        }
+        health_from(result.map(|_| ()))
     }
+
     /// Signs `public_key` (OpenSSH format) for `principal` with the Key Vault
     /// key `key_name`, returning the certificate in OpenSSH format. The key
     /// never leaves the vault: Warpgate builds the certificate, Key Vault signs
@@ -275,6 +272,14 @@ fn valid_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+fn health_from(result: Result<(), azure_core::Error>) -> Result<Health, SecretError> {
+    match result {
+        Ok(()) => Ok(Health::Healthy),
+        Err(e) if e.http_status() == Some(StatusCode::Forbidden) => Ok(Health::NotAuthorised),
+        Err(e) => Err(SecretError::Backend(format!("Key Vault check: {e}"))),
+    }
+}
+
 fn secret_location(reference: &SecretRef) -> Result<(&str, Option<&str>), SecretError> {
     let invalid = || SecretError::InvalidRef(reference.to_string());
     let (name, version) = match reference.path.split_once('/') {
@@ -299,6 +304,25 @@ mod tests {
         let reference: SecretRef = raw.parse().unwrap();
         secret_location(&reference)
             .map(|(name, version)| (name.to_owned(), version.map(str::to_owned)))
+    }
+
+    #[test]
+    fn a_refused_listing_is_reachable_but_not_authorised() {
+        let status = |status| {
+            azure_core::error::ErrorKind::HttpResponse {
+                status,
+                error_code: None,
+                raw_response: None,
+            }
+            .into_error()
+        };
+        assert_eq!(health_from(Ok(())).unwrap(), Health::Healthy);
+        assert_eq!(
+            health_from(Err(status(StatusCode::Forbidden))).unwrap(),
+            Health::NotAuthorised
+        );
+        assert!(health_from(Err(status(StatusCode::Unauthorized))).is_err());
+        assert!(health_from(Err(status(StatusCode::InternalServerError))).is_err());
     }
 
     #[test]

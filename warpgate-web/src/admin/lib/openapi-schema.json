@@ -6137,6 +6137,10 @@
         "properties": {
           "error": {
             "type": "string"
+          },
+          "warning": {
+            "type": "string",
+            "description": "Set when the server is reachable and accepts the credentials, but they\nmay not list its contents"
           }
         }
       },

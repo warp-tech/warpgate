@@ -290,6 +290,15 @@ impl FromStr for SecretRef {
     }
 }
 
+/// What a reachability check found
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    Healthy,
+    /// The server answered, but refused the credentials access to list its
+    /// contents. References may still resolve where access is granted per item.
+    NotAuthorised,
+}
+
 #[async_trait]
 pub trait SecretResolver: Send + Sync {
     async fn resolve(&self, reference: &SecretRef) -> Result<Secret<String>, SecretError>;
