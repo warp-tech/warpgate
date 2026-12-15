@@ -42,6 +42,8 @@ pub enum ResourceError {
     LastClientKey,
     #[error("invalid TLS CA certificate: {0}")]
     InvalidTlsCa(RustlsSetupError),
+    #[error("{0}")]
+    InvalidSecretRef(String),
 
     #[error(transparent)]
     Other(#[from] WarpgateError),
@@ -182,12 +184,12 @@ fn name_taken(err: DbErr) -> ResourceError {
 
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) mod tests {
-    use sea_orm::{Database, DatabaseConnection, EntityTrait};
+    use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait, Set};
     use serde_json::json;
     use uuid::Uuid;
-    use warpgate_common::{ProviderId, TargetId};
+    use warpgate_common::{BackendType, ProviderId, TargetId};
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
-    use warpgate_db_entities::{Target, TargetRoleAssignment};
+    use warpgate_db_entities::{SecretBackend, Target, TargetRoleAssignment};
     use warpgate_db_migrations::migrate_database;
 
     use super::roles::RoleDataRequest;
@@ -272,6 +274,63 @@ pub(crate) mod tests {
         assert_eq!(assignments(&db).await, 0);
         let result = targets::delete(&db, Actor::Admin, web.id).await;
         assert!(matches!(result, Err(ResourceError::NotFound)));
+    }
+
+    #[tokio::test]
+    async fn a_vault_reference_needs_a_field() {
+        use warpgate_common::{VaultAuthConfig, VaultTokenAuth};
+        let db = db().await;
+        let backend = |name: &str, backend_type| SecretBackend::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            name: Set(name.into()),
+            backend_type: Set(backend_type),
+            address: Set("https://vault".into()),
+            namespace: Set(None),
+            auth: Set(VaultAuthConfig::Token(VaultTokenAuth {
+                token: "t".to_string().into(),
+            })),
+            tls_skip_verify: Set(false),
+            allowed_paths: Set(String::new()),
+            allowed_tags: Set(String::new()),
+        };
+        backend("vault", BackendType::Vault)
+            .insert(&db)
+            .await
+            .unwrap();
+        backend("kv", BackendType::AzureKeyVault)
+            .insert(&db)
+            .await
+            .unwrap();
+        let with = |reference: &str| {
+            target(
+                "db",
+                json!({"postgres": {"host": "h", "auth": {"kind": "password", "password": reference}}}),
+            )
+        };
+
+        let result = targets::create(&db, Actor::Admin, &with("secret://vault/kv/db")).await;
+        assert!(matches!(result, Err(ResourceError::InvalidSecretRef(_))));
+        // Neither the field, a secret without one, nor an unknown backend is refused
+        for ok in [
+            "secret://vault/kv/db#password",
+            "secret://kv/db",
+            "secret://later/kv/db",
+        ] {
+            let created = targets::create(&db, Actor::Admin, &with(ok))
+                .await
+                .unwrap()
+                .skip_audit();
+            let _ = targets::delete(&db, Actor::Admin, created.id)
+                .await
+                .unwrap();
+        }
+        let plain = targets::create(&db, Actor::Admin, &with("hunter2"))
+            .await
+            .unwrap()
+            .skip_audit();
+        let result =
+            targets::update(&db, Actor::Admin, plain.id, &with("secret://vault/kv/db")).await;
+        assert!(matches!(result, Err(ResourceError::InvalidSecretRef(_))));
     }
 
     #[tokio::test]
