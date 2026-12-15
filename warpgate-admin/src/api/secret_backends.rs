@@ -2,19 +2,20 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::str::FromStr;
 
-use poem_openapi::param::Path;
+use poem_openapi::param::{Path, Query};
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi, Union};
 use sea_orm::{
-    ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, ModelTrait, QueryOrder, Set,
+    ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, ModelTrait, QueryOrder,
+    Set, TryIntoModel,
 };
 use serde::Serialize;
 use uuid::Uuid;
 use warpgate_common::secrets::{validate_backend_name, validate_tag_filter};
 use warpgate_common::{
-    AdminPermission, BackendType, Health, SSHTargetAuth, SecretError, SecretRef,
-    SecretResolver as _, StoredSecret, StoredSecrets, TargetOptions, VaultAuthConfig,
-    WarpgateError,
+    AdminPermission, BackendItem, BackendType, Health, ItemVersion, Listing, SSHTargetAuth,
+    SecretBackendConfig, SecretError, SecretRef, SecretResolver as _, StoredSecret, StoredSecrets,
+    TargetOptions, VaultAuthConfig, WarpgateError,
 };
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
 use warpgate_db_entities::{SecretBackend, SshClientKey, Target};
@@ -129,6 +130,69 @@ pub struct CheckHealthResponse {
     /// Set when the server is reachable and accepts the credentials, but they
     /// may not list its contents
     pub warning: Option<String>,
+}
+
+#[derive(Object)]
+pub struct PreviewRequest {
+    /// The saved backend being edited. A login secret the draft leaves blank is
+    /// taken from it, under the same rules as saving
+    pub id: Option<Uuid>,
+    /// The configuration as drafted. Omit it to preview the saved backend
+    pub backend: Option<SecretBackendRequest>,
+    /// Filters to try on the saved backend; only used when `backend` is omitted
+    #[oai(validator(max_items = 256, max_length = 1024))]
+    pub allowed_paths: Option<Vec<String>>,
+    #[oai(validator(max_items = 256, max_length = 1024))]
+    pub allowed_tags: Option<Vec<String>>,
+}
+
+#[derive(Object)]
+pub struct ListingResponse {
+    pub items: Vec<BackendItem>,
+    /// More items exist than are listed
+    pub truncated: bool,
+    /// Why the backend could not be listed
+    pub error: Option<String>,
+}
+
+impl From<Result<Listing, SecretError>> for ListingResponse {
+    fn from(result: Result<Listing, SecretError>) -> Self {
+        match result {
+            Ok(listing) => Self {
+                items: listing.items,
+                truncated: listing.truncated,
+                error: None,
+            },
+            Err(e) => Self {
+                items: vec![],
+                truncated: false,
+                error: Some(e.to_string()),
+            },
+        }
+    }
+}
+
+#[derive(Object)]
+pub struct ItemDetailsResponse {
+    pub versions: Vec<ItemVersion>,
+    pub fields: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(ApiResponse)]
+enum ListingApiResponse {
+    #[oai(status = 200)]
+    Ok(Json<ListingResponse>),
+    #[oai(status = 404)]
+    NotFound,
+}
+
+#[derive(ApiResponse)]
+enum ItemDetailsApiResponse {
+    #[oai(status = 200)]
+    Ok(Json<ItemDetailsResponse>),
+    #[oai(status = 404)]
+    NotFound,
 }
 
 #[derive(Object)]
@@ -345,6 +409,40 @@ fn update_active_model(
     model.allowed_paths = Set(body.allowed_paths.join("\n"));
     model.allowed_tags = Set(body.allowed_tags.join("\n"));
     Ok(())
+}
+
+/// The configuration a preview runs on: the draft, with a blank login secret
+/// taken from the saved backend like saving does, or the saved backend itself
+/// with the filters being tried
+fn draft_config(
+    body: &PreviewRequest,
+    existing: Option<&SecretBackend::Model>,
+) -> Result<(BackendType, SecretBackendConfig), WarpgateError> {
+    if let Some(draft) = &body.backend {
+        let mut model = SecretBackend::ActiveModel {
+            id: Set(Uuid::nil()),
+            ..Default::default()
+        };
+        update_active_model(&mut model, draft, existing)?;
+        let model = model.try_into_model()?;
+        return Ok((model.backend_type, model.config()));
+    }
+    let Some(existing) = existing else {
+        return Err(WarpgateError::InvalidRequest(
+            "Give a draft backend, or the id of a saved one".into(),
+        ));
+    };
+    let mut config = existing.config();
+    if let Some(paths) = &body.allowed_paths {
+        config.allowed_paths = paths.clone();
+    }
+    if let Some(tags) = &body.allowed_tags {
+        for entry in tags {
+            validate_tag_filter(entry).map_err(WarpgateError::InvalidRequest)?;
+        }
+        config.allowed_tags = tags.clone();
+    }
+    Ok((existing.backend_type, config))
 }
 
 /// Names of the SSH targets that sign their certificates with `backend_name`
@@ -634,6 +732,111 @@ impl Api {
         })))
     }
 
+    /// What a backend would serve with this configuration, before it is saved.
+    /// Never returns a value.
+    #[oai(
+        path = "/secret-backends/preview",
+        method = "post",
+        operation_id = "preview_secret_backend"
+    )]
+    async fn api_preview_secret_backend(
+        &self,
+        admin: AdminContext,
+        body: Json<PreviewRequest>,
+    ) -> Result<ListingApiResponse, WarpgateError> {
+        admin.require(AdminPermission::ConfigEdit)?;
+        let services = admin.services();
+
+        let existing = match body.id {
+            Some(id) => {
+                let Some(model) = SecretBackend::Entity::find_by_id(id)
+                    .one(&services.db)
+                    .await?
+                else {
+                    return Ok(ListingApiResponse::NotFound);
+                };
+                Some(model)
+            }
+            None => None,
+        };
+        let (backend_type, config) = draft_config(&body, existing.as_ref())?;
+        Ok(ListingApiResponse::Ok(Json(
+            services
+                .secret_backends
+                .preview(backend_type, &config)
+                .await
+                .into(),
+        )))
+    }
+
+    /// The items of a saved backend that a reference or a signing target can
+    /// use: enabled, and admitted by its filters
+    #[oai(
+        path = "/secret-backends/:id/items",
+        method = "get",
+        operation_id = "list_secret_backend_items"
+    )]
+    async fn api_list_secret_backend_items(
+        &self,
+        admin: AdminContext,
+        Path(id): Path<Uuid>,
+    ) -> Result<ListingApiResponse, WarpgateError> {
+        admin.require(AdminPermission::TargetsEdit)?;
+        let services = admin.services();
+
+        let Some(model) = SecretBackend::Entity::find_by_id(id)
+            .one(&services.db)
+            .await?
+        else {
+            return Ok(ListingApiResponse::NotFound);
+        };
+        let mut response: ListingResponse =
+            services.secret_backends.list_of(&model.name).await.into();
+        response.items.retain(|item| item.allowed && item.enabled);
+        Ok(ListingApiResponse::Ok(Json(response)))
+    }
+
+    /// The versions of one secret, and with `fields` the names of the keys of
+    /// its JSON value. Never the value.
+    #[oai(
+        path = "/secret-backends/:id/item-details",
+        method = "get",
+        operation_id = "get_secret_backend_item_details"
+    )]
+    async fn api_get_secret_backend_item_details(
+        &self,
+        admin: AdminContext,
+        Path(id): Path<Uuid>,
+        Query(name): Query<String>,
+        Query(fields): Query<Option<bool>>,
+    ) -> Result<ItemDetailsApiResponse, WarpgateError> {
+        admin.require(AdminPermission::TargetsEdit)?;
+        let services = admin.services();
+
+        let Some(model) = SecretBackend::Entity::find_by_id(id)
+            .one(&services.db)
+            .await?
+        else {
+            return Ok(ItemDetailsApiResponse::NotFound);
+        };
+        let details = services
+            .secret_backends
+            .details_of(&model.name, &name, fields.unwrap_or(false))
+            .await;
+        Ok(ItemDetailsApiResponse::Ok(Json(match details {
+            Ok(details) => ItemDetailsResponse {
+                versions: details.versions,
+                fields: details.fields,
+                error: None,
+            },
+            Err(e) => ItemDetailsResponse {
+                versions: vec![],
+                fields: vec![],
+                error: Some(e.to_string()),
+            },
+        })))
+    }
+
     #[oai(
         path = "/secret-backends/resolve-test",
         method = "post",
@@ -708,7 +911,10 @@ mod tests {
     };
     use warpgate_db_entities::SecretBackend;
 
-    use super::{SecretBackendRequest, check_signing_still_possible, update_active_model};
+    use super::{
+        PreviewRequest, SecretBackendRequest, check_signing_still_possible, draft_config,
+        update_active_model,
+    };
 
     fn stored() -> SecretBackend::Model {
         SecretBackend::Model {
@@ -890,5 +1096,67 @@ mod tests {
         body.allowed_paths = vec![];
         body.backend_type = BackendType::AzureKeyVault;
         assert!(check_signing_still_possible(&body, &used).is_ok());
+    }
+
+    fn draft(auth: VaultAuthConfig, address: &str) -> SecretBackendRequest {
+        SecretBackendRequest {
+            name: "vault".into(),
+            backend_type: BackendType::Vault,
+            address: address.into(),
+            namespace: None,
+            auth,
+            tls_skip_verify: false,
+            allowed_paths: vec!["kv/a".into()],
+            allowed_tags: vec![],
+        }
+    }
+
+    fn preview(backend: Option<SecretBackendRequest>) -> PreviewRequest {
+        PreviewRequest {
+            id: None,
+            backend,
+            allowed_paths: None,
+            allowed_tags: None,
+        }
+    }
+
+    fn preview_token(
+        request: &PreviewRequest,
+        existing: Option<&SecretBackend::Model>,
+    ) -> Option<String> {
+        match draft_config(request, existing).ok()?.1.auth {
+            VaultAuthConfig::Token(t) => Some(t.token.stored_value().to_owned()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_preview_reuses_the_stored_secret_like_saving_does() {
+        let saved = stored();
+        let same = preview(Some(draft(token(""), &saved.address)));
+        assert_eq!(
+            preview_token(&same, Some(&saved)),
+            Some("stored-token".into())
+        );
+        // A blank secret never travels to another address, or without a saved backend
+        let moved = preview(Some(draft(token(""), "https://elsewhere.example")));
+        assert_eq!(preview_token(&moved, Some(&saved)), None);
+        assert_eq!(preview_token(&same, None), None);
+        // A secret typed in the draft is the one used
+        let typed = preview(Some(draft(token("typed"), "https://elsewhere.example")));
+        assert!(preview_token(&typed, Some(&saved)).is_some_and(|t| t != "stored-token"));
+    }
+
+    #[test]
+    fn a_preview_of_a_saved_backend_tries_the_filters_given() {
+        let saved = stored();
+        let mut request = preview(None);
+        assert!(draft_config(&request, None).is_err());
+        request.allowed_tags = Some(vec!["team=a".into()]);
+        let (_, config) = draft_config(&request, Some(&saved)).unwrap();
+        assert_eq!(config.allowed_tags, ["team=a"]);
+        assert!(config.allowed_paths.is_empty());
+        request.allowed_tags = Some(vec!["=a".into()]);
+        assert!(draft_config(&request, Some(&saved)).is_err());
     }
 }

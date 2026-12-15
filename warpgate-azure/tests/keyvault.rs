@@ -24,7 +24,8 @@ use russh::keys::ssh_key::{Algorithm, Certificate, PrivateKey};
 use warpgate_azure::{AzureCredentials, KeyVaultBackend, ServicePrincipalCredentials};
 use warpgate_common::helpers::rng::get_crypto_rng;
 use warpgate_common::{
-    AzureKeyVaultAuth, SecretBackendConfig, SecretError, SecretRef, SecretResolver, VaultAuthConfig,
+    AzureKeyVaultAuth, ItemKind, SecretBackendConfig, SecretError, SecretRef, SecretResolver,
+    VaultAuthConfig,
 };
 use warpgate_tls::TlsCryptoLevel;
 
@@ -143,4 +144,63 @@ async fn a_prefix_admits_a_signing_key_without_a_tag() {
     let b = backend(&["wgtest-key-plain"], &["warpgate=true"]);
     assert!(sign(&b, "wgtest-key-plain").await.is_ok());
     assert!(sign(&b, "wgtest-key").await.is_ok());
+}
+
+#[tokio::test]
+#[ignore = "needs a real Azure key vault"]
+async fn a_listing_marks_what_the_filters_admit_and_shows_no_value() {
+    let listing = backend(&[], &["warpgate=true"]).list().await.unwrap();
+    let find = |name: &str, kind: ItemKind| {
+        listing
+            .items
+            .iter()
+            .find(|i| i.name == name && i.kind == kind)
+            .unwrap_or_else(|| panic!("{name} is not listed"))
+    };
+    let tagged = find("wgtest-tagged", ItemKind::Secret);
+    assert!(tagged.allowed && tagged.enabled);
+    assert_eq!(tagged.tags.get("team").map(String::as_str), Some("a"));
+    assert!(!find("wgtest-untagged", ItemKind::Secret).allowed);
+    assert!(!find("wgtest-flag", ItemKind::Secret).allowed);
+    assert!(find("wgtest-key", ItemKind::Key).allowed);
+    assert!(!find("wgtest-key-plain", ItemKind::Key).allowed);
+    assert!(!listing.truncated);
+    let shown = format!("{listing:?}");
+    assert!(
+        ["hunter2", "flagval", "plainval"]
+            .iter()
+            .all(|v| !shown.contains(v))
+    );
+
+    // A prefix admits an item with no tag at all
+    let listing = backend(&["wgtest-untagged"], &[]).list().await.unwrap();
+    assert!(
+        listing
+            .items
+            .iter()
+            .any(|i| i.name == "wgtest-untagged" && i.allowed)
+    );
+    assert!(
+        listing
+            .items
+            .iter()
+            .all(|i| i.allowed == (i.name == "wgtest-untagged"))
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a real Azure key vault"]
+async fn details_list_versions_and_refuse_fields_of_a_plain_secret() {
+    let b = backend(&[], &["warpgate=true"]);
+    let details = b.details("wgtest-tagged", false).await.unwrap();
+    assert!(!details.versions.is_empty());
+    assert!(details.versions[0].enabled);
+    assert!(details.fields.is_empty());
+    // The value is not a JSON object, so there are no fields to offer
+    assert!(matches!(
+        b.details("wgtest-tagged", true).await,
+        Err(SecretError::InvalidRef(_))
+    ));
+    // What the filters hide has no versions to offer either
+    assert!(not_allowed(b.details("wgtest-untagged", false).await));
 }

@@ -5226,6 +5226,149 @@
         "operationId": "check_secret_backend_health"
       }
     },
+    "/secret-backends/preview": {
+      "post": {
+        "summary": "What a backend would serve with this configuration, before it is saved.\nNever returns a value.",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListingResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "preview_secret_backend"
+      }
+    },
+    "/secret-backends/{id}/items": {
+      "get": {
+        "summary": "The items of a saved backend that a reference or a signing target can\nuse: enabled, and admitted by its filters",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListingResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "list_secret_backend_items"
+      }
+    },
+    "/secret-backends/{id}/item-details": {
+      "get": {
+        "summary": "The versions of one secret, and with `fields` the names of the keys of\nits JSON value. Never the value.",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "name",
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "fields",
+            "schema": {
+              "type": "boolean"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemDetailsResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_secret_backend_item_details"
+      }
+    },
     "/secret-backends/resolve-test": {
       "post": {
         "requestBody": {
@@ -6079,6 +6222,41 @@
           }
         }
       },
+      "BackendItem": {
+        "type": "object",
+        "title": "BackendItem",
+        "description": "An item of a backend, as listed for a preview or a picker. Never carries a\nvalue.",
+        "required": [
+          "name",
+          "kind",
+          "tags",
+          "enabled",
+          "allowed"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          },
+          "tags": {
+            "type": "object",
+            "description": "Empty where listing them would cost a request per item and no filter\nneeds them",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Not disabled, not expired and already valid"
+          },
+          "allowed": {
+            "type": "boolean",
+            "description": "Whether the backend's filters admit it"
+          }
+        }
+      },
       "BackendType": {
         "type": "string",
         "enum": [
@@ -6866,6 +7044,56 @@
           }
         }
       },
+      "ItemDetailsResponse": {
+        "type": "object",
+        "title": "ItemDetailsResponse",
+        "required": [
+          "versions",
+          "fields"
+        ],
+        "properties": {
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemVersion"
+            }
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "ItemKind": {
+        "type": "string",
+        "description": "What a backend holds that a reference or a signing target can name",
+        "enum": [
+          "secret",
+          "key",
+          "ssh_role"
+        ]
+      },
+      "ItemVersion": {
+        "type": "object",
+        "title": "ItemVersion",
+        "required": [
+          "version",
+          "enabled"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
       "KubernetesImpersonation": {
         "type": "string",
         "enum": [
@@ -7135,6 +7363,30 @@
             "items": {
               "$ref": "#/components/schemas/TlsCertificateInfo"
             }
+          }
+        }
+      },
+      "ListingResponse": {
+        "type": "object",
+        "title": "ListingResponse",
+        "required": [
+          "items",
+          "truncated"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackendItem"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More items exist than are listed"
+          },
+          "error": {
+            "type": "string",
+            "description": "Why the backend could not be listed"
           }
         }
       },
@@ -8106,6 +8358,45 @@
           "3.0",
           "3.2"
         ]
+      },
+      "PreviewRequest": {
+        "type": "object",
+        "title": "PreviewRequest",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The saved backend being edited. A login secret the draft leaves blank is\ntaken from it, under the same rules as saving"
+          },
+          "backend": {
+            "description": "The configuration as drafted. Omit it to preview the saved backend",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SecretBackendRequest"
+              },
+              {
+                "description": "The configuration as drafted. Omit it to preview the saved backend"
+              }
+            ]
+          },
+          "allowed_paths": {
+            "type": "array",
+            "description": "Filters to try on the saved backend; only used when `backend` is omitted",
+            "items": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "maxItems": 256
+          },
+          "allowed_tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "maxItems": 256
+          }
+        }
       },
       "Protocol": {
         "type": "string",

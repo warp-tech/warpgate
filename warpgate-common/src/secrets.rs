@@ -220,6 +220,20 @@ pub fn tags_allowed(allowed_tags: &[String], tags: &HashMap<String, String>) -> 
         })
 }
 
+/// Whether a backend with these filters serves an item, given its tags.
+pub fn item_allowed(
+    allowed_paths: &[String],
+    allowed_tags: &[String],
+    name: &str,
+    tags: &HashMap<String, String>,
+) -> bool {
+    match access_for_name(allowed_paths, allowed_tags, name) {
+        NameAccess::Allowed => true,
+        NameAccess::Denied => false,
+        NameAccess::NeedsTags => tags_allowed(allowed_tags, tags),
+    }
+}
+
 /// An entry of `allowed_tags`, as `key=value` or `key`
 pub fn validate_tag_filter(entry: &str) -> Result<(), String> {
     let key = entry.split_once('=').map_or(entry, |(key, _)| key);
@@ -297,6 +311,77 @@ pub enum Health {
     /// The server answered, but refused the credentials access to list its
     /// contents. References may still resolve where access is granted per item.
     NotAuthorised,
+}
+
+/// What a backend holds that a reference or a signing target can name
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[oai(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    /// A Key Vault secret, or a KV v2 entry (`mount/path`)
+    Secret,
+    /// A Key Vault key that can sign
+    Key,
+    /// A Vault SSH signing role (`mount/sign/role`)
+    SshRole,
+}
+
+/// An item of a backend, as listed for a preview or a picker. Never carries a
+/// value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Object)]
+pub struct BackendItem {
+    pub name: String,
+    pub kind: ItemKind,
+    /// Empty where listing them would cost a request per item and no filter
+    /// needs them
+    pub tags: HashMap<String, String>,
+    /// Not disabled, not expired and already valid
+    pub enabled: bool,
+    /// Whether the backend's filters admit it
+    pub allowed: bool,
+}
+
+/// The most items one listing returns
+pub const MAX_LISTED: usize = 500;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Object)]
+pub struct Listing {
+    pub items: Vec<BackendItem>,
+    /// More items exist than [`MAX_LISTED`]
+    pub truncated: bool,
+}
+
+impl Listing {
+    /// Adds an item, or returns `false` when the listing is full
+    pub fn push(&mut self, item: BackendItem) -> bool {
+        if self.items.len() >= MAX_LISTED {
+            self.truncated = true;
+            return false;
+        }
+        self.items.push(item);
+        true
+    }
+
+    pub fn sorted(mut self) -> Self {
+        self.items
+            .sort_by(|a, b| (&a.name, a.kind as u8).cmp(&(&b.name, b.kind as u8)));
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Object)]
+pub struct ItemVersion {
+    pub version: String,
+    pub enabled: bool,
+}
+
+/// What a reference to an item may still need: a version and a field
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Object)]
+pub struct ItemDetails {
+    /// Newest first; empty for a backend without versions in a reference
+    pub versions: Vec<ItemVersion>,
+    /// Top-level keys of a JSON secret, only when asked for
+    pub fields: Vec<String>,
 }
 
 #[async_trait]
@@ -864,5 +949,38 @@ mod tests {
                 SecretError::BackendNotConfigured { .. }
             ))
         ));
+    }
+
+    #[test]
+    fn a_prefix_or_a_tag_admits_an_item() {
+        let tags = |kv: &[(&str, &str)]| {
+            kv.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<HashMap<_, _>>()
+        };
+        let paths = vec!["app-".to_string()];
+        let team = vec!["team=a".to_string()];
+        assert!(item_allowed(&[], &[], "x", &tags(&[])));
+        assert!(item_allowed(&paths, &team, "app-db", &tags(&[])));
+        assert!(item_allowed(&paths, &team, "db", &tags(&[("team", "a")])));
+        assert!(!item_allowed(&paths, &team, "db", &tags(&[("team", "b")])));
+        assert!(!item_allowed(&paths, &[], "db", &tags(&[("team", "a")])));
+    }
+
+    #[test]
+    fn a_listing_stops_at_the_cap() {
+        let item = |n: usize| BackendItem {
+            name: format!("{n:04}"),
+            kind: ItemKind::Secret,
+            tags: HashMap::new(),
+            enabled: true,
+            allowed: true,
+        };
+        let mut listing = Listing::default();
+        assert!((0..MAX_LISTED).all(|n| listing.push(item(n))));
+        assert!(!listing.truncated);
+        assert!(!listing.push(item(MAX_LISTED)));
+        assert!(listing.truncated);
+        assert_eq!(listing.items.len(), MAX_LISTED);
     }
 }

@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use warpgate_azure::KeyVaultBackend;
 use warpgate_common::{
-    BackendType, Health, PostQuantumService, Secret, SecretError, SecretRef, SecretResolver,
+    BackendType, Health, ItemDetails, Listing, PostQuantumService, Secret, SecretBackendConfig,
+    SecretError, SecretRef, SecretResolver,
 };
 use warpgate_common_cache::Cache;
 use warpgate_db_entities::{Parameters, SecretBackend};
@@ -21,18 +22,39 @@ enum Backend {
 
 impl Backend {
     async fn new(
-        row: &SecretBackend::Model,
+        backend_type: BackendType,
+        config: &SecretBackendConfig,
         crypto_level: TlsCryptoLevel,
     ) -> Result<Self, SecretError> {
-        let config = row.config();
-        Ok(match row.backend_type {
+        Ok(match backend_type {
             BackendType::Vault | BackendType::OpenBao => {
-                Self::Vault(VaultBackend::new(&config, crypto_level).await?)
+                Self::Vault(VaultBackend::new(config, crypto_level).await?)
             }
             BackendType::AzureKeyVault => {
-                Self::AzureKeyVault(KeyVaultBackend::new(&config, crypto_level)?)
+                Self::AzureKeyVault(KeyVaultBackend::new(config, crypto_level)?)
             }
         })
+    }
+
+    async fn list(&self) -> Result<Listing, SecretError> {
+        match self {
+            Self::Vault(b) => b.list().await,
+            Self::AzureKeyVault(b) => b.list().await,
+        }
+    }
+
+    async fn details(&self, name: &str, with_fields: bool) -> Result<ItemDetails, SecretError> {
+        match self {
+            Self::Vault(b) => Ok(ItemDetails {
+                versions: vec![],
+                fields: if with_fields {
+                    b.fields(name).await?
+                } else {
+                    vec![]
+                },
+            }),
+            Self::AzureKeyVault(b) => b.details(name, with_fields).await,
+        }
     }
 
     async fn health(&self) -> Result<Health, SecretError> {
@@ -48,6 +70,15 @@ impl Backend {
             Self::AzureKeyVault(b) => b.resolve(reference).await,
         }
     }
+}
+
+fn audit_browse(backend: &str, what: &str, success: bool) {
+    AuditEvent::SecretBackendBrowsed {
+        backend: backend.to_owned(),
+        what: what.to_owned(),
+        success,
+    }
+    .emit();
 }
 
 /// Resolves references against the backends stored in the database.
@@ -75,16 +106,63 @@ impl SecretBackendRegistry {
                 backend: name.to_owned(),
             })?;
 
-        let crypto_level = Parameters::Entity::post_quantum_policy(&self.db)
-            .await
-            .map_err(|e| SecretError::Backend(e.to_string()))?
-            .service_level(PostQuantumService::SecretBackends);
+        let crypto_level = self.crypto_level().await?;
         let config = (row, crypto_level);
         self.clients
             .get_or_build(&config.0.name, &config, || async {
-                Ok(Arc::new(Backend::new(&config.0, crypto_level).await?))
+                Ok(Arc::new(
+                    Backend::new(config.0.backend_type, &config.0.config(), crypto_level).await?,
+                ))
             })
             .await
+    }
+
+    async fn crypto_level(&self) -> Result<TlsCryptoLevel, SecretError> {
+        Ok(Parameters::Entity::post_quantum_policy(&self.db)
+            .await
+            .map_err(|e| SecretError::Backend(e.to_string()))?
+            .service_level(PostQuantumService::SecretBackends))
+    }
+
+    /// What a configuration that is not saved would serve. A fresh client is
+    /// built and dropped, so nothing is cached.
+    pub async fn preview(
+        &self,
+        backend_type: BackendType,
+        config: &SecretBackendConfig,
+    ) -> Result<Listing, SecretError> {
+        let result = async {
+            Backend::new(backend_type, config, self.crypto_level().await?)
+                .await?
+                .list()
+                .await
+        }
+        .await;
+        audit_browse(&config.name, "preview", result.is_ok());
+        result
+    }
+
+    /// The items of a saved backend
+    pub async fn list_of(&self, name: &str) -> Result<Listing, SecretError> {
+        let result = async { self.get(name).await?.list().await }.await;
+        audit_browse(name, "list", result.is_ok());
+        result
+    }
+
+    /// The versions and fields of one item of a saved backend
+    pub async fn details_of(
+        &self,
+        name: &str,
+        item: &str,
+        with_fields: bool,
+    ) -> Result<ItemDetails, SecretError> {
+        let result = async { self.get(name).await?.details(item, with_fields).await }.await;
+        audit_browse(
+            name,
+            &format!("{item}{}", if with_fields { " with fields" } else { "" }),
+            result.is_ok(),
+        );
+        result
     }
 
     pub async fn health_of(&self, name: &str) -> Result<Health, SecretError> {
