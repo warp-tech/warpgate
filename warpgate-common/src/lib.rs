@@ -1,5 +1,6 @@
 pub mod api;
 pub mod auth;
+pub mod authzen;
 mod config;
 pub mod consts;
 pub mod encryption;

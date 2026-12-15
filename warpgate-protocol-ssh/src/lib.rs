@@ -1,3 +1,5 @@
+mod authzen_admission;
+pub use authzen_admission::allows_browser_clients as ssh_authzen_allows_browser_clients;
 mod channel_audit;
 mod client;
 mod command_detector;

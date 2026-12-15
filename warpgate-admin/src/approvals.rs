@@ -1,9 +1,10 @@
 use sea_orm::EntityTrait;
 use warpgate_common::auth::ApprovalKind;
-use warpgate_common::helpers::username::username_eq_ci;
 use warpgate_common::{AdminPermission, UserSessionId, WarpgateError};
 use warpgate_common_http::AuthenticatedRequestContext;
-use warpgate_core::approvals::{ApprovalDecision, record_decision};
+use warpgate_core::approvals::{
+    ApprovalDecision, record_decision, record_decision_with_oidc_claims, record_self_decision,
+};
 use warpgate_core::cluster::ClusterNotification;
 use warpgate_db_entities::SessionApprovalRequest::ApprovalActor;
 use warpgate_db_entities::{Node, SessionApprovalRequest as SAR};
@@ -22,7 +23,7 @@ pub fn acting_approver(ctx: &AuthenticatedRequestContext) -> ApprovalActor {
 pub struct PendingApproval {
     session_id: UserSessionId,
     kind: ApprovalKind,
-    username: String,
+    user_id: warpgate_common::UserId,
     target: String,
 }
 
@@ -57,7 +58,7 @@ impl PendingApproval {
         Ok(Some(Self {
             session_id: row.session_id,
             kind: row.kind,
-            username: row.username,
+            user_id: row.user_id,
             target: row.target,
         }))
     }
@@ -97,18 +98,25 @@ async fn check_self_approval(
     pending: &PendingApproval,
     decision: ApprovalDecision,
 ) -> Result<(), WarpgateError> {
-    if matches!(approver, Approver::TheUserThemselves)
-        || matches!(decision, ApprovalDecision::Rejected)
-    {
+    if matches!(approver, Approver::TheUserThemselves) {
+        return if ctx.auth.user_id() == pending.user_id {
+            Ok(())
+        } else {
+            Err(WarpgateError::InvalidRequest(
+                "approval does not belong to authenticated user".into(),
+            ))
+        };
+    }
+    if matches!(decision, ApprovalDecision::Rejected) {
         return Ok(());
     }
 
-    let Some(username) = ctx.auth.username() else {
+    if ctx.auth.username().is_none() {
         // somehow, admin API token -> there is no "own session"
         return Ok(());
-    };
+    }
 
-    if !username_eq_ci(&pending.username, username)
+    if ctx.auth.user_id() != pending.user_id
         || has_admin_permission(ctx, Some(AdminPermission::TargetsEdit)).await?
     {
         return Ok(());
@@ -128,13 +136,59 @@ pub async fn resolve_pending_approval(
     check_self_approval(ctx, &approver, &pending, decision).await?;
 
     let actor = acting_approver(ctx);
-    let decided = record_decision(
+    let decided = match approver {
+        Approver::TheUserThemselves => {
+            record_self_decision(
+                &ctx.services().db,
+                pending.session_id,
+                pending.kind,
+                &pending.target,
+                decision,
+                actor,
+                pending.user_id,
+            )
+            .await?
+        }
+        Approver::Administrator => {
+            record_decision(
+                &ctx.services().db,
+                pending.session_id,
+                pending.kind,
+                &pending.target,
+                decision,
+                actor,
+            )
+            .await?
+        }
+    };
+    if decided {
+        ctx.services()
+            .cluster
+            .notify_global(ClusterNotification::SessionApprovalsChanged);
+    }
+    Ok(decided)
+}
+
+/// SSO-only variant: the opaque verified projection cannot be constructed by
+/// API input and is bound to the exact pending approval key.
+pub async fn resolve_pending_approval_with_oidc_claims(
+    ctx: &AuthenticatedRequestContext,
+    approver: Approver,
+    pending: PendingApproval,
+    decision: ApprovalDecision,
+    claims: &warpgate_sso::VerifiedOidcClaims,
+) -> Result<bool, WarpgateError> {
+    check_self_approval(ctx, &approver, &pending, decision).await?;
+    let actor = acting_approver(ctx);
+    let decided = record_decision_with_oidc_claims(
         &ctx.services().db,
         pending.session_id,
         pending.kind,
         &pending.target,
         decision,
         actor,
+        claims,
+        pending.user_id,
     )
     .await?;
     if decided {

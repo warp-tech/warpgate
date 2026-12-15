@@ -113,13 +113,43 @@ pub async fn authorize_web_client_target(
     };
 
     let identity = full.identity(protocol);
+    let Some(authorization) = authorize_for_target(config_provider, &identity, target).await?
+    else {
+        return Ok(WebClientTargetAccess::Forbidden);
+    };
 
-    Ok(authorize_for_target(config_provider, &identity, target)
-        .await?
-        .map_or(
-            WebClientTargetAccess::Forbidden,
-            WebClientTargetAccess::Authorized,
-        ))
+    match crate::authzen_admission::allows_web_client(
+        session,
+        ctx,
+        authorization.target(),
+        protocol,
+    )
+    .await
+    {
+        crate::authzen_admission::WebClientAuthzenOutcome::Allowed => {
+            Ok(WebClientTargetAccess::Authorized(authorization))
+        }
+        crate::authzen_admission::WebClientAuthzenOutcome::Denied => {
+            Ok(WebClientTargetAccess::Forbidden)
+        }
+        crate::authzen_admission::WebClientAuthzenOutcome::Disabled => {
+            // If HTTP AuthZEN is not active, keep failing closed for browser SSH
+            // whenever legacy SSH-only AuthZEN env vars are enabled, or when
+            // uncovered protocols are denied.
+            if warpgate_common::authzen::deny_uncovered_protocols()
+                || (ssh_authzen_guards_browser_protocol(protocol)
+                    && !warpgate_web_ssh::ssh_authzen_allows_browser_clients())
+            {
+                Ok(WebClientTargetAccess::Forbidden)
+            } else {
+                Ok(WebClientTargetAccess::Authorized(authorization))
+            }
+        }
+    }
+}
+
+const fn ssh_authzen_guards_browser_protocol(protocol: Protocol) -> bool {
+    matches!(protocol, Protocol::Ssh)
 }
 
 /// only the protocols that can be proxied through a web client (SSH, RDP, VNC)
@@ -129,6 +159,50 @@ const fn web_client_protocol(options: &TargetOptions) -> Option<Protocol> {
         TargetOptions::Vnc(_) => Some(Protocol::Vnc),
         TargetOptions::Rdp(_) => Some(Protocol::Rdp),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(value: serde_json::Value) -> TargetOptions {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn web_client_protocol_selects_only_ssh_and_desktop_targets() {
+        assert_eq!(
+            web_client_protocol(&options(
+                serde_json::json!({"ssh": {"host": "ssh.example"}}),
+            )),
+            Some(Protocol::Ssh)
+        );
+        assert_eq!(
+            web_client_protocol(&options(
+                serde_json::json!({"rdp": {"host": "rdp.example"}}),
+            )),
+            Some(Protocol::Rdp)
+        );
+        assert_eq!(
+            web_client_protocol(&options(
+                serde_json::json!({"vnc": {"host": "vnc.example"}}),
+            )),
+            Some(Protocol::Vnc)
+        );
+        assert_eq!(
+            web_client_protocol(&options(
+                serde_json::json!({"http": {"url": "https://app.example"}}),
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn ssh_authzen_browser_guard_does_not_cover_desktop_protocols() {
+        assert!(ssh_authzen_guards_browser_protocol(Protocol::Ssh));
+        assert!(!ssh_authzen_guards_browser_protocol(Protocol::Rdp));
+        assert!(!ssh_authzen_guards_browser_protocol(Protocol::Vnc));
     }
 }
 

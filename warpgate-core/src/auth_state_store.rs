@@ -284,6 +284,7 @@ impl AuthStateStore {
         policy: Box<dyn CredentialPolicy + Sync + Send>,
         remote_ip: Option<IpAddr>,
         pre_auth: Option<PreAuth>,
+        allow_web_approval_bypass: bool,
     ) -> Arc<Mutex<AuthState>> {
         // The auth state is identified by its session id, so a cross-node web
         // approval can resolve the owning node straight from the `user_sessions`
@@ -326,13 +327,22 @@ impl AuthStateStore {
                     continue;
                 };
 
-                // bypass before advertising
-                match crate::approvals::try_web_approval_bypass(&sink.db, &sink.cluster, &watched)
+                // Bypass before advertising when the protocol permits remembered
+                // approvals. Some admission modes require fresh per-session proof.
+                if allow_web_approval_bypass {
+                    match crate::approvals::try_web_approval_bypass(
+                        &sink.db,
+                        &sink.cluster,
+                        &watched,
+                    )
                     .await
-                {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(error) => error!(%error, "Failed to check for a remembered web approval"),
+                    {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(error) => {
+                            error!(%error, "Failed to check for a remembered web approval");
+                        }
+                    }
                 }
 
                 match crate::approvals::advertise_user_request(
@@ -452,6 +462,7 @@ mod tests {
             Box::new(RequireWebApproval),
             None,
             None,
+            true,
         )
     }
 

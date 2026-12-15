@@ -22,8 +22,8 @@ use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::approvals::{GateOutcome, GatedConnection};
 use warpgate_core::recordings::TrafficConnectionParams;
 use warpgate_core::{
-    AdmittedTarget, ApprovedTarget, ConfigProvider, Services, TargetAuthorization,
-    TargetSessionStart, WarpgateServerHandle, authorize_for_target,
+    AdmittedTarget, ApprovedTarget, AuthorizedIdentity, ConfigProvider, Services,
+    TargetAuthorization, TargetSessionStart, WarpgateServerHandle, authorize_for_target,
 };
 
 use super::auth::Authenticator;
@@ -86,6 +86,8 @@ pub enum TrafficRecorderKey {
 pub struct ServerSession {
     pub id: UserSessionId,
     user_info: Option<AuthStateUserInfo>,
+    authorized_identity: Option<AuthorizedIdentity>,
+    authzen_proof_kind: Option<crate::authzen_admission::SessionProofKind>,
     channels: ChannelRegistry,
     /// Client-side events for channel ids no registered channel carries yet.
     /// They can only refer to a server-initiated open whose
@@ -154,6 +156,8 @@ impl ServerSession {
         let mut this = Self {
             id,
             user_info: None,
+            authorized_identity: None,
+            authzen_proof_kind: None,
             channels: ChannelRegistry::new(),
             deferred_server_events: vec![],
             rc_tx: rc_handles.command_tx.clone(),
@@ -405,7 +409,41 @@ impl ServerSession {
     }
 
     /// The dial consumes the capability minted when the target session started.
-    async fn connect_remote(&self, admitted: AdmittedTarget<TargetSSHOptions>) -> Result<()> {
+    async fn connect_remote(&mut self, admitted: AdmittedTarget<TargetSSHOptions>) -> Result<()> {
+        let target = admitted.target();
+        let authzen_allowed = match self.authzen_proof_kind {
+            Some(crate::authzen_admission::SessionProofKind::UntargetedMenu) => {
+                if crate::authzen_admission::menu_admission_checks_required() {
+                    self.menu_capability_is_current(&admitted).await
+                        && crate::authzen_admission::allows_menu_selection(
+                            &self.services.db,
+                            self.id,
+                            target.id.0,
+                            &target.name,
+                            admitted.user_info(),
+                        )
+                        .await
+                        && self.menu_capability_is_current(&admitted).await
+                } else {
+                    true
+                }
+            }
+            Some(crate::authzen_admission::SessionProofKind::NamedTarget) | None => {
+                crate::authzen_admission::allows(
+                    &self.services.db,
+                    self.id,
+                    target.id.0,
+                    &target.name,
+                    admitted.user_info(),
+                )
+                .await
+            }
+        };
+        if !authzen_allowed {
+            warn!(target_id = %target.id, "SSH connection denied by AuthZEN admission");
+            self.close(CloseReason::Notice("Access denied")).await;
+            anyhow::bail!("SSH connection denied by AuthZEN admission");
+        }
         let ssh_chain = resolve_approved_ssh_chain(&self.services, admitted).await?;
 
         let visual_chain = self.make_visual_connection_chain(&ssh_chain[..]).await?;
@@ -416,6 +454,30 @@ impl ServerSession {
         self.emit_pty_output(b"\r\n")?;
         self.service_output.start_progress(visual_chain).await;
         Ok(())
+    }
+
+    async fn menu_capability_is_current(
+        &self,
+        admitted: &AdmittedTarget<TargetSSHOptions>,
+    ) -> bool {
+        let Some(identity) = self.authorized_identity.as_ref() else {
+            return false;
+        };
+        if identity.id != admitted.user_info().id {
+            return false;
+        }
+
+        let config_provider = self.services.config_provider.as_ref();
+        let current = match config_provider.get_target_by_id(admitted.target().id).await {
+            Ok(Some(target)) => target,
+            Ok(None) | Err(_) => return false,
+        };
+        let current = match authorize_for_target(config_provider, identity, current).await {
+            Ok(Some(authorization)) => authorization,
+            Ok(None) | Err(_) => return false,
+        };
+
+        current.target() == admitted.target()
     }
 
     async fn make_visual_connection_chain(
@@ -485,6 +547,27 @@ impl ServerSession {
             );
             return Ok(false);
         };
+        let identity_snapshot = identity.clone();
+        let user_info = self
+            .user_info
+            .as_ref()
+            .ok_or(WarpgateError::InconsistentState(
+                "No authenticated user".into(),
+            ))?;
+        if !crate::authzen_admission::allows_menu_selection(
+            &self.services.db,
+            self.id,
+            target_id.0,
+            &authorization.target().name,
+            user_info,
+        )
+        .await
+        {
+            self.close(CloseReason::Notice("Access denied")).await;
+            return Ok(false);
+        }
+        self.authorized_identity = Some(identity_snapshot);
+        self.authzen_proof_kind = Some(crate::authzen_admission::SessionProofKind::UntargetedMenu);
         let started = self
             .server_handle
             .lock()

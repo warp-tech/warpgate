@@ -296,6 +296,11 @@ impl Api {
                 warn!("Failed to verify SSO code: {e:?}");
             })?;
 
+        // A verified callback starts a new SSO identity attempt. Until that
+        // attempt is accepted and rebound below, no projection from the
+        // previous login may remain available to an approval.
+        session.clear_sso_login_state();
+
         let providers_config = ctx
             .services()
             .config
@@ -388,6 +393,7 @@ impl Api {
         .await;
 
         let Some(outcome) = unless_refused(outcome)?.filter(SubmitOutcome::is_valid) else {
+            session.clear_sso_login_state();
             return Ok(Err(format!(
                 "Failed to validate SSO credential for {username}"
             )));
@@ -402,6 +408,9 @@ impl Api {
             supports_single_logout: context.supports_single_logout,
             subject: Some(response.subject.clone()),
             sid: response.sid.clone(),
+            verified_oidc_claims: Some(response.verified_oidc_claims.clone()),
+            claims_user_id: Some(state.user_info().id),
+            claims_auth_session_id: session.get_session_id(),
         });
 
         if let Ok(user_info) = outcome.into_accepted() {
