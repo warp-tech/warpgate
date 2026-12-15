@@ -336,6 +336,27 @@ enum GetSecretReferenceUsageResponse {
 
 const NAME_TAKEN: &str = "A secret backend with this name already exists";
 
+/// Whether `body` connects to the same server, the same way, as `existing`
+fn same_destination(existing: &SecretBackend::Model, body: &SecretBackendRequest) -> bool {
+    // Every field is listed so that a new one does not compile until it
+    // is either compared or ignored here
+    let SecretBackend::Model {
+        address,
+        namespace,
+        auth,
+        tls_skip_verify,
+        id: _,
+        name: _,
+        backend_type: _,
+        allowed_paths: _,
+        allowed_tags: _,
+    } = existing;
+    *address == body.address
+        && *namespace == body.namespace
+        && auth.redacted() == body.auth.redacted()
+        && (*tls_skip_verify || !body.tls_skip_verify)
+}
+
 fn update_active_model(
     model: &mut SecretBackend::ActiveModel,
     body: &SecretBackendRequest,
@@ -361,25 +382,7 @@ fn update_active_model(
     // A blank login secret keeps the stored one. A caller must not be able to
     // redirect it to another server or to an unverified connection
     let stored = existing.and_then(|existing| existing.auth.secret());
-    let same_destination = existing.is_some_and(|existing| {
-        // Every field is listed so that a new one does not compile until it
-        // is either compared or ignored here
-        let SecretBackend::Model {
-            address,
-            namespace,
-            auth,
-            tls_skip_verify,
-            id: _,
-            name: _,
-            backend_type: _,
-            allowed_paths: _,
-            allowed_tags: _,
-        } = existing;
-        *address == body.address
-            && *namespace == body.namespace
-            && auth.redacted() == body.auth.redacted()
-            && (*tls_skip_verify || !body.tls_skip_verify)
-    });
+    let same_destination = existing.is_some_and(|existing| same_destination(existing, body));
 
     let mut auth = body.auth.clone();
     if let Some(provided_secret) = auth.secret_mut() {
@@ -419,6 +422,15 @@ fn draft_config(
     existing: Option<&SecretBackend::Model>,
 ) -> Result<(BackendType, SecretBackendConfig), WarpgateError> {
     if let Some(draft) = &body.backend {
+        // An identity Warpgate holds itself (its service account token, a
+        // managed identity) is not typed into the form, so a draft must not be
+        // able to send it somewhere a saved backend has not been pointed at
+        if draft.auth.secret().is_none() && !existing.is_some_and(|e| same_destination(e, draft)) {
+            return Err(WarpgateError::InvalidRequest(
+                "Save this backend before previewing it: it signs in with an identity of Warpgate's own, which is only sent to the saved address"
+                    .into(),
+            ));
+        }
         let mut model = SecretBackend::ActiveModel {
             id: Set(Uuid::nil()),
             ..Default::default()
@@ -1145,6 +1157,26 @@ mod tests {
         // A secret typed in the draft is the one used
         let typed = preview(Some(draft(token("typed"), "https://elsewhere.example")));
         assert!(preview_token(&typed, Some(&saved)).is_some_and(|t| t != "stored-token"));
+    }
+
+    #[test]
+    fn a_preview_does_not_send_warpgates_own_identity_to_a_new_address() {
+        let saved = SecretBackend::Model {
+            auth: kubernetes(),
+            ..stored()
+        };
+        let preview_of = |address: &str, existing: Option<&SecretBackend::Model>| {
+            draft_config(&preview(Some(draft(kubernetes(), address))), existing).is_ok()
+        };
+        assert!(preview_of(&saved.address, Some(&saved)));
+        assert!(!preview_of("https://elsewhere.example", Some(&saved)));
+        assert!(!preview_of(&saved.address, None));
+        // The same holds for a managed identity of Key Vault
+        let azure_draft = SecretBackendRequest {
+            backend_type: BackendType::AzureKeyVault,
+            ..draft(azure(), "https://kv.vault.azure.net")
+        };
+        assert!(draft_config(&preview(Some(azure_draft)), None).is_err());
     }
 
     #[test]

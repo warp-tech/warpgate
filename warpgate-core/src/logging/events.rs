@@ -187,6 +187,10 @@ pub enum AuditEvent {
     SecretBackendBrowsed {
         backend: String,
         what: String,
+        /// Where a preview of an unsaved configuration connected, and how it
+        /// signed in
+        address: Option<String>,
+        auth: Option<String>,
         success: bool,
     },
     SshCertificateIssued {
@@ -671,6 +675,8 @@ impl AuditEvent {
             Self::SecretBackendBrowsed {
                 backend,
                 what,
+                address,
+                auth,
                 success,
             } => {
                 info!(
@@ -678,6 +684,8 @@ impl AuditEvent {
                     _type = "SecretBackendBrowsed1",
                     backend = %backend,
                     what = %what,
+                    address = address.as_deref().unwrap_or(""),
+                    auth = auth.as_deref().unwrap_or(""),
                     success = %success,
                     "Listed items of a secret backend"
                 );
