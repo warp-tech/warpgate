@@ -10,6 +10,10 @@
 # failure and interrupt alike, and purges the vault so its name is not held by
 # soft-delete.
 #
+# It also covers the tag filters and SSH certificate signing: a P-256 key is
+# created, the service principal is granted Crypto User, and a certificate is
+# signed with it and read back with ssh-keygen -L.
+#
 # Usage:   SUBSCRIPTION=<name or id> tests/azure-keyvault-e2e.sh [pytest args...]
 #          KEEP=1 ... tests/azure-keyvault-e2e.sh   # leave the resources up
 #
@@ -66,7 +70,7 @@ trap cleanup EXIT INT TERM
 # Built before anything is provisioned: the tests run whatever binary is in
 # target/, so skipping this would test a stale build, or nothing at all.
 echo "==> Building warpgate"
-(cd "$(dirname "$0")/.." && cargo build -p warpgate)
+(cd "$(dirname "$0")/.." && cargo build -p warpgate --all-features)
 
 echo "==> Subscription"
 az account set --subscription "$SUBSCRIPTION"
@@ -99,18 +103,20 @@ VAULT_CREATED=1
 VAULT_SCOPE="$(az keyvault show --name "$VAULT" --query id -o tsv)"
 VAULT_URL="$(az keyvault show --name "$VAULT" --query properties.vaultUri -o tsv)"
 
-echo "==> Granting the signed-in user secret access"
-# Writing the test secrets and running the DeveloperTools mode both act as the
-# signed-in user; owning the vault does not grant data-plane access.
+echo "==> Granting the signed-in user secret and key access"
+# Writing the test secrets and keys and running the DeveloperTools mode all act
+# as the signed-in user; owning the vault does not grant data-plane access.
 CURRENT_USER_ID="$(az ad signed-in-user show --query id -o tsv)"
-az role assignment create \
-    --assignee-object-id "$CURRENT_USER_ID" \
-    --assignee-principal-type User \
-    --role "Key Vault Secrets Officer" \
-    --scope "$VAULT_SCOPE" -o none
+for role in "Key Vault Secrets Officer" "Key Vault Crypto Officer"; do
+    az role assignment create \
+        --assignee-object-id "$CURRENT_USER_ID" \
+        --assignee-principal-type User \
+        --role "$role" \
+        --scope "$VAULT_SCOPE" -o none
+done
 
 echo "==> Creating service principal $SP_NAME"
-# Read-only, which is all the backend needs.
+# Reads secrets and signs with keys, which is all the backend needs.
 SP_JSON="$(az ad sp create-for-rbac \
     --name "$SP_NAME" \
     --role "Key Vault Secrets User" \
@@ -118,6 +124,10 @@ SP_JSON="$(az ad sp create-for-rbac \
     -o json)"
 SP_APP_ID="$(echo "$SP_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin)["appId"])')"
 SP_SECRET="$(echo "$SP_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin)["password"])')"
+az role assignment create \
+    --assignee "$SP_APP_ID" \
+    --role "Key Vault Crypto User" \
+    --scope "$VAULT_SCOPE" -o none
 
 echo "==> Waiting for the role assignments to propagate"
 # Entra role assignments are eventually consistent; without this the first
@@ -131,6 +141,19 @@ az keyvault secret set --vault-name "$VAULT" --name "$OTHER_SECRET" --value othe
 az keyvault secret set --vault-name "$VAULT" --name "$JSON_SECRET" \
     --value '{"password": "hunter2"}' -o none
 
+echo "==> Writing the tagged secrets and the signing keys"
+# The names and values the real-vault tests in warpgate-azure/tests/keyvault.rs
+# expect.
+az keyvault secret set --vault-name "$VAULT" --name wgtest-tagged --value hunter2 \
+    --tags warpgate=true team=a -o none
+az keyvault secret set --vault-name "$VAULT" --name wgtest-flag --value flagval \
+    --tags warpgate= -o none
+az keyvault secret set --vault-name "$VAULT" --name wgtest-untagged --value plainval -o none
+az keyvault key create --vault-name "$VAULT" --name wgtest-key --kty EC --curve P-256 \
+    --ops sign verify --tags warpgate=true -o none
+az keyvault key create --vault-name "$VAULT" --name wgtest-key-plain --kty EC --curve P-256 \
+    --ops sign verify -o none
+
 echo
 echo "==> Running the tests"
 export WARPGATE_AZURE_TEST_KEYVAULT_URL="$VAULT_URL"
@@ -142,5 +165,12 @@ export WARPGATE_AZURE_TEST_TENANT_ID="$TENANT_ID"
 export WARPGATE_AZURE_TEST_CLIENT_ID="$SP_APP_ID"
 export WARPGATE_AZURE_TEST_CLIENT_SECRET="$SP_SECRET"
 
-cd "$(dirname "$0")"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CERT="$(mktemp -d)/wgtest-key-cert.pub"
+echo "==> Tags and SSH certificate signing"
+(cd "$ROOT" && WARPGATE_AZURE_TEST_CERT_OUT="$CERT" \
+    cargo test -p warpgate-azure --all-features --test keyvault -- --ignored)
+ssh-keygen -L -f "$CERT"
+
+cd "$ROOT/tests"
 poetry run pytest -v --timeout 300 test_secret_backend_azure_keyvault.py "$@"

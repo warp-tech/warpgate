@@ -9,6 +9,8 @@
 //!     WARPGATE_AZURE_TEST_TENANT_ID
 //!     WARPGATE_AZURE_TEST_CLIENT_ID
 //!     WARPGATE_AZURE_TEST_CLIENT_SECRET
+//! Optional:
+//!     WARPGATE_AZURE_TEST_CERT_OUT        file to write the signed certificate to
 //!
 //! The principal needs the Secrets User and Crypto User roles on the vault,
 //! and the vault holds, with the `wgtest-` prefix:
@@ -124,6 +126,9 @@ async fn a_missing_item_is_a_refusal_when_only_tags_admit() {
 async fn a_tag_admits_a_signing_key() {
     let b = backend(&[], &["warpgate=true"]);
     let certificate = sign(&b, "wgtest-key").await.unwrap();
+    if let Ok(out) = std::env::var("WARPGATE_AZURE_TEST_CERT_OUT") {
+        std::fs::write(out, &certificate).unwrap();
+    }
     let certificate = Certificate::from_openssh(&certificate).unwrap();
     assert_eq!(certificate.valid_principals(), ["root"]);
     assert!(matches!(certificate.signature_key(), KeyData::Ecdsa(_)));
