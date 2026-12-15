@@ -103,11 +103,18 @@ async fn a_prefix_or_a_tag_admits_a_secret() {
 
 #[tokio::test]
 #[ignore = "needs a real Azure key vault"]
-async fn tags_are_read_from_the_requested_version() {
-    // A version that does not exist is not found, whatever its tags
+async fn a_missing_item_is_a_refusal_when_only_tags_admit() {
+    // No version and no name can tell the caller what exists
     let b = backend(&[], &["warpgate=true"]);
+    assert!(not_allowed(read(&b, "wgtest-absent").await));
+    assert!(not_allowed(
+        read(&b, &format!("wgtest-tagged/{}", "0".repeat(32))).await
+    ));
+    assert!(not_allowed(sign(&b, "wgtest-absent-key").await));
+    // A name a prefix admits is plainly missing
+    let b = backend(&["wgtest-absent"], &["warpgate=true"]);
     assert!(matches!(
-        read(&b, &format!("wgtest-tagged/{}", "0".repeat(32))).await,
+        read(&b, "wgtest-absent").await,
         Err(SecretError::NotFound { .. })
     ));
 }
