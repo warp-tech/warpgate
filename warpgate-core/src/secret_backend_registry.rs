@@ -72,13 +72,23 @@ impl Backend {
     }
 }
 
-fn audit_browse(backend: &str, what: &str, success: bool) {
+fn browse_event(
+    backend: &str,
+    what: &str,
+    draft: Option<&SecretBackendConfig>,
+    success: bool,
+) -> AuditEvent {
     AuditEvent::SecretBackendBrowsed {
         backend: backend.to_owned(),
         what: what.to_owned(),
+        address: draft.map(|c| c.address.clone()),
+        auth: draft.map(|c| c.auth.method().to_owned()),
         success,
     }
-    .emit();
+}
+
+fn audit_browse(backend: &str, what: &str, success: bool) {
+    browse_event(backend, what, None, success).emit();
 }
 
 /// Resolves references against the backends stored in the database.
@@ -138,7 +148,7 @@ impl SecretBackendRegistry {
                 .await
         }
         .await;
-        audit_browse(&config.name, "preview", result.is_ok());
+        browse_event(&config.name, "preview", Some(config), result.is_ok()).emit();
         result
     }
 
@@ -223,5 +233,43 @@ impl SecretResolver for SecretBackendRegistry {
         .emit();
 
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use warpgate_common::{VaultAuthConfig, VaultKubernetesAuth};
+
+    use super::*;
+
+    #[test]
+    fn a_preview_is_audited_with_where_it_connected_and_how() {
+        let config = SecretBackendConfig {
+            name: "draft".into(),
+            address: "https://vault.example".into(),
+            namespace: None,
+            auth: VaultAuthConfig::Kubernetes(VaultKubernetesAuth {
+                role: "warpgate".into(),
+                mount: None,
+            }),
+            tls_skip_verify: false,
+            allowed_paths: vec![],
+            allowed_tags: vec![],
+        };
+        assert!(matches!(
+            browse_event("draft", "preview", Some(&config), true),
+            AuditEvent::SecretBackendBrowsed {
+                address: Some(a), auth: Some(m), ..
+            } if a == "https://vault.example" && m == "Kubernetes"
+        ));
+        // A saved backend is named by the audit trail of its creation
+        assert!(matches!(
+            browse_event("saved", "list", None, true),
+            AuditEvent::SecretBackendBrowsed {
+                address: None,
+                auth: None,
+                ..
+            }
+        ));
     }
 }

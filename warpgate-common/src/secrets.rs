@@ -143,6 +143,16 @@ impl VaultAuthConfig {
         }
     }
 
+    /// The name of the sign-in method, as the API calls it
+    pub const fn method(&self) -> &'static str {
+        match self {
+            Self::Token(_) => "Token",
+            Self::AppRole(_) => "AppRole",
+            Self::Kubernetes(_) => "Kubernetes",
+            Self::Azure(_) => "Azure",
+        }
+    }
+
     /// Whether this sign-in method belongs to the given kind of backend
     pub const fn fits(&self, backend_type: BackendType) -> bool {
         matches!(self, Self::Azure(_)) == matches!(backend_type, BackendType::AzureKeyVault)
