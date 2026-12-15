@@ -109,9 +109,11 @@ impl SecretBackendRegistry {
                         .sign_ssh_key(mount, role, public_key, principal, key_id)
                         .await
                 }
-                Backend::AzureKeyVault(_) => Err(SecretError::Backend(
-                    "Azure Key Vault backends cannot sign SSH certificates".into(),
-                )),
+                Backend::AzureKeyVault(backend) => {
+                    backend
+                        .sign_ssh_key(role, public_key, principal, key_id)
+                        .await
+                }
             },
             Err(e) => Err(e),
         };

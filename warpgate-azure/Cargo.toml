@@ -13,6 +13,7 @@ async-trait.workspace = true
 # worker, reachable from the admin UI's Test connection button.
 azure_core = "1.1"
 azure_identity = "1.0"
+azure_security_keyvault_keys = "1.0"
 azure_security_keyvault_secrets = "1.0"
 azure_storage_blob = "1.1"
 azure_storage_common = "1.0"
@@ -20,7 +21,9 @@ azure_storage_sas = "1.0"
 futures.workspace = true
 http.workspace = true
 poem-openapi.workspace = true
+rand.workspace = true
 reqwest.workspace = true
+russh.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
