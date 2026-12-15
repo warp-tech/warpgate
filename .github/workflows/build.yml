@@ -60,6 +60,7 @@ jobs:
         run: |
           cargo install --locked just@1.4.0
           cargo install --locked cargo-cyclonedx@^0.5
+          cargo install --locked cargo-auditable@0.7.8
           rm -rf ~/.cargo/registry
 
       - name: Install CycloneDX
@@ -89,9 +90,9 @@ jobs:
       - name: Build
         uses: actions-rs/cargo@v1.0.3
         with:
-          command: build
+          command: auditable
           use-cross: ${{ matrix.cargo-cross }}
-          args: --all-features --release --target ${{ matrix.target }}
+          args: build --all-features --release --target ${{ matrix.target }}
         env:
           SOURCE_DATE_EPOCH: "0" # for rust-embed determinism
 
