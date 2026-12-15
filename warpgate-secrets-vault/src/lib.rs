@@ -34,6 +34,9 @@ const MAX_SSH_KEY_ID: usize = 256;
 const CERTIFICATE_TTL: &str = "5m";
 /// How deep a listing follows KV folders
 const MAX_LIST_DEPTH: usize = 8;
+/// LIST requests one listing may make. Folders do not count towards the cap
+/// on items, so without this a wide tree is walked to the end.
+const MAX_LIST_REQUESTS: usize = 1000;
 
 pub struct VaultBackend {
     name: String,
@@ -362,6 +365,7 @@ impl VaultBackend {
         mounts.sort_by(|a, b| a.0.cmp(&b.0));
 
         let mut listing = Listing::default();
+        let mut requests = MAX_LIST_REQUESTS;
         for (mount, info) in mounts {
             let mount = mount.trim_end_matches('/');
             let kv2 = info
@@ -370,8 +374,8 @@ impl VaultBackend {
                 .and_then(|o| o.get("version"))
                 .is_some_and(|v| v == "2");
             match info.mount_type.as_str() {
-                "kv" if kv2 => self.list_kv(mount, &mut listing).await?,
-                "ssh" => self.list_roles(mount, &mut listing).await?,
+                "kv" if kv2 => self.list_kv(mount, &mut listing, &mut requests).await?,
+                "ssh" => self.list_roles(mount, &mut listing, &mut requests).await?,
                 _ => {}
             }
             if listing.truncated {
@@ -381,9 +385,17 @@ impl VaultBackend {
         Ok(listing.sorted())
     }
 
-    async fn list_kv(&self, mount: &str, listing: &mut Listing) -> Result<(), SecretError> {
+    async fn list_kv(
+        &self,
+        mount: &str,
+        listing: &mut Listing,
+        requests: &mut usize,
+    ) -> Result<(), SecretError> {
         let mut folders = vec![(String::new(), 0)];
         while let Some((folder, depth)) = folders.pop() {
+            if !spend(requests, listing) {
+                return Ok(());
+            }
             let keys = {
                 let client = self.client.read().await;
                 vaultrs::kv2::list(&*client, mount, &folder).await
@@ -434,7 +446,15 @@ impl VaultBackend {
         Ok(())
     }
 
-    async fn list_roles(&self, mount: &str, listing: &mut Listing) -> Result<(), SecretError> {
+    async fn list_roles(
+        &self,
+        mount: &str,
+        listing: &mut Listing,
+        requests: &mut usize,
+    ) -> Result<(), SecretError> {
+        if !spend(requests, listing) {
+            return Ok(());
+        }
         let roles = {
             let client = self.client.read().await;
             vaultrs::ssh::role::list(&*client, mount).await
@@ -461,6 +481,21 @@ impl VaultBackend {
             }
         }
         Ok(())
+    }
+}
+
+/// Takes one LIST request from `requests`. Marks the listing as cut short and
+/// returns `false` when none is left.
+fn spend(requests: &mut usize, listing: &mut Listing) -> bool {
+    match requests.checked_sub(1) {
+        Some(left) => {
+            *requests = left;
+            true
+        }
+        None => {
+            listing.truncated = true;
+            false
+        }
     }
 }
 
@@ -735,6 +770,91 @@ mod tests {
             }),
             SecretError::SshSigning { status: 500, .. }
         ));
+    }
+
+    /// Answers every request with a folder holding three more folders, and
+    /// counts the LIST requests
+    async fn endless_tree() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::Ordering;
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let lists = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = lists.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let counter = counter.clone();
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buf = [0; 1024];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut buf).await {
+                            Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                            _ => return,
+                        }
+                    }
+                    if head.starts_with(b"LIST ") {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let body = r#"{"request_id":"r","lease_id":"","renewable":false,"lease_duration":0,"data":{"keys":["a/","b/","c/"]},"wrap_info":null,"warnings":null,"auth":null}"#;
+                    let _ = socket
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (address, lists)
+    }
+
+    #[tokio::test]
+    async fn a_wide_tree_is_cut_short_after_the_request_cap() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let (address, lists) = endless_tree().await;
+        let config = SecretBackendConfig {
+            name: "v".into(),
+            address,
+            namespace: None,
+            auth: VaultAuthConfig::Token(VaultTokenAuth {
+                token: StoredSecret::new(Secret::new("t".into())),
+            }),
+            tls_skip_verify: false,
+            allowed_paths: vec![],
+            allowed_tags: vec![],
+        };
+        let backend = VaultBackend::new(&config, TlsCryptoLevel::Normal)
+            .await
+            .unwrap();
+        let mut listing = Listing::default();
+        let mut requests = MAX_LIST_REQUESTS;
+        backend
+            .list_kv("secret", &mut listing, &mut requests)
+            .await
+            .unwrap();
+        assert!(listing.truncated);
+        assert_eq!(
+            lists.load(std::sync::atomic::Ordering::SeqCst),
+            MAX_LIST_REQUESTS
+        );
+    }
+
+    #[test]
+    fn a_spent_budget_marks_the_listing_cut_short() {
+        let mut listing = Listing::default();
+        let mut requests = 2;
+        assert!(spend(&mut requests, &mut listing) && spend(&mut requests, &mut listing));
+        assert!(!listing.truncated);
+        assert!(!spend(&mut requests, &mut listing));
+        assert!(listing.truncated);
     }
 
     #[tokio::test]
