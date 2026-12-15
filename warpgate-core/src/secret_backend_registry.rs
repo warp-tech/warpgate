@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use warpgate_azure::KeyVaultBackend;
 use warpgate_common::{
-    BackendType, PostQuantumService, Secret, SecretError, SecretRef, SecretResolver,
+    BackendType, Health, PostQuantumService, Secret, SecretError, SecretRef, SecretResolver,
 };
 use warpgate_common_cache::Cache;
 use warpgate_db_entities::{Parameters, SecretBackend};
@@ -35,7 +35,7 @@ impl Backend {
         })
     }
 
-    async fn health(&self) -> Result<(), SecretError> {
+    async fn health(&self) -> Result<Health, SecretError> {
         match self {
             Self::Vault(b) => b.health().await,
             Self::AzureKeyVault(b) => b.health().await,
@@ -87,7 +87,7 @@ impl SecretBackendRegistry {
             .await
     }
 
-    pub async fn health_of(&self, name: &str) -> Result<(), SecretError> {
+    pub async fn health_of(&self, name: &str) -> Result<Health, SecretError> {
         self.get(name).await?.health().await
     }
 

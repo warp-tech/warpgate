@@ -10,7 +10,7 @@ use vaultrs::client::{Client, VaultClient, VaultClientSettingsBuilder};
 use vaultrs::error::ClientError;
 use warpgate_common::secrets::{NameAccess, access_for_name, tags_allowed};
 use warpgate_common::{
-    Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, StoredSecret,
+    Health, Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, StoredSecret,
     VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth, VaultTokenAuth,
 };
 use warpgate_tls::{ServerVerification, TlsCryptoLevel, UnencryptedHttp, http_client_builder};
@@ -280,11 +280,11 @@ impl VaultBackend {
     /// A token lookup proves the server is reachable and unsealed and that
     /// the credentials this backend resolves with are still accepted, which
     /// the unauthenticated `sys/health` cannot.
-    pub async fn health(&self) -> Result<(), SecretError> {
+    pub async fn health(&self) -> Result<Health, SecretError> {
         let client = self.client.read().await;
         vaultrs::token::lookup_self(&*client)
             .await
-            .map(|_| ())
+            .map(|_| Health::Healthy)
             .map_err(|e| SecretError::Backend(format!("token check: {e}")))
     }
 }
