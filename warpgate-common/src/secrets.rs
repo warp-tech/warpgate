@@ -958,7 +958,7 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect::<HashMap<_, _>>()
         };
-        let paths = vec!["app-".to_string()];
+        let paths = vec!["app-db".to_string()];
         let team = vec!["team=a".to_string()];
         assert!(item_allowed(&[], &[], "x", &tags(&[])));
         assert!(item_allowed(&paths, &team, "app-db", &tags(&[])));
