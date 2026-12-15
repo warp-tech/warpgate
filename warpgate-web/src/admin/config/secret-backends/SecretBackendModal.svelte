@@ -316,7 +316,10 @@
             </FormGroup>
             <InfoBox>
                 {#if isAzure}
-                    Use secret names; each covers every version of that secret.
+                    Use secret or key names; each covers every version. One
+                    list serves both: allowing the key
+                    <code>ssh-ca</code>
+                    also allows a secret named <code>ssh-ca</code>.
                 {:else}
                     Use <code>[mount]/[path]</code>
                     for KV secrets,
