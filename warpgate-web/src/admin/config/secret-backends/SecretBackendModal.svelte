@@ -1,5 +1,7 @@
 <script lang="ts">
     import {
+        Alert,
+        Badge,
         Button,
         Form,
         FormGroup,
@@ -8,13 +10,17 @@
         ModalBody,
         ModalFooter,
     } from '@sveltestrap/sveltestrap'
+    import { api } from 'admin/lib/api'
     import type {
         AzureCredentials,
+        BackendItem,
         BackendType,
+        ListingResponse,
         SecretBackend,
         SecretBackendAuth,
         SecretBackendRequest,
     } from 'admin/lib/api'
+    import { stringifyError } from 'common/errors'
     import InfoBox from 'common/InfoBox.svelte'
 
     interface Props {
@@ -39,6 +45,10 @@
     let kubernetesRole = $state('')
     let tlsSkipVerify = $state(false)
     let allowedPaths = $state('')
+    let allowedTags = $state('')
+    let previewing = $state(false)
+    let preview = $state<ListingResponse>()
+    let previewError = $state<string>()
     let azureCredentials: AzureCredentials = $state({ mode: 'ManagedIdentity' })
 
     const isAzure = $derived(backendType === 'azurekeyvault')
@@ -89,6 +99,16 @@
         kubernetesRole = auth?.method === 'Kubernetes' ? auth.role : ''
         tlsSkipVerify = instance?.tlsSkipVerify ?? false
         allowedPaths = instance?.allowedPaths.join('\n') ?? ''
+        allowedTags = instance?.allowedTags.join('\n') ?? ''
+        preview = undefined
+        previewError = undefined
+    }
+
+    function lines(text: string): string[] {
+        return text
+            .split('\n')
+            .map(p => p.trim())
+            .filter(p => p)
     }
 
     function auth(): SecretBackendAuth {
@@ -104,21 +124,55 @@
         return { method: 'Token', token }
     }
 
-    // Native validation gates submit, so this only runs with a valid form.
-    function _save() {
-        isOpen = false
-        save({
+    function request(): SecretBackendRequest {
+        return {
             name,
             backendType,
             address,
             namespace: (!isAzure && namespace) || undefined,
             auth: auth(),
             tlsSkipVerify: !isAzure && tlsSkipVerify,
-            allowedPaths: allowedPaths
-                .split('\n')
-                .map(p => p.trim())
-                .filter(p => p),
-        })
+            allowedPaths: lines(allowedPaths),
+            allowedTags: lines(allowedTags),
+        }
+    }
+
+    // Native validation gates submit, so this only runs with a valid form.
+    function _save() {
+        isOpen = false
+        save(request())
+    }
+
+    // Lists what the backend would serve with the form as it stands, saved or not
+    async function runPreview() {
+        previewing = true
+        preview = undefined
+        previewError = undefined
+        try {
+            preview = await api.previewSecretBackend({
+                previewRequest: { id: instance?.id, backend: request() },
+            })
+        } catch (e) {
+            previewError = await stringifyError(e)
+        } finally {
+            previewing = false
+        }
+    }
+
+    const allowedItems = $derived(preview?.items.filter(i => i.allowed) ?? [])
+    const hiddenItems = $derived(preview?.items.filter(i => !i.allowed) ?? [])
+
+    const KIND_LABEL: Record<BackendItem['kind'], string> = {
+        secret: 'secret',
+        key: 'key',
+        ssh_role: 'SSH role',
+    }
+
+    function tagList(item: BackendItem): string {
+        return Object.entries(item.tags)
+            .map(([k, v]) => (v ? `${k}=${v}` : k))
+            .sort()
+            .join(', ')
     }
 
     function _cancel() {
@@ -327,6 +381,98 @@
                     for SSH certificate signing.
                 {/if}
             </InfoBox>
+
+            <FormGroup
+                floating
+                label="Allowed tags, one per line (key=value, or key)"
+                class="mt-3"
+            >
+                <Input
+                    type="textarea"
+                    style="height: 5rem"
+                    bind:value={allowedTags}
+                />
+            </FormGroup>
+            <InfoBox>
+                {#if isAzure}
+                    A secret or key carrying one of these tags is allowed
+                    whatever its name, in addition to the prefixes above.
+                {:else}
+                    An entry whose KV v2 custom metadata has one of these tags
+                    is allowed whatever its path, in addition to the prefixes
+                    above. SSH roles have no tags, so only a prefix allows
+                    one.
+                {/if}
+                <strong>
+                    Anyone who can edit an item's tags
+                    {isAzure
+                        ? '(Key Vault Secrets Officer or Crypto Officer)'
+                        : '(write access to its custom metadata)'}
+                    can make it available through this backend.
+                </strong>
+            </InfoBox>
+
+            {#if !isAzure && lines(allowedTags).length && !lines(allowedPaths).length}
+                <Alert color="warning" class="mt-2 mb-0">
+                    SSH roles have no tags. With tags but no path prefix, no
+                    SSH target can sign with this backend.
+                </Alert>
+            {/if}
+
+            <Button
+                type="button"
+                color="secondary"
+                size="sm"
+                class="mt-3"
+                disabled={previewing}
+                on:click={runPreview}
+            >
+                {previewing ? 'Listing…' : 'Preview what is allowed'}
+            </Button>
+            {#if previewError}
+                <Alert color="danger" class="mt-2">{previewError}</Alert>
+            {/if}
+            {#if preview?.error}
+                <Alert color="warning" class="mt-2">
+                    Couldn't list this backend: {preview.error}
+                </Alert>
+            {:else if preview}
+                <div class="mt-2">
+                    <strong>{allowedItems.length} allowed</strong>,
+                    {hiddenItems.length} hidden
+                    {#if preview.truncated}
+                        <span class="text-muted">
+                            (list cut short; more items exist)
+                        </span>
+                    {/if}
+                </div>
+                <ul class="list-unstyled small mb-0" style="max-height: 10rem; overflow-y: auto">
+                    {#each allowedItems as item (item.kind + item.name)}
+                        <li>
+                            <Badge color="success">{KIND_LABEL[item.kind]}</Badge>
+                            <code>{item.name}</code>
+                            {#if !item.enabled}
+                                <span class="text-muted">disabled or expired</span>
+                            {/if}
+                            <span class="text-muted">{tagList(item)}</span>
+                        </li>
+                    {/each}
+                </ul>
+                {#if hiddenItems.length}
+                    <details class="small">
+                        <summary>Hidden by the filters</summary>
+                        <ul class="list-unstyled mb-0" style="max-height: 10rem; overflow-y: auto">
+                            {#each hiddenItems as item (item.kind + item.name)}
+                                <li>
+                                    <Badge color="secondary">{KIND_LABEL[item.kind]}</Badge>
+                                    <code>{item.name}</code>
+                                    <span class="text-muted">{tagList(item)}</span>
+                                </li>
+                            {/each}
+                        </ul>
+                    </details>
+                {/if}
+            {/if}
         </ModalBody>
 
         <ModalFooter>
