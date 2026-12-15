@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.1-20-g2ad9d52f0-modified"
+    "version": "v0.32.0-4-gdb90810d-modified"
   },
   "servers": [
     {
@@ -2240,6 +2240,9 @@
                 "description": "For admins, while a GitOps source is configured or files are pushed\nthrough the API"
               }
             ]
+          },
+          "custom_logout_url": {
+            "type": "string"
           }
         }
       },

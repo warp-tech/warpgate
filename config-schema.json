@@ -3,6 +3,12 @@
   "title": "WarpgateConfigStore",
   "type": "object",
   "properties": {
+    "custom_logout_url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "database_url": {
       "description": "For SQLite, `sqlite:<directory>`: the database is\n`<directory>/db.sqlite3`, relative to the config file's directory.\nAs in any URL, write `%`, `?` and `#` in the path as `%25`, `%3F` and\n`%23`.",
       "type": "string",

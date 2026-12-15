@@ -966,6 +966,9 @@ pub struct WarpgateConfigStore {
     #[serde(default)]
     pub external_host: Option<String>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_logout_url: Option<String>,
+
     /// For SQLite, `sqlite:<directory>`: the database is
     /// `<directory>/db.sqlite3`, relative to the config file's directory.
     /// As in any URL, write `%`, `?` and `#` in the path as `%25`, `%3F` and
@@ -1005,6 +1008,7 @@ impl Default for WarpgateConfigStore {
             sso_providers: vec![],
             recordings: <_>::default(),
             external_host: None,
+            custom_logout_url: None,
             database_url: _default_database_url(),
             ssh: <_>::default(),
             http: <_>::default(),
