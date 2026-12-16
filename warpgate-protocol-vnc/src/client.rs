@@ -183,18 +183,23 @@ async fn run(
     })
     .await?;
 
-    let password = match &options.auth {
-        VncTargetAuth::Password(auth) => auth
-            .password
-            .resolve(&*secrets)
-            .await?
-            .expose_secret()
-            .clone(),
-        VncTargetAuth::None(_) => String::new(),
+    let (password, ard) = match &options.auth {
+        VncTargetAuth::Password(auth) => (
+            auth.password.resolve(&*secrets).await?.expose_secret().clone(),
+            None,
+        ),
+        VncTargetAuth::Ard(auth) => {
+            let password = auth.password.resolve(&*secrets).await?.expose_secret().clone();
+            (password.clone(), Some((auth.username.clone(), password)))
+        }
+        VncTargetAuth::None(_) => (String::new(), None),
     };
 
     let mut connector =
         VncConnector::new(stream).set_auth_method(async move { Ok::<_, vnc::VncError>(password) });
+    if let Some((username, password)) = ard {
+        connector = connector.set_ard_credentials(username, password);
+    }
     for encoding in encodings {
         connector = connector.add_encoding(*encoding);
     }

@@ -7,6 +7,17 @@ use crate::VncError;
 pub(super) const CREDENTIAL_BLOCK_LEN: usize = 128;
 const FIELD_LEN: usize = 64;
 
+pub(super) fn validate_credentials(username: &str, password: &str) -> Result<(), VncError> {
+    for (name, value) in [("username", username), ("password", password)] {
+        if value.len() >= FIELD_LEN || value.as_bytes().contains(&0) {
+            return Err(VncError::ArdInvalidCredentials(format!(
+                "{name} must be at most 63 UTF-8 bytes and contain no NUL"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// MD5 of the Diffie-Hellman shared secret is the AES-128 session key.
 pub(super) fn session_key(shared: &[u8]) -> [u8; 16] {
     let digest = Md5::digest(shared);
@@ -23,6 +34,7 @@ pub(super) fn encrypt_credentials(
     password: &str,
     key: &[u8; 16],
 ) -> Result<[u8; CREDENTIAL_BLOCK_LEN], VncError> {
+    validate_credentials(username, password)?;
     let mut block = [0u8; CREDENTIAL_BLOCK_LEN];
     getrandom::getrandom(&mut block)
         .map_err(|e| VncError::General(format!("ARD: no randomness available: {e}")))?;
@@ -38,12 +50,8 @@ pub(super) fn encrypt_credentials(
 
 fn write_field(field: &mut [u8], value: &str) {
     let bytes = value.as_bytes();
-    let length = bytes.len().min(field.len() - 1);
-    if bytes.len() > length {
-        tracing::warn!("ARD: credential field truncated to {length} bytes");
-    }
-    field[..length].copy_from_slice(&bytes[..length]);
-    field[length] = 0;
+    field[..bytes.len()].copy_from_slice(bytes);
+    field[bytes.len()] = 0;
 }
 
 #[cfg(test)]
@@ -79,14 +87,49 @@ mod tests {
     }
 
     #[test]
-    fn long_fields_are_truncated_to_63_bytes() {
-        let username = "u".repeat(80);
-        let password = "p".repeat(70);
-        let encrypted = encrypt_credentials(&username, &password, &KEY).unwrap();
-        let block = decrypt(encrypted, &KEY);
-        assert!(block[..63].iter().all(|&byte| byte == b'u'));
-        assert_eq!(block[63], 0);
-        assert!(block[64..127].iter().all(|&byte| byte == b'p'));
-        assert_eq!(block[127], 0);
+    fn invalid_fields_are_rejected_instead_of_truncated() {
+        for value in ["x".repeat(64), "\u{e4}".repeat(32), "a\0b".into()] {
+            assert!(matches!(
+                encrypt_credentials(&value, "pass", &KEY),
+                Err(VncError::ArdInvalidCredentials(_))
+            ));
+            assert!(matches!(
+                encrypt_credentials("user", &value, &KEY),
+                Err(VncError::ArdInvalidCredentials(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn fixed_width_secret_and_full_credential_block_match_an_independent_vector() {
+        // Python hashlib + OpenSSL AES-128-ECB, with shared secret 7^3 = 343.
+        let shared = super::super::dh::shared_secret(
+            &num_bigint::BigUint::from(7u8),
+            &num_bigint::BigUint::from(3u8),
+            &(num_bigint::BigUint::from(1u8) << 4095u32),
+        );
+        let fixed = super::super::dh::to_fixed_be(&shared, 512).unwrap();
+        let key = session_key(&fixed);
+        assert_eq!(
+            key,
+            [
+                0x53, 0x18, 0xa1, 0xae, 0x8e, 0xee, 0x4b, 0xae, 0x32, 0x48, 0x73, 0xe4, 0x59, 0x87,
+                0x34, 0x3c
+            ]
+        );
+        assert_ne!(session_key(&shared.to_bytes_be()), key);
+        let username: String = (0..63).map(|i| char::from(b'a' + i % 26)).collect();
+        let password: String = (0..63).map(|i| char::from(b'0' + i % 10)).collect();
+        let encrypted = encrypt_credentials(&username, &password, &key).unwrap();
+        let expected = "\
+            e9a7ab1d058fa5d8d6b3af410942e541346316755d2a43460d87e1adb0675d6f\
+            ee12514e1937ec5d76df23444f782fbf8c9d22279a3ef463f9e4d427202277ba\
+            d421c9d7f7dbf9ca95cf33769dbb66698b55e529a87863253160f20d67eed4a0\
+            4099ea6513a5450d255cfb30471e951fc27fa11f090f11bcf5a981dc7917707f";
+        let expected: Vec<u8> = (0..expected.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&expected[i..i + 2], 16).unwrap())
+            .collect();
+        assert_eq!(encrypted.as_slice(), expected);
     }
 }
