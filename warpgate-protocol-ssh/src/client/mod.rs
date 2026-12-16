@@ -33,6 +33,7 @@ use warpgate_common::{
     TargetSSHOptions, UserFacingReason, UserSessionId, WarpgateError, io_connect_reason,
 };
 use warpgate_core::{AdmittedTarget, ConfigProvider, Services};
+use warpgate_db_entities::Parameters;
 
 use self::handler::ClientHandlerEvent;
 use super::{ChannelOperation, DirectTCPIPParams};
@@ -809,14 +810,16 @@ fn preferred_algos(level: SshCryptoLevel) -> Preferred {
 }
 
 impl Connector {
-    async fn build_ssh_config(&self, ssh_options: &TargetSSHOptions) -> Arc<russh::client::Config> {
-        let ssh_config = { self.services.config.lock().await.store.ssh.clone() };
+    fn build_ssh_config(
+        ssh_options: &TargetSSHOptions,
+        parameters: &Parameters::Model,
+    ) -> Arc<russh::client::Config> {
         let mut config = russh::client::Config {
             preferred: preferred_algos(ssh_options.crypto_level),
             nodelay: true,
             // Extra time for the "closing due to inactivity" message to be sent
-            inactivity_timeout: Some(ssh_config.inactivity_timeout + Duration::from_secs(10)),
-            keepalive_interval: ssh_config.keepalive_interval,
+            inactivity_timeout: Some(parameters.ssh_inactivity_timeout() + Duration::from_secs(10)),
+            keepalive_interval: parameters.ssh_keepalive_interval(),
             ..Default::default()
         };
         if ssh_options.crypto_level == SshCryptoLevel::AllowLegacy
@@ -841,16 +844,15 @@ impl Connector {
         let last = chain.len().saturating_sub(1);
         let mut hops = chain.into_iter().enumerate();
         let (_, first) = hops.next().ok_or(ConnectionError::Resolve)?;
-        let handshake_timeout = self
-            .services
-            .config
-            .lock()
+        let parameters = Parameters::Entity::get(&self.services.db)
             .await
-            .store
-            .ssh
-            .target_handshake_timeout;
+            .map_err(|error| {
+                error!(?error, "Failed to read the SSH parameters");
+                ConnectionError::Internal
+            })?;
+        let handshake_timeout = parameters.ssh_target_handshake_timeout();
 
-        let config = self.build_ssh_config(&first).await;
+        let config = Self::build_ssh_config(&first, &parameters);
         let address = (first.host.as_str(), first.port);
         info!(?address, username = %first.username, "Connecting");
         let (event_tx, event_rx) = unbounded_channel();
@@ -882,7 +884,7 @@ impl Connector {
                 port = ssh_options.port,
                 "Opening direct-tcpip channel through jump host"
             );
-            let config = self.build_ssh_config(&ssh_options).await;
+            let config = Self::build_ssh_config(&ssh_options, &parameters);
             let (event_tx, event_rx) = unbounded_channel();
             let handler = ClientHandler {
                 ssh_options: ssh_options.clone(),
@@ -928,7 +930,7 @@ impl Connector {
         ssh_options: &TargetSSHOptions,
         fut_connect: Fut,
         mut event_rx: UnboundedReceiver<ClientHandlerEvent>,
-        handshake_timeout: Duration,
+        handshake_timeout: Option<Duration>,
         stop_after_host_key: bool,
     ) -> Result<
         Option<(Handle<ClientHandler>, UnboundedReceiver<ClientHandlerEvent>)>,
@@ -939,7 +941,15 @@ impl Connector {
     {
         pin_mut!(fut_connect);
 
-        let deadline = tokio::time::sleep(handshake_timeout);
+        let deadline = async {
+            match handshake_timeout {
+                Some(timeout) => {
+                    tokio::time::sleep(timeout).await;
+                    timeout
+                }
+                None => std::future::pending().await,
+            }
+        };
         pin_mut!(deadline);
 
         // A host key prompt means the target has answered and shown its key, so
@@ -952,8 +962,8 @@ impl Connector {
                 // connection can resolve, so taking events first means a host key
                 // check always stops before authenticating.
                 biased;
-                () = &mut deadline, if !handshake_timeout.is_zero() && !host_key_prompted => {
-                    let error = ConnectionError::HandshakeTimeout { timeout: handshake_timeout };
+                timeout = &mut deadline, if !host_key_prompted => {
+                    let error = ConnectionError::HandshakeTimeout { timeout };
                     error!(?error, host=%ssh_options.host, port=ssh_options.port, "Connection error");
                     return Err(error);
                 }

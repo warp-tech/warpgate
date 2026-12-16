@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.1-20-g2ad9d52f0-modified"
+    "version": "v0.32.0-4-g5f8bf02a5-modified"
   },
   "servers": [
     {
@@ -2229,6 +2229,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "ssh_inactivity_timeout_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "description": "For admins"
           },
           "gitops_sync": {
             "description": "For admins, while a GitOps source is configured or files are pushed\nthrough the API",

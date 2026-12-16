@@ -99,6 +99,7 @@ pub struct TargetSSHOptions {
     pub crypto_level: SshCryptoLevel,
     pub auth: SSHTargetAuth,
     pub jump_host: Option<TargetId>,
+    pub inactivity_timeout_seconds: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default, Enum, JsonSchema)]
@@ -146,6 +147,11 @@ struct SerializedTargetSSHOptions {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     jump_host: Option<TargetId>,
+    /// Capped at the global `ssh_inactivity_timeout_seconds` parameter
+    #[serde(default)]
+    #[oai(validator(minimum(value = "1")))]
+    #[schemars(range(min = 1))]
+    inactivity_timeout_seconds: Option<u64>,
 }
 
 impl From<SerializedTargetSSHOptions> for TargetSSHOptions {
@@ -162,6 +168,7 @@ impl From<SerializedTargetSSHOptions> for TargetSSHOptions {
             crypto_level: serialized.crypto_level.unwrap_or(from_boolean),
             auth: serialized.auth,
             jump_host: serialized.jump_host,
+            inactivity_timeout_seconds: serialized.inactivity_timeout_seconds,
         }
     }
 }
@@ -176,6 +183,7 @@ impl From<TargetSSHOptions> for SerializedTargetSSHOptions {
             crypto_level: Some(options.crypto_level),
             auth: options.auth,
             jump_host: options.jump_host,
+            inactivity_timeout_seconds: options.inactivity_timeout_seconds,
         }
     }
 }

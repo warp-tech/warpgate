@@ -847,6 +847,16 @@
         "host": {
           "type": "string"
         },
+        "inactivity_timeout_seconds": {
+          "default": null,
+          "description": "Capped at the global `ssh_inactivity_timeout_seconds` parameter",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "jump_host": {
           "default": null,
           "type": [

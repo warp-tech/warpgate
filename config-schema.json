@@ -106,12 +106,9 @@
         "enable": false,
         "external_host": null,
         "external_port": null,
-        "host_key_verification": "prompt",
-        "inactivity_timeout": "5m",
-        "keepalive_interval": null,
+        "host_key_verification": null,
         "listen": "[::]:2222",
-        "proxy_protocol": false,
-        "target_handshake_timeout": "30s"
+        "proxy_protocol": false
       }
     },
     "sso_providers": {
@@ -488,19 +485,31 @@
         },
         "host_key_verification": {
           "description": "Only seeds the `ssh_host_key_verification` parameter when the database\nrow is first created; the admin UI owns the setting afterwards.",
-          "$ref": "#/$defs/SshHostKeyVerificationMode",
-          "default": "prompt"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshHostKeyVerificationMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "inactivity_timeout": {
-          "type": "string",
-          "default": "5m"
-        },
-        "keepalive_interval": {
+          "description": "Deprecated: the `ssh_inactivity_timeout_seconds` parameter replaces\nit. Only seeds the parameter during the upgrade that adds it.",
           "type": [
             "string",
             "null"
           ],
-          "default": null
+          "deprecated": true
+        },
+        "keepalive_interval": {
+          "description": "Deprecated: the `ssh_keepalive_interval_seconds` parameter replaces\nit. Only seeds the parameter during the upgrade that adds it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "deprecated": true
         },
         "keys": {
           "description": "Legacy directory for the SSH host keys (`host-ed25519`, `host-rsa`).\nIf set, key files are re-imported into the database, after which the option can be removed from the config.",
@@ -519,9 +528,12 @@
           "default": false
         },
         "target_handshake_timeout": {
-          "description": "Deadline for a target to accept the connection and complete key exchange.\nCovers the TCP connect (or the direct-tcpip hop through a jump host) and the\nSSH handshake, but not authentication. Set to `0s` to wait forever.",
-          "type": "string",
-          "default": "30s"
+          "description": "Deprecated: the `ssh_target_handshake_timeout_seconds` parameter\nreplaces it. Only seeds the parameter during the upgrade that adds it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "deprecated": true
         }
       }
     },

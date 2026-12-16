@@ -12,6 +12,7 @@
     import PostQuantumOverride from 'admin/lib/PostQuantumOverride.svelte'
     import Section from 'admin/lib/Section.svelte'
     import { adminPermissions } from 'admin/lib/store'
+    import DurationInput from 'common/DurationInput.svelte'
     import OnboardingHint from 'common/OnboardingHint.svelte'
     import SecretRefInput, {
         loadSecretBackends,
@@ -243,4 +244,11 @@
         </Input>
     </FormGroup>
     <PostQuantumOverride protocol={PostQuantumTargetProtocol.Ssh} />
+    <DurationInput
+        label="Inactivity timeout override"
+        seconds={options.inactivityTimeoutSeconds}
+        onChange={v => (options.inactivityTimeoutSeconds = v)}
+        placeholderSeconds={$serverInfo?.sshInactivityTimeoutSeconds}
+        class="mb-1"
+    />
 </Section>

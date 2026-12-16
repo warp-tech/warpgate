@@ -7,6 +7,7 @@
     import HelpText from 'admin/lib/HelpText.svelte'
     import Section from 'admin/lib/Section.svelte'
     import Subsection from 'admin/lib/Subsection.svelte'
+    import DurationInput from 'common/DurationInput.svelte'
     import ParametersForm from './ParametersForm.svelte'
 
     let parameters: ParameterValues | undefined = $state()
@@ -19,7 +20,10 @@
         'sshClientAuthPassword',
         'sshClientAuthPublickey',
         'sshHostKeyVerification',
+        'sshInactivityTimeoutSeconds',
+        'sshKeepaliveIntervalSeconds',
         'sshPostQuantumHostKeyEnabled',
+        'sshTargetHandshakeTimeoutSeconds',
     ]}
     bind:parameters
 >
@@ -92,6 +96,45 @@
                     </select>
                 </FormGroup>
             </Subsection>
+        </Section>
+
+        <Section id="sessions" title="Sessions">
+            <DurationInput
+                label="Inactivity timeout"
+                seconds={parameters.sshInactivityTimeoutSeconds}
+                onChange={v => {
+                    if (v != null) {
+                        parameters.sshInactivityTimeoutSeconds = v
+                    }
+                }}
+                class="mb-2"
+            />
+            <HelpText>
+                Idle sessions are closed after this time. Can be overridden with
+                a shorter duration per target.
+            </HelpText>
+            <DurationInput
+                label="Keepalive interval"
+                seconds={parameters.sshKeepaliveIntervalSeconds}
+                placeholder="No keepalives"
+                onChange={v => {
+                    parameters.sshKeepaliveIntervalSeconds = v
+                }}
+                class="mb-3"
+            />
+            <DurationInput
+                label="Target handshake timeout"
+                seconds={parameters.sshTargetHandshakeTimeoutSeconds}
+                placeholder="Wait indefinitely"
+                onChange={v => {
+                    parameters.sshTargetHandshakeTimeoutSeconds = v
+                }}
+                class="mb-2"
+            />
+            <HelpText>
+                Time for a target to accept the connection and finish key
+                exchange, including jump hosts.
+            </HelpText>
         </Section>
 
         <Section id="host-keys" title="Host keys">
