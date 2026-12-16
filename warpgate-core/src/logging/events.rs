@@ -182,6 +182,17 @@ pub enum AuditEvent {
         reference: String,
         success: bool,
     },
+    /// Items of a backend were listed, or the versions and field names of one
+    /// secret. Values are never read out.
+    SecretBackendBrowsed {
+        backend: String,
+        what: String,
+        /// Where a preview of an unsaved configuration connected, and how it
+        /// signed in
+        address: Option<String>,
+        auth: Option<String>,
+        success: bool,
+    },
     SshCertificateIssued {
         backend: String,
         role: String,
@@ -659,6 +670,24 @@ impl AuditEvent {
                     reference = %reference,
                     success = %success,
                     "Resolved secret from backend"
+                );
+            }
+            Self::SecretBackendBrowsed {
+                backend,
+                what,
+                address,
+                auth,
+                success,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "SecretBackendBrowsed1",
+                    backend = %backend,
+                    what = %what,
+                    address = address.as_deref().unwrap_or(""),
+                    auth = auth.as_deref().unwrap_or(""),
+                    success = %success,
+                    "Listed items of a secret backend"
                 );
             }
             Self::SshCertificateIssued {

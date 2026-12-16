@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -11,11 +12,11 @@ use sea_orm::{DeriveActiveEnum, EnumIter, FromJsonQueryResult};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::encryption::EncryptionError;
-use crate::{Secret, StoredSecret, UserFacingReason, WarpgateError};
+use crate::{AzureCredentials, Secret, StoredSecret, UserFacingReason, WarpgateError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
-    #[error("invalid secret reference '{0}': expected format secret://backend/mount/path#field")]
+    #[error("invalid secret reference '{0}': expected format secret://backend/path[#field]")]
     InvalidRef(String),
     #[error("secret backend '{backend}' is not configured")]
     BackendNotConfigured { backend: String },
@@ -74,6 +75,8 @@ pub enum BackendType {
     Vault,
     #[sea_orm(string_value = "openbao")]
     OpenBao,
+    #[sea_orm(string_value = "azurekeyvault")]
+    AzureKeyVault,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Object)]
@@ -102,6 +105,14 @@ pub struct VaultKubernetesAuth {
     pub mount: Option<String>,
 }
 
+/// Entra ID sign-in for an Azure Key Vault backend
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Object)]
+pub struct AzureKeyVaultAuth {
+    pub credentials: AzureCredentials,
+}
+
+/// How a backend signs in. `Azure` is for Azure Key Vault backends, the
+/// others for Vault / OpenBao.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Union, FromJsonQueryResult)]
 #[serde(tag = "method")]
 #[oai(rename = "SecretBackendAuth", discriminator_name = "method", one_of)]
@@ -109,6 +120,7 @@ pub enum VaultAuthConfig {
     Token(VaultTokenAuth),
     AppRole(VaultAppRoleAuth),
     Kubernetes(VaultKubernetesAuth),
+    Azure(AzureKeyVaultAuth),
 }
 
 impl VaultAuthConfig {
@@ -118,6 +130,7 @@ impl VaultAuthConfig {
             Self::Token(auth) => Some(&auth.token),
             Self::AppRole(auth) => Some(&auth.secret_id),
             Self::Kubernetes(_) => None,
+            Self::Azure(auth) => auth.credentials.stored_secret(),
         }
     }
 
@@ -126,7 +139,23 @@ impl VaultAuthConfig {
             Self::Token(auth) => Some(&mut auth.token),
             Self::AppRole(auth) => Some(&mut auth.secret_id),
             Self::Kubernetes(_) => None,
+            Self::Azure(auth) => auth.credentials.stored_secret_mut(),
         }
+    }
+
+    /// The name of the sign-in method, as the API calls it
+    pub const fn method(&self) -> &'static str {
+        match self {
+            Self::Token(_) => "Token",
+            Self::AppRole(_) => "AppRole",
+            Self::Kubernetes(_) => "Kubernetes",
+            Self::Azure(_) => "Azure",
+        }
+    }
+
+    /// Whether this sign-in method belongs to the given kind of backend
+    pub const fn fits(&self, backend_type: BackendType) -> bool {
+        matches!(self, Self::Azure(_)) == matches!(backend_type, BackendType::AzureKeyVault)
     }
 }
 
@@ -144,38 +173,109 @@ pub struct SecretBackendConfig {
     pub auth: VaultAuthConfig,
     pub tls_skip_verify: bool,
     /// Path prefixes the backend may be used for, empty = any: `mount/path`
-    /// for a KV read, `mount/sign/role` for SSH certificate signing
+    /// for a KV read, `mount/sign/role` for SSH certificate signing, the
+    /// secret name for Azure Key Vault
     pub allowed_paths: Vec<String>,
+    /// Tags that also admit an item, empty = none: `key=value` or a bare
+    /// `key`. See [`access_for_name`].
+    pub allowed_tags: Vec<String>,
+}
+
+/// Prefixes match whole path segments: `secret/app` covers `secret/app/db`
+/// but not `secret/apple`.
+pub fn path_allowed(allowed: &[String], path: &str) -> bool {
+    allowed.is_empty()
+        || allowed.iter().any(|prefix| {
+            let prefix = prefix.trim_end_matches('/');
+            path == prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+}
+
+/// What the name of an item settles about whether a backend may serve it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameAccess {
+    Allowed,
+    Denied,
+    /// The name does not settle it, the item's tags do: [`tags_allowed`]
+    NeedsTags,
+}
+
+/// An item is allowed when no filter is set, when its name matches a path
+/// prefix, or when it carries an allowed tag.
+pub fn access_for_name(
+    allowed_paths: &[String],
+    allowed_tags: &[String],
+    name: &str,
+) -> NameAccess {
+    let by_name = !allowed_paths.is_empty() && path_allowed(allowed_paths, name);
+    if (allowed_paths.is_empty() && allowed_tags.is_empty()) || by_name {
+        NameAccess::Allowed
+    } else if allowed_tags.is_empty() {
+        NameAccess::Denied
+    } else {
+        NameAccess::NeedsTags
+    }
+}
+
+/// `key=value` matches the exact tag, a bare `key` any value of it.
+pub fn tags_allowed(allowed_tags: &[String], tags: &HashMap<String, String>) -> bool {
+    allowed_tags
+        .iter()
+        .any(|entry| match entry.split_once('=') {
+            Some((key, value)) => tags.get(key).is_some_and(|v| v == value),
+            None => tags.contains_key(entry.as_str()),
+        })
+}
+
+/// Whether a backend with these filters serves an item, given its tags.
+pub fn item_allowed(
+    allowed_paths: &[String],
+    allowed_tags: &[String],
+    name: &str,
+    tags: &HashMap<String, String>,
+) -> bool {
+    match access_for_name(allowed_paths, allowed_tags, name) {
+        NameAccess::Allowed => true,
+        NameAccess::Denied => false,
+        NameAccess::NeedsTags => tags_allowed(allowed_tags, tags),
+    }
+}
+
+/// An entry of `allowed_tags`, as `key=value` or `key`
+pub fn validate_tag_filter(entry: &str) -> Result<(), String> {
+    let key = entry.split_once('=').map_or(entry, |(key, _)| key);
+    if key.is_empty() || key != key.trim() || entry.chars().any(char::is_control) {
+        return Err(format!(
+            "'{entry}' is not a tag filter: use key=value, or key for any value"
+        ));
+    }
+    Ok(())
 }
 
 pub const REFERENCE_SCHEME: &str = "secret://";
 
-/// `secret://backend/mount/path#field`: one field of an entry in a KV v2
-/// engine of one of the configured backends.
+/// `secret://backend/path[#field]`, a secret in one of the configured
+/// backends. What the path and field mean is up to the backend: Vault reads
+/// `#field` of the entry at `mount/path` in a KV v2 engine, Azure Key Vault
+/// reads the secret `name[/version]` and takes no field.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SecretRef {
     pub backend: String,
-    /// The KV v2 engine's mount point
-    pub mount: String,
-    /// The entry within the mount, without the `data/` segment
+    /// One or more `/`-separated segments
     pub path: String,
-    /// The entry field holding the value
-    pub field: String,
-}
-
-impl SecretRef {
-    pub fn kv_path(&self) -> String {
-        format!("{}/{}", self.mount, self.path)
-    }
+    pub field: Option<String>,
 }
 
 impl fmt::Display for SecretRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{REFERENCE_SCHEME}{}/{}/{}#{}",
-            self.backend, self.mount, self.path, self.field
-        )
+        write!(f, "{REFERENCE_SCHEME}{}/{}", self.backend, self.path)?;
+        if let Some(field) = &self.field {
+            write!(f, "#{field}")?;
+        }
+        Ok(())
     }
 }
 
@@ -197,22 +297,101 @@ impl FromStr for SecretRef {
         let (backend, rest) = rest.split_once('/').ok_or_else(invalid)?;
         validate_backend_name(backend)?;
 
-        let (kv_path, field) = rest.split_once('#').ok_or_else(invalid)?;
-        let (mount, path) = kv_path.split_once('/').ok_or_else(invalid)?;
-        if !is_valid_kv_segment(mount)
-            || !path.split('/').all(is_valid_kv_segment)
-            || field.is_empty()
-        {
+        let (path, field) = match rest.split_once('#') {
+            Some((_, "")) => return Err(invalid()),
+            Some((path, field)) => (path, Some(field.to_string())),
+            None => (rest, None),
+        };
+        if !path.split('/').all(is_valid_kv_segment) {
             return Err(invalid());
         }
 
         Ok(Self {
             backend: backend.to_string(),
-            mount: mount.to_string(),
             path: path.to_string(),
-            field: field.to_string(),
+            field,
         })
     }
+}
+
+/// What a reachability check found
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    Healthy,
+    /// The server answered, but refused the credentials access to list its
+    /// contents. References may still resolve where access is granted per item.
+    NotAuthorised,
+}
+
+/// What a backend holds that a reference or a signing target can name
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[oai(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    /// A Key Vault secret, or a KV v2 entry (`mount/path`)
+    Secret,
+    /// A Key Vault key that can sign
+    Key,
+    /// A Vault SSH signing role (`mount/sign/role`)
+    SshRole,
+}
+
+/// An item of a backend, as listed for a preview or a picker. Never carries a
+/// value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Object)]
+pub struct BackendItem {
+    pub name: String,
+    pub kind: ItemKind,
+    /// Empty where listing them would cost a request per item and no filter
+    /// needs them
+    pub tags: HashMap<String, String>,
+    /// Not disabled, not expired and already valid
+    pub enabled: bool,
+    /// Whether the backend's filters admit it
+    pub allowed: bool,
+}
+
+/// The most items one listing returns
+pub const MAX_LISTED: usize = 500;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Object)]
+pub struct Listing {
+    pub items: Vec<BackendItem>,
+    /// More items exist than [`MAX_LISTED`]
+    pub truncated: bool,
+}
+
+impl Listing {
+    /// Adds an item, or returns `false` when the listing is full
+    pub fn push(&mut self, item: BackendItem) -> bool {
+        if self.items.len() >= MAX_LISTED {
+            self.truncated = true;
+            return false;
+        }
+        self.items.push(item);
+        true
+    }
+
+    pub fn sorted(mut self) -> Self {
+        self.items
+            .sort_by(|a, b| (&a.name, a.kind as u8).cmp(&(&b.name, b.kind as u8)));
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Object)]
+pub struct ItemVersion {
+    pub version: String,
+    pub enabled: bool,
+}
+
+/// What a reference to an item may still need: a version and a field
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Object)]
+pub struct ItemDetails {
+    /// Newest first; empty for a backend without versions in a reference
+    pub versions: Vec<ItemVersion>,
+    /// Top-level keys of a JSON secret, only when asked for
+    pub fields: Vec<String>,
 }
 
 #[async_trait]
@@ -405,7 +584,7 @@ impl schemars::JsonSchema for MaybeSecretRef {
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
             "type": "string",
-            "description": "A literal value, or a reference to one: secret://backend/mount/path#field",
+            "description": "A literal value, or a reference to one: secret://backend/path[#field]",
         })
     }
 }
@@ -532,15 +711,100 @@ mod tests {
     const REFERENCE: &str = "secret://vault-prod/secret/db#password";
 
     #[test]
-    fn parses_backend_mount_path_and_field() {
+    fn parses_backend_path_and_field() {
         let r: SecretRef = "secret://vault-prod/kv/prod/myapp#password"
             .parse()
             .unwrap();
         assert_eq!(r.backend, "vault-prod");
-        assert_eq!(r.mount, "kv");
-        assert_eq!(r.path, "prod/myapp");
-        assert_eq!(r.kv_path(), "kv/prod/myapp");
-        assert_eq!(r.field, "password");
+        assert_eq!(r.path, "kv/prod/myapp");
+        assert_eq!(r.field.as_deref(), Some("password"));
+    }
+
+    #[test]
+    fn field_is_optional() {
+        let r: SecretRef = "secret://kv-prod/db-password".parse().unwrap();
+        assert_eq!(r.path, "db-password");
+        assert_eq!(r.field, None);
+        let r: SecretRef = "secret://kv-prod/db-password/0123abcd".parse().unwrap();
+        assert_eq!(r.path, "db-password/0123abcd");
+    }
+
+    #[test]
+    fn allowed_paths_match_whole_segments() {
+        let allowed = vec!["secret/app".to_string(), "kv/team/".to_string()];
+        assert!(path_allowed(&allowed, "secret/app"));
+        assert!(path_allowed(&allowed, "secret/app/db"));
+        assert!(path_allowed(&allowed, "kv/team/x"));
+        assert!(!path_allowed(&allowed, "secret/apple"));
+        assert!(!path_allowed(&allowed, "secret/app-admin/db"));
+        assert!(!path_allowed(&allowed, "kv/teams/x"));
+        assert!(path_allowed(&[], "anything/at/all"));
+    }
+
+    fn tags(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_name_or_a_tag_admits_an_item() {
+        let paths = vec!["app".to_string()];
+        let filter = vec!["warpgate=true".to_string(), "shared".to_string()];
+        assert_eq!(access_for_name(&[], &[], "x"), NameAccess::Allowed);
+        assert_eq!(access_for_name(&paths, &[], "app-db"), NameAccess::Denied);
+        assert_eq!(access_for_name(&paths, &[], "app/v1"), NameAccess::Allowed);
+        assert_eq!(access_for_name(&paths, &filter, "app"), NameAccess::Allowed);
+        assert_eq!(
+            access_for_name(&paths, &filter, "other"),
+            NameAccess::NeedsTags
+        );
+        // Tags alone: an empty prefix list must not allow every name
+        assert_eq!(access_for_name(&[], &filter, "x"), NameAccess::NeedsTags);
+
+        assert!(tags_allowed(&filter, &tags(&[("warpgate", "true")])));
+        assert!(!tags_allowed(&filter, &tags(&[("warpgate", "false")])));
+        assert!(tags_allowed(&filter, &tags(&[("shared", "")])));
+        assert!(tags_allowed(&filter, &tags(&[("shared", "anything")])));
+        assert!(!tags_allowed(&filter, &tags(&[("Shared", "x")])));
+        assert!(!tags_allowed(&filter, &HashMap::new()));
+        assert!(!tags_allowed(&[], &tags(&[("shared", "x")])));
+    }
+
+    #[test]
+    fn tag_filters_need_a_key() {
+        for ok in ["a", "a=b", "a=", "a=b=c"] {
+            assert!(validate_tag_filter(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "=b", " a", "a =b", "a\n=b"] {
+            assert!(validate_tag_filter(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn auth_methods_fit_their_backend_type() {
+        let azure = VaultAuthConfig::Azure(AzureKeyVaultAuth {
+            credentials: AzureCredentials::WorkloadIdentity(Default::default()),
+        });
+        let token = VaultAuthConfig::Token(VaultTokenAuth {
+            token: StoredSecret::default(),
+        });
+        assert!(azure.fits(BackendType::AzureKeyVault));
+        assert!(!azure.fits(BackendType::Vault));
+        assert!(token.fits(BackendType::OpenBao));
+        assert!(!token.fits(BackendType::AzureKeyVault));
+    }
+
+    /// Pins the stored form of the Azure sign-in, which lives in a JSON column.
+    #[test]
+    fn azure_auth_stored_form() {
+        let json = r#"{"method":"Azure","credentials":{"mode":"ServicePrincipal","tenant_id":"t","client_id":"c","client_secret":"s"}}"#;
+        let mut auth: VaultAuthConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_string(&auth).unwrap(), json);
+        assert_eq!(auth.secret().unwrap().stored_value(), "s");
+        auth.redact();
+        assert_eq!(auth.secret().unwrap().stored_value(), "");
     }
 
     #[test]
@@ -550,7 +814,6 @@ mod tests {
             "://vault-prod/secret/myapp",
             "secret://vault-prod",
             "secret://vault-prod/",
-            "secret://vault-prod/secret",
             "secret://vault-prod/secret/",
             "secret://vault-prod//myapp#password",
             "secret://vault-prod/secret//myapp#password",
@@ -562,7 +825,6 @@ mod tests {
             "secret://vault-prod/secret/my%2fapp#password",
             "secret://vault-prod/secret/myapp?version=1#password",
             "secret://vault-prod/secret/my\\app#password",
-            "secret://vault-prod/secret/myapp",
             "secret://vault-prod/secret/myapp#",
             "vault://vault-prod/secret/myapp",
         ] {
@@ -594,7 +856,12 @@ mod tests {
 
     #[test]
     fn display_round_trips() {
-        for raw in ["secret://vault-prod/kv/a/b#c", REFERENCE] {
+        for raw in [
+            "secret://vault-prod/kv/a/b#c",
+            REFERENCE,
+            "secret://kv/name",
+            "secret://kv/name/version",
+        ] {
             assert_eq!(SecretRef::from_str(raw).unwrap().to_string(), raw);
         }
     }
@@ -692,5 +959,38 @@ mod tests {
                 SecretError::BackendNotConfigured { .. }
             ))
         ));
+    }
+
+    #[test]
+    fn a_prefix_or_a_tag_admits_an_item() {
+        let tags = |kv: &[(&str, &str)]| {
+            kv.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<HashMap<_, _>>()
+        };
+        let paths = vec!["app-db".to_string()];
+        let team = vec!["team=a".to_string()];
+        assert!(item_allowed(&[], &[], "x", &tags(&[])));
+        assert!(item_allowed(&paths, &team, "app-db", &tags(&[])));
+        assert!(item_allowed(&paths, &team, "db", &tags(&[("team", "a")])));
+        assert!(!item_allowed(&paths, &team, "db", &tags(&[("team", "b")])));
+        assert!(!item_allowed(&paths, &[], "db", &tags(&[("team", "a")])));
+    }
+
+    #[test]
+    fn a_listing_stops_at_the_cap() {
+        let item = |n: usize| BackendItem {
+            name: format!("{n:04}"),
+            kind: ItemKind::Secret,
+            tags: HashMap::new(),
+            enabled: true,
+            allowed: true,
+        };
+        let mut listing = Listing::default();
+        assert!((0..MAX_LISTED).all(|n| listing.push(item(n))));
+        assert!(!listing.truncated);
+        assert!(!listing.push(item(MAX_LISTED)));
+        assert!(listing.truncated);
+        assert_eq!(listing.items.len(), MAX_LISTED);
     }
 }

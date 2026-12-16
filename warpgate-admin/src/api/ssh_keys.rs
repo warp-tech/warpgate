@@ -96,7 +96,7 @@ struct GenerateSSHClientKeyRequest {
 struct ImportSshClientKeyReferenceRequest {
     #[oai(validator(max_length = 255))]
     label: String,
-    /// A `secret://backend/mount/path#field` reference; the field must resolve to
+    /// A `secret://` reference that must resolve to
     /// a private key in OpenSSH or PKCS#8 PEM format.
     #[oai(validator(max_length = 1024))]
     reference: String,

@@ -224,7 +224,7 @@ pub struct SshTargetCertificateAuth {
     #[schemars(length(min = 1, max = 64), pattern(r"^[A-Za-z0-9._-]+$"))]
     pub backend: String,
 
-    /// Mount of the SSH secrets engine
+    /// Mount of the SSH secrets engine; unused by an Azure Key Vault backend
     #[serde(default = "_default_ssh_ca_mount")]
     #[oai(
         default = "_default_ssh_ca_mount",
@@ -233,7 +233,7 @@ pub struct SshTargetCertificateAuth {
     #[schemars(length(min = 1, max = 255), pattern(r"^[A-Za-z0-9_-]+$"))]
     pub mount: String,
 
-    /// Signing role
+    /// Signing role, or the name of the signing key in an Azure Key Vault
     #[oai(validator(min_length = 1, max_length = 255, pattern = r"^[A-Za-z0-9_-]+$"))]
     #[schemars(length(min = 1, max = 255), pattern(r"^[A-Za-z0-9_-]+$"))]
     pub role: String,
@@ -962,9 +962,8 @@ mod tests {
     fn reference() -> MaybeSecretRef {
         SecretRef {
             backend: "vault-prod".into(),
-            mount: "secret".into(),
-            path: "db".into(),
-            field: "password".into(),
+            path: "secret/db".into(),
+            field: Some("password".into()),
         }
         .into()
     }
