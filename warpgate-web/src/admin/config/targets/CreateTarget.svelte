@@ -6,11 +6,14 @@
         RdpTargetCompression,
         RdpTlsSecurity,
         SshCryptoLevel,
+        TagKind,
         type TargetGroup,
         type TargetOptions,
         TlsMode,
     } from 'admin/lib/api'
     import PermissionGate from 'admin/lib/PermissionGate.svelte'
+    import TagsEditor from 'admin/lib/TagsEditor.svelte'
+    import type { Tags } from 'admin/lib/tags'
     import { DEFAULT_PORTS } from 'admin/lib/targetAddress'
     import { stringifyError } from 'common/errors'
     import OnboardingHint from 'common/OnboardingHint.svelte'
@@ -26,10 +29,15 @@
 
     let error: string | null = $state(null)
     let name = $state('')
+    let tags: Tags | undefined = $state()
+    let tagsInvalid = $state(false)
     let groups: TargetGroup[] = $state([])
     let selectedGroupId: string | undefined = $state()
 
     async function create() {
+        if (tagsInvalid) {
+            return
+        }
         try {
             const options: TargetOptions | undefined = {
                 Ssh: {
@@ -126,6 +134,7 @@
                     name,
                     options,
                     groupId: selectedGroupId,
+                    tags,
                     requireApproval: false,
                     ticketRequestsDisabled: false,
                     ticketRequireApproval: false,
@@ -195,7 +204,17 @@
                     </FormGroup>
                 {/if}
 
-                <Button color="primary" type="submit">Create target</Button>
+                <div class="mb-3">
+                    <TagsEditor
+                        kind={TagKind.Target}
+                        bind:tags
+                        bind:invalid={tagsInvalid}
+                    />
+                </div>
+
+                <Button color="primary" type="submit" disabled={tagsInvalid}>
+                    Create target
+                </Button>
             </Form>
         </div>
     </div>

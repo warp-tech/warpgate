@@ -1,12 +1,16 @@
 <script lang="ts">
     import { Alert, Form, FormGroup } from '@sveltestrap/sveltestrap'
-    import { api } from 'admin/lib/api'
+    import { api, TagKind } from 'admin/lib/api'
+    import TagsEditor from 'admin/lib/TagsEditor.svelte'
+    import type { Tags } from 'admin/lib/tags'
     import AsyncButton from 'common/AsyncButton.svelte'
     import { stringifyError } from 'common/errors'
     import { replace } from 'svelte-spa-router'
 
     let error: string | null = $state(null)
     let name = $state('')
+    let tags: Tags | undefined = $state()
+    let tagsInvalid = $state(false)
 
     async function create() {
         try {
@@ -14,6 +18,7 @@
                 roleDataRequest: {
                     name,
                     isDefault: false,
+                    tags,
                 },
             })
             replace(`/manage/access-roles/${role.id}`)
@@ -44,7 +49,15 @@
                 >
             </FormGroup>
 
-            <AsyncButton color="primary" click={create}>
+            <div class="mb-3">
+                <TagsEditor
+                    kind={TagKind.Role}
+                    bind:tags
+                    bind:invalid={tagsInvalid}
+                />
+            </div>
+
+            <AsyncButton color="primary" click={create} disabled={tagsInvalid}>
                 Create role
             </AsyncButton>
         </Form>

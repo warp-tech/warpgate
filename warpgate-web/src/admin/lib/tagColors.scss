@@ -1,0 +1,72 @@
+// A tag is drawn with one of 48 variants that differ by color only: 16 hues,
+// 22.5 degrees apart on the OKLCH wheel, in 3 steps of the same soft tint. The
+// lightness and chroma of each step are fixed per theme so that the text, and
+// the dimmed key of a tag, stay above 4.5:1.
+//
+// --tag-bg, --tag-fg and --tag-border draw a badge, --tag-swatch is the plain
+// hue, for dots.
+
+@for $i from 0 through 15 {
+    .tag-hue-#{$i} {
+        --tag-h: #{20 + $i * 22.5};
+    }
+}
+
+[class*="tag-step-"] {
+    --tag-fg: light-dark(
+        oklch(0.2 0.07 var(--tag-h)),
+        oklch(0.95 0.07 var(--tag-h))
+    );
+    --tag-swatch: light-dark(
+        oklch(0.66 0.17 var(--tag-h)),
+        oklch(0.72 0.15 var(--tag-h))
+    );
+}
+
+.tag-step-0 {
+    --tag-bg: light-dark(
+        oklch(0.8 0.07 var(--tag-h)),
+        oklch(0.33 0.06 var(--tag-h))
+    );
+    --tag-border: light-dark(
+        oklch(0.7 0.09 var(--tag-h)),
+        oklch(0.45 0.08 var(--tag-h))
+    );
+}
+
+.tag-step-1 {
+    --tag-bg: light-dark(
+        oklch(0.85 0.05 var(--tag-h)),
+        oklch(0.39 0.06 var(--tag-h))
+    );
+    --tag-border: light-dark(
+        oklch(0.75 0.07 var(--tag-h)),
+        oklch(0.51 0.08 var(--tag-h))
+    );
+}
+
+.tag-step-2 {
+    --tag-bg: light-dark(
+        oklch(0.9 0.05 var(--tag-h)),
+        oklch(0.45 0.06 var(--tag-h))
+    );
+    --tag-border: light-dark(
+        oklch(0.8 0.07 var(--tag-h)),
+        oklch(0.57 0.08 var(--tag-h))
+    );
+}
+
+// A tag without a value
+.tag-hue-neutral {
+    --tag-swatch: var(--bs-secondary);
+    --tag-bg: color-mix(in srgb, var(--bs-secondary) 22%, var(--bs-body-bg));
+    --tag-fg: oklch(
+        from color-mix(in srgb, var(--bs-secondary) 25%, var(--bs-body-color))
+            calc(l + (l - 0.65) * 1.2) c h
+    );
+    --tag-border: color-mix(
+        in srgb,
+        var(--bs-secondary) 70%,
+        var(--bs-body-bg)
+    );
+}

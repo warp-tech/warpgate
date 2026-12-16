@@ -9,11 +9,13 @@
         ModalFooter,
         ModalHeader,
     } from '@sveltestrap/sveltestrap'
+
     import {
         api,
         PostQuantumTargetProtocol,
         type Role,
         SshCryptoLevel,
+        TagKind,
         type Target,
         type TargetGroup,
     } from 'admin/lib/api'
@@ -23,6 +25,7 @@
     import Section from 'admin/lib/Section.svelte'
     import SectionedForm from 'admin/lib/SectionedForm.svelte'
     import { adminPermissions } from 'admin/lib/store'
+    import TagsEditor from 'admin/lib/TagsEditor.svelte'
     import AsyncButton from 'common/AsyncButton.svelte'
     import ConnectionInstructions from 'common/ConnectionInstructions.svelte'
     import DurationInput from 'common/DurationInput.svelte'
@@ -80,6 +83,8 @@
         roleIsAllowed = Object.fromEntries(allowedRoles.map(r => [r.id, true]))
         return allRoles
     }
+
+    let tagsInvalid = $state(false)
 
     async function update() {
         if (!target) return
@@ -277,6 +282,12 @@
                             <FormGroup floating label="Description">
                                 <Input bind:value={target.description} />
                             </FormGroup>
+
+                            <TagsEditor
+                                kind={TagKind.Target}
+                                bind:tags={target.tags}
+                                bind:invalid={tagsInvalid}
+                            />
                         </Section>
 
                         {#if target.options.kind === 'Ssh'}
@@ -744,7 +755,9 @@
     <AsyncButton
         color="primary"
         click={update}
-        disabled={!$adminPermissions.targetsEdit || !!target?.provider}
+        disabled={!$adminPermissions.targetsEdit ||
+            !!target?.provider ||
+            tagsInvalid}
     >
         Update configuration
     </AsyncButton>

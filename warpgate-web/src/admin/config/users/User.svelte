@@ -5,6 +5,7 @@
         faUnlink,
         faWrench,
     } from '@fortawesome/free-solid-svg-icons'
+
     import {
         Alert,
         Button,
@@ -24,12 +25,14 @@
         type AdminRole,
         api,
         type Role,
+        TagKind,
         type User,
         type UserRoleAssignmentResponse,
     } from 'admin/lib/api'
     import Section from 'admin/lib/Section.svelte'
     import SectionedForm from 'admin/lib/SectionedForm.svelte'
     import { adminPermissions } from 'admin/lib/store'
+    import TagsEditor from 'admin/lib/TagsEditor.svelte'
     import AsyncButton from 'common/AsyncButton.svelte'
     import { stringifyError } from 'common/errors'
     import { toLocalISO } from 'common/helpers'
@@ -131,6 +134,8 @@
             allowedAdmins.map(r => [r.id, true]),
         )
     }
+
+    let tagsInvalid = $state(false)
 
     async function update() {
         if (!user) {
@@ -374,6 +379,12 @@
                     <FormGroup floating label="Description">
                         <Input bind:value={user.description} />
                     </FormGroup>
+
+                    <TagsEditor
+                        kind={TagKind.User}
+                        bind:tags={user.tags}
+                        bind:invalid={tagsInvalid}
+                    />
                 </Section>
 
                 {#if $adminPermissions.usersEdit && user.credentialPolicy}
@@ -577,7 +588,7 @@
                 <AsyncButton
                     color="primary"
                     click={update}
-                    disabled={!$adminPermissions.usersEdit}
+                    disabled={!$adminPermissions.usersEdit || tagsInvalid}
                 >
                     Update
                 </AsyncButton>

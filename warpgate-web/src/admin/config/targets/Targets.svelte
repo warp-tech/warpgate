@@ -8,8 +8,13 @@
         DropdownToggle,
         Tooltip,
     } from '@sveltestrap/sveltestrap'
-    import { api, type Target, type TargetGroup } from 'admin/lib/api'
+    import { api, TagKind, type Target, type TargetGroup } from 'admin/lib/api'
     import ManagedIcon from 'admin/lib/ManagedIcon.svelte'
+    import TagBadges from 'admin/lib/TagBadges.svelte'
+    import TagFilter from 'admin/lib/TagFilter.svelte'
+    import TagFilterBadges from 'admin/lib/TagFilterBadges.svelte'
+    import { loadTagIndex } from 'admin/lib/tagIndex'
+    import { tagQuery } from 'admin/lib/tags'
     import { targetAddress } from 'admin/lib/targetAddress'
     import CollapsibleGroupHeader from 'common/CollapsibleGroupHeader.svelte'
     import EmptyState from 'common/EmptyState.svelte'
@@ -49,6 +54,7 @@
 
     const columns: Column<Target>[] = [
         { id: 'name', cell: nameCell },
+        { id: 'tags', label: 'Tags', cell: tagsCell },
         {
             id: 'requiresAdminApproval',
             label: 'Requires admin approval',
@@ -88,6 +94,7 @@
                 api.getTargets({
                     search: options.search,
                     groupId: selectedGroup?.id,
+                    tag: tagQuery(tagFilters),
                 }),
             ]),
         ).pipe(
@@ -107,6 +114,18 @@
         )
     }
 
+    let tagFilters: string[] = $state([])
+
+    // Colors the tags of every object, whichever the filters show
+    loadTagIndex(TagKind.Target)
+    let search = $state('')
+
+    function addTagFilter(text: string) {
+        if (!tagFilters.includes(text)) {
+            tagFilters = [...tagFilters, text]
+        }
+    }
+
     function groupInfoFromTarget(target: Target) {
         return resolveGroup(groups.find(g => g.id === target.groupId))
     }
@@ -114,6 +133,16 @@
 
 {#snippet nameCell(target: Target)}
     <strong>{target.name}</strong>
+{/snippet}
+
+{#snippet tagsCell(target: Target)}
+    {#if Object.keys(target.tags).length}
+        <TagBadges
+            tags={target.tags}
+            onselect={addTagFilter}
+            width="min(20rem, 40vw)"
+        />
+    {/if}
 {/snippet}
 
 {#snippet addressCell(target: Target)}
@@ -188,16 +217,25 @@
         <Alert color="danger">{error}</Alert>
     {/if}
 
-    {#key selectedGroup}
+    {#key selectedGroup?.id}
         <ItemList
             load={getTargets}
             {columns}
             storageKey="admin-targets"
             showSearch={true}
+            filtered={tagFilters.length > 0}
+            bind:filter={search}
+            reloadOn={tagFilters.join()}
             groupObject={groupInfoFromTarget}
             groupKey={group => group.id}
             virtual
         >
+            {#snippet searchAddon()}
+                <TagFilter kind={TagKind.Target} bind:filters={tagFilters} />
+            {/snippet}
+            {#snippet belowSearch()}
+                <TagFilterBadges bind:filters={tagFilters} />
+            {/snippet}
             {#snippet header(_items, groupControls, columnControls)}
                 <ListOverflowMenu {groupControls} {columnControls} />
             {/snippet}
