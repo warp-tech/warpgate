@@ -18,7 +18,7 @@ def setup_user_and_target(
     wg,
     wg_c_ed25519_pubkey,
     otp_key_base64,
-    ssh_policy=("PublicKey", "Totp"),
+    ssh_policy=(("PublicKey", "Totp"),),
 ):
     """A user with a public key and a one-time password who needs
     `ssh_policy` to log in, and an SSH target they may use"""
@@ -52,7 +52,7 @@ def setup_user_and_target(
             sdk.UserDataRequest(
                 username=user.username,
                 credential_policy=sdk.UserRequireCredentialsPolicy(
-                    ssh=list(ssh_policy),
+                    ssh=[list(combo) for combo in ssh_policy],
                 ),
             ),
         )
@@ -178,7 +178,7 @@ class Test:
             shared_wg,
             wg_c_ed25519_pubkey,
             otp_key_base64,
-            ssh_policy=["Totp"],
+            ssh_policy=[["Totp"]],
         )
         url = f"https://localhost:{shared_wg.http_port}"
         username = f"{user.username}:{ssh_target.name}"
