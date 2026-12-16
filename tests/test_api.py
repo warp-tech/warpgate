@@ -376,6 +376,28 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={404},
     ),
     AdminApiTestCase(
+        id="preview_secret_backend",
+        permission="config_edit",
+        call=lambda api, r: api.preview_secret_backend_with_http_info(
+            sdk.PreviewRequest(id=str(uuid4()))
+        ),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
+        id="list_secret_backend_items",
+        permission="targets_edit",
+        call=lambda api, r: api.list_secret_backend_items_with_http_info(str(uuid4())),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
+        id="get_secret_backend_item_details",
+        permission="targets_edit",
+        call=lambda api, r: api.get_secret_backend_item_details_with_http_info(
+            str(uuid4()), "item"
+        ),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
         id="test_secret_resolve",
         permission="targets_edit",
         call=lambda api, r: api.test_secret_resolve_with_http_info(
