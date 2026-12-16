@@ -185,7 +185,7 @@ pub(crate) mod tests {
     use sea_orm::{Database, DatabaseConnection, EntityTrait};
     use serde_json::json;
     use uuid::Uuid;
-    use warpgate_common::{ProviderId, TargetId};
+    use warpgate_common::{ProviderId, Tags, TargetId};
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
     use warpgate_db_entities::{Target, TargetRoleAssignment};
     use warpgate_db_migrations::migrate_database;
@@ -204,6 +204,7 @@ pub(crate) mod tests {
 
     pub(crate) fn target(name: &str, options: serde_json::Value) -> TargetDataRequest {
         TargetDataRequest {
+            tags: None,
             name: name.into(),
             description: None,
             options: serde_json::from_value(options).unwrap(),
@@ -223,6 +224,7 @@ pub(crate) mod tests {
 
     fn role(name: &str, is_default: Option<bool>) -> RoleDataRequest {
         RoleDataRequest {
+            tags: None,
             name: name.into(),
             description: None,
             is_default,
@@ -310,6 +312,45 @@ pub(crate) mod tests {
         assert_eq!(assignments(&db).await, 0);
         let result = targets::remove_role(&db, Actor::Admin, web.id, dba.id).await;
         assert!(matches!(result, Err(ResourceError::NotFound)));
+    }
+
+    #[tokio::test]
+    async fn tags_are_stored_and_an_omitted_field_keeps_them() {
+        let db = db().await;
+        let tags = Tags::parse(["env:prod", "pci"]).unwrap();
+
+        let mut web = ssh("web");
+        web.tags = Some(tags.clone());
+        let web = targets::create(&db, Actor::Admin, &web)
+            .await
+            .unwrap()
+            .skip_audit();
+        assert_eq!(web.tags, tags);
+        let web = targets::update(&db, Actor::Admin, web.id, &ssh("web"))
+            .await
+            .unwrap()
+            .skip_audit();
+        assert_eq!(web.tags, tags);
+
+        let mut dba = role("dba", None);
+        dba.tags = Some(tags.clone());
+        let dba = roles::create(&db, Actor::Admin, &dba)
+            .await
+            .unwrap()
+            .skip_audit();
+        assert_eq!(dba.tags, tags);
+        let mut cleared = role("dba", None);
+        cleared.tags = Some(Tags::default());
+        let dba = roles::update(&db, Actor::Admin, dba.id, &role("dba", None))
+            .await
+            .unwrap()
+            .skip_audit();
+        assert_eq!(dba.tags, tags);
+        let dba = roles::update(&db, Actor::Admin, dba.id, &cleared)
+            .await
+            .unwrap()
+            .skip_audit();
+        assert!(dba.tags.is_empty());
     }
 
     #[tokio::test]

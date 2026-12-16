@@ -6,7 +6,7 @@ use poem_openapi::{Enum, Object};
 use sea_orm::entity::prelude::*;
 use serde::Serialize;
 use warpgate_common::fuzzy::fuzzy_rank;
-use warpgate_common::{ProviderId, Target, TargetOptions};
+use warpgate_common::{ProviderId, Tags, Target, TargetOptions};
 
 use crate::TargetGroup;
 
@@ -62,6 +62,8 @@ pub struct Model {
     pub ticket_max_uses: Option<i16>,
     pub require_approval: bool,
     pub provider: Option<ProviderId>,
+    #[sea_orm(column_type = "Json")]
+    pub tags: Tags,
 }
 
 impl Related<super::Role::Entity> for Entity {
@@ -111,6 +113,7 @@ impl TryFrom<Model> for Target {
             ticket_max_uses: model.ticket_max_uses,
             provider: model.provider,
             require_approval: model.require_approval,
+            tags: model.tags,
         })
     }
 }

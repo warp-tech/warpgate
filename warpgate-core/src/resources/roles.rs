@@ -4,7 +4,7 @@ use sea_orm::{
     TransactionSession, TransactionTrait,
 };
 use uuid::Uuid;
-use warpgate_common::{RoleId, RowId, WarpgateError};
+use warpgate_common::{RoleId, RowId, Tags, WarpgateError};
 use warpgate_db_entities::{Role, TargetRoleAssignment, UserRoleAssignment, begin_write};
 use warpgate_resources::{Comparable, ComparableValues, ResourceKind, RoleSpec, Row};
 
@@ -24,6 +24,7 @@ pub struct RoleDataRequest {
     pub name: String,
     pub description: Option<String>,
     pub is_default: Option<bool>,
+    pub tags: Option<Tags>,
 }
 
 fn set_data(model: &mut Role::ActiveModel, data: &RoleDataRequest) {
@@ -31,6 +32,9 @@ fn set_data(model: &mut Role::ActiveModel, data: &RoleDataRequest) {
     model.description = Set(data.description.clone().unwrap_or_default());
     if let Some(is_default) = data.is_default {
         model.is_default = Set(is_default);
+    }
+    if let Some(tags) = &data.tags {
+        model.tags = Set(tags.clone());
     }
 }
 
@@ -42,6 +46,7 @@ pub(super) fn row(role: Role::Model) -> Row<RoleSpec> {
         live: RoleSpec {
             description: role.description,
             is_default: role.is_default,
+            tags: role.tags,
         },
     }
 }
@@ -73,6 +78,7 @@ pub async fn create<C: ConnectionTrait>(
         id: Set(RoleId(Uuid::new_v4())),
         is_default: Set(false),
         provider: Set(actor.provider_id()),
+        tags: Set(Tags::default()),
         ..Default::default()
     };
     set_data(&mut model, data);

@@ -312,6 +312,7 @@ mod tests {
 
     fn target(external_host: Option<&str>) -> Target {
         Target {
+            tags: Default::default(),
             id: warpgate_common::TargetId(uuid::Uuid::new_v4()),
             name: "t".into(),
             description: String::new(),

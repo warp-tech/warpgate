@@ -1,7 +1,7 @@
 use sea_orm::prelude::Expr;
 use sea_orm::sea_query::{Alias, ExprTrait, Func, IntoCondition, SimpleExpr};
 use sea_orm::{ColumnTrait, Condition, DbBackend, EntityTrait, ModelTrait};
-use warpgate_common::{AdminPermission, AdminPermissionSet, WarpgateError};
+use warpgate_common::{AdminPermission, AdminPermissionSet, TagFilter, WarpgateError};
 pub use warpgate_common_http::RequestAuthorization;
 pub use warpgate_core::db::is_unique_violation;
 use warpgate_core::logging::{AuditEvent, CredentialChange, CredentialChangedVia};
@@ -104,6 +104,12 @@ pub async fn require_cluster_or_admin_permission(
         return Ok(());
     }
     require_admin_permission(ctx, Some(permission)).await
+}
+
+/// The tag query parameters of a list endpoint
+pub fn tag_filter(tags: Option<&[String]>) -> Result<TagFilter, WarpgateError> {
+    TagFilter::parse(tags.unwrap_or_default().iter().map(String::as_str))
+        .map_err(WarpgateError::InvalidRequest)
 }
 
 pub fn case_insensitive_search<C, I>(search: &str, columns: I) -> impl IntoCondition

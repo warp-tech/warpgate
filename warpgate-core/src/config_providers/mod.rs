@@ -492,6 +492,7 @@ mod tests {
 
     fn http_target() -> Target {
         Target {
+            tags: Default::default(),
             id: TargetId(Uuid::new_v4()),
             name: "web".into(),
             description: String::new(),
@@ -773,6 +774,7 @@ mod tests {
 
         let role_id = RoleId(Uuid::new_v4());
         e::Role::Entity::insert(e::Role::ActiveModel {
+            tags: Set(Default::default()),
             id: Set(role_id),
             name: Set("ops".into()),
             description: Set(String::new()),

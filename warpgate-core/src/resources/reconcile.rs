@@ -377,11 +377,13 @@ impl<C: ConnectionTrait> Write<'_, C> {
         let RoleSpec {
             description,
             is_default,
+            tags,
         } = &manifest.spec;
         let data = RoleDataRequest {
             name: manifest.metadata.name.clone(),
             description: Some(description.clone()),
             is_default: Some(*is_default),
+            tags: Some(tags.clone()),
         };
         self.save::<RoleSpec>(data).await
     }
@@ -673,6 +675,7 @@ mod tests {
             &db,
             Actor::Admin,
             &RoleDataRequest {
+                tags: None,
                 name: "legacy".into(),
                 description: Some("by hand".into()),
                 is_default: None,
@@ -717,6 +720,7 @@ mod tests {
             &db,
             Actor::Admin,
             &RoleDataRequest {
+                tags: None,
                 name: "Admins".into(),
                 description: None,
                 is_default: None,
@@ -759,6 +763,7 @@ mod tests {
                 &db,
                 Actor::Admin,
                 &RoleDataRequest {
+                    tags: None,
                     name: name.into(),
                     description: None,
                     is_default: None,
@@ -878,6 +883,7 @@ mod tests {
             &db,
             Actor::Admin,
             &RoleDataRequest {
+                tags: None,
                 name: "ops".into(),
                 description: None,
                 is_default: None,

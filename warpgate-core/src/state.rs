@@ -400,6 +400,7 @@ mod tests {
 
     fn target() -> Target {
         Target {
+            tags: Default::default(),
             id: TargetId(Uuid::new_v4()),
             name: "web".into(),
             description: String::new(),

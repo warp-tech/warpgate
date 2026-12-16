@@ -14,7 +14,7 @@ use warpgate_db_entities::{Role, Target, User};
 
 use super::AdminContext;
 use super::targets::maybe_redacted_target;
-use crate::api::common::{audited, case_insensitive_search};
+use crate::api::common::{audited, case_insensitive_search, tag_filter};
 
 #[derive(ApiResponse)]
 enum GetRolesResponse {
@@ -39,6 +39,7 @@ impl ListApi {
         &self,
         admin: AdminContext,
         search: Query<Option<String>>,
+        tag: Query<Option<Vec<String>>>,
     ) -> Result<GetRolesResponse, WarpgateError> {
         // listing roles is allowed for any administrator
         let db = &admin.services().db;
@@ -49,10 +50,15 @@ impl ListApi {
             roles = roles.filter(case_insensitive_search(search, [Role::Column::Name]));
         }
 
+        let tag_filter = tag_filter(tag.as_deref())?;
         let roles = roles.all(db).await?;
 
         Ok(GetRolesResponse::Ok(Json(
-            roles.into_iter().map(Into::into).collect(),
+            roles
+                .into_iter()
+                .filter(|role| tag_filter.matches(&role.tags))
+                .map(Into::into)
+                .collect(),
         )))
     }
 

@@ -88,7 +88,7 @@ mod tests {
     use sea_orm::DatabaseConnection;
     use serde_json::json;
     use uuid::Uuid;
-    use warpgate_common::{SshHostKeyKind, StoredSecret};
+    use warpgate_common::{SshHostKeyKind, StoredSecret, Tags};
     use warpgate_db_entities::ProviderSync::PlanAction;
     use warpgate_gitops::plan::Change;
     use warpgate_gitops::validate::check_files;
@@ -121,6 +121,7 @@ mod tests {
                     name: name.into(),
                     description: None,
                     is_default: None,
+                    tags: Some(Tags::parse(["env:prod", "pci"]).unwrap()),
                 },
             )
             .await
@@ -130,6 +131,7 @@ mod tests {
 
         let yaml = unmanaged(&db).await.unwrap();
         assert!(yaml.contains("# yaml-language-server: $schema="));
+        assert!(yaml.contains("env: prod"), "{yaml}");
         assert_eq!(planned(&db, yaml).await, [PlanAction::Adopt]);
     }
 

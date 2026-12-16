@@ -19,8 +19,8 @@ use super::defaults::{
 };
 use crate::secrets::{MaybeSecretRef, SecretRef, StoredSecrets};
 use crate::{
-    PostQuantumPolicy, Protocol, ProviderId, Secret, SshClientKeyId, StoredSecret, TargetGroupId,
-    TargetId,
+    PostQuantumPolicy, Protocol, ProviderId, Secret, SshClientKeyId, StoredSecret, Tags,
+    TargetGroupId, TargetId,
 };
 
 macro_rules! openapi_object_via {
@@ -674,6 +674,8 @@ pub struct Target {
     pub ticket_max_uses: Option<i16>,
     #[serde(default)]
     pub provider: Option<ProviderId>,
+    #[serde(default)]
+    pub tags: Tags,
 }
 
 // The admin API's request body for creating or updating a target. GitOps
@@ -693,6 +695,8 @@ pub struct TargetDataRequest {
     pub require_approval: bool,
     #[oai(validator(minimum(value = "1")))]
     pub ticket_max_uses: Option<i16>,
+    /// Left unchanged on update when omitted
+    pub tags: Option<Tags>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Union, JsonSchema)]

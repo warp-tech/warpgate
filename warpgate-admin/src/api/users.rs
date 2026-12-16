@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::{
-    AdminPermission, AdminRole as AdminRoleConfig, RoleId, User as UserConfig, UserId,
+    AdminPermission, AdminRole as AdminRoleConfig, RoleId, Tags, User as UserConfig, UserId,
     UserRequireCredentialsPolicy, WarpgateError,
 };
 use warpgate_common_http::errors::{bad_request, invalid_field};
@@ -18,12 +18,13 @@ use warpgate_core::resources::audit;
 use warpgate_db_entities::{AdminRole, Role, User, UserAdminRoleAssignment, UserRoleAssignment};
 
 use super::{AdminContext, guard_user_mutation};
-use crate::api::common::case_insensitive_search;
+use crate::api::common::{case_insensitive_search, tag_filter};
 
 #[derive(Object)]
 struct CreateUserRequest {
     username: String,
     description: Option<String>,
+    tags: Option<Tags>,
 }
 
 #[derive(Object)]
@@ -33,6 +34,7 @@ struct UserDataRequest {
     description: Option<String>,
     rate_limit_bytes_per_second: Option<u32>,
     allowed_ip_ranges: Option<Vec<String>>,
+    tags: Option<Tags>,
 }
 
 #[derive(ApiResponse)]
@@ -60,6 +62,7 @@ impl ListApi {
         &self,
         admin: AdminContext,
         search: poem_openapi::param::Query<Option<String>>,
+        tag: poem_openapi::param::Query<Option<Vec<String>>>,
     ) -> Result<GetUsersResponse, WarpgateError> {
         let db = &admin.services().db;
 
@@ -71,10 +74,14 @@ impl ListApi {
 
         let users = users.all(db).await.map_err(WarpgateError::from)?;
 
+        let tag_filter = tag_filter(tag.as_deref())?;
         let users: Vec<UserConfig> = users
             .into_iter()
             .map(UserConfig::try_from)
-            .collect::<Result<Vec<UserConfig>, _>>()?;
+            .collect::<Result<Vec<UserConfig>, _>>()?
+            .into_iter()
+            .filter(|user| tag_filter.matches(&user.tags))
+            .collect();
 
         Ok(GetUsersResponse::Ok(Json(users)))
     }
@@ -117,6 +124,7 @@ impl ListApi {
             ldap_server_id: Set(None),
             ldap_object_uuid: Set(None),
             allowed_ip_ranges: Set(serde_json::Value::Null),
+            tags: Set(body.tags.clone().unwrap_or_default()),
             ..Default::default()
         };
 
@@ -306,6 +314,9 @@ impl DetailApi {
         model.credential_policy = Set(credential_policy);
         model.rate_limit_bytes_per_second = Set(body.rate_limit_bytes_per_second.map(i64::from));
         model.allowed_ip_ranges = Set(allowed_ip_ranges);
+        if let Some(tags) = &body.tags {
+            model.tags = Set(tags.clone());
+        }
         let updated = model.update(db).await?;
         audit::updated(db, admin.changed_by(), &user, &updated).await;
 

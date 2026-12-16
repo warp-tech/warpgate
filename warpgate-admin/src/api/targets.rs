@@ -14,7 +14,7 @@ use warpgate_db_entities::Target::fuzzy_filter_targets;
 use warpgate_db_entities::{KnownHost, Role, Target, TargetGroup};
 
 use super::AdminContext;
-use super::common::audited;
+use super::common::{audited, tag_filter};
 
 pub fn maybe_redacted_target(
     admin: &AdminContext,
@@ -53,6 +53,7 @@ impl ListApi {
         admin: AdminContext,
         search: Query<Option<String>>,
         group_id: Query<Option<TargetGroupId>>,
+        tag: Query<Option<Vec<String>>>,
     ) -> Result<GetTargetsResponse, WarpgateError> {
         let db = &admin.services().db;
 
@@ -63,7 +64,14 @@ impl ListApi {
             targets = targets.filter(Target::Column::GroupId.eq(group_id));
         }
 
-        let all_targets = targets.all(db).await.map_err(WarpgateError::from)?;
+        let tag_filter = tag_filter(tag.as_deref())?;
+        let all_targets: Vec<Target::Model> = targets
+            .all(db)
+            .await
+            .map_err(WarpgateError::from)?
+            .into_iter()
+            .filter(|target| tag_filter.matches(&target.tags))
+            .collect();
 
         let targets =
             fuzzy_filter_targets(&all_targets, &groups, search.as_deref().unwrap_or_default());
