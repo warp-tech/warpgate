@@ -15,6 +15,12 @@ is what CI does.
     WARPGATE_AZURE_TEST_CLIENT_ID
     WARPGATE_AZURE_TEST_CLIENT_SECRET
 
+    # for the SSH certificate test: a host whose sshd trusts the signing key
+    # as a user CA, the account to log in as, and the key's name in the vault
+    WARPGATE_AZURE_TEST_SSH_HOST
+    WARPGATE_AZURE_TEST_SSH_USER
+    WARPGATE_AZURE_TEST_SSH_CA_KEY
+
 `tests/azure-keyvault-e2e.sh` provisions all of this against a temporary
 resource group and removes it afterwards.
 """
@@ -37,6 +43,9 @@ JSON_SECRET = os.environ.get("WARPGATE_AZURE_TEST_JSON_SECRET")
 TENANT_ID = os.environ.get("WARPGATE_AZURE_TEST_TENANT_ID")
 CLIENT_ID = os.environ.get("WARPGATE_AZURE_TEST_CLIENT_ID")
 CLIENT_SECRET = os.environ.get("WARPGATE_AZURE_TEST_CLIENT_SECRET")
+SSH_HOST = os.environ.get("WARPGATE_AZURE_TEST_SSH_HOST")
+SSH_USER = os.environ.get("WARPGATE_AZURE_TEST_SSH_USER")
+SSH_CA_KEY = os.environ.get("WARPGATE_AZURE_TEST_SSH_CA_KEY")
 
 pytestmark = pytest.mark.skipif(
     not (VAULT_URL and SECRET_NAME),
@@ -190,6 +199,71 @@ class TestSecretBackendAzureKeyVault:
                                 sdk.SSHTargetAuthSshTargetPasswordAuth(
                                     kind="Password",
                                     password=f"secret://{BACKEND}/{SECRET_NAME}",
+                                )
+                            ),
+                        )
+                    ),
+                )
+            )
+            api.add_target_role(target.id, role.id)
+
+        ssh_client = processes.start_ssh_client(
+            f"{user.username}:{target.name}@localhost",
+            "-p",
+            str(wg.ssh_port),
+            "-i",
+            "/dev/null",
+            "-o",
+            "PreferredAuthentications=password",
+            "echo",
+            "hello",
+            password="123",
+        )
+        output = ssh_client.communicate(timeout=timeout)[0]
+        assert b"hello" in output
+        assert ssh_client.returncode == 0
+
+    @pytest.mark.skipif(
+        not (SSH_HOST and SSH_USER and SSH_CA_KEY),
+        reason="needs a host that trusts the vault's signing key as a user CA",
+    )
+    def test_ssh_target_certificate_signed_by_key_vault(
+        self, processes: ProcessManager, timeout
+    ):
+        wg = processes.start_wg()
+        wait_port(wg.http_port, for_process=wg.process, recv=False)
+        wait_port(wg.ssh_port, for_process=wg.process)
+        url = f"https://localhost:{wg.http_port}"
+        backend = {**_backend("ServicePrincipal")}
+        backend["allowed_paths"] = [SSH_CA_KEY]
+        response = _api(url, "POST", "/secret-backends", json=backend)
+        assert response.status_code == 201, response.text
+
+        with admin_client(url) as api:
+            role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
+            user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
+            api.create_password_credential(
+                user.id, sdk.NewPasswordCredential(password="123")
+            )
+            api.add_user_role(user.id, role.id)
+            target = api.create_target(
+                sdk.TargetDataRequest(
+                    name=f"ssh-{uuid4()}",
+                    require_approval=False,
+                    ticket_requests_disabled=False,
+                    ticket_require_approval=False,
+                    options=sdk.TargetOptions(
+                        sdk.TargetOptionsTargetSSHOptions(
+                            kind="Ssh",
+                            allow_insecure_algos=False,
+                            host=SSH_HOST,
+                            port=22,
+                            username=SSH_USER,
+                            auth=sdk.SSHTargetAuth(
+                                sdk.SSHTargetAuthSshTargetCertificateAuth(
+                                    kind="Certificate",
+                                    backend=BACKEND,
+                                    role=SSH_CA_KEY,
                                 )
                             ),
                         )

@@ -14,8 +14,15 @@
 # created, the service principal is granted Crypto User, and a certificate is
 # signed with it and read back with ssh-keygen -L.
 #
+# SSH_E2E=1 goes one step further: a small Linux VM is created in the same
+# resource group, trusts the vault's signing key as a user CA, and a Warpgate
+# SSH target signs its login certificate with that key. The VM's sshd log must
+# then show a login accepted on the strength of the CA. The VM is removed with
+# the resource group.
+#
 # Usage:   SUBSCRIPTION=<name or id> tests/azure-keyvault-e2e.sh [pytest args...]
 #          KEEP=1 ... tests/azure-keyvault-e2e.sh   # leave the resources up
+#          SSH_E2E=1 ... tests/azure-keyvault-e2e.sh # add the VM and SSH step   # leave the resources up
 #
 set -euo pipefail
 
@@ -32,6 +39,12 @@ SECRET_NAME="wg-ssh-password"
 OTHER_SECRET="wg-not-allowed"
 JSON_SECRET="wg-db"
 KEEP="${KEEP:-0}"
+SSH_E2E="${SSH_E2E:-0}"
+VM_NAME="wg-kv-e2e-vm"
+VM_SIZE="${VM_SIZE:-Standard_B1s}"
+VM_USER="wgadmin"
+CA_KEY="wg-ssh-ca"
+SSH_TMP=""
 
 SP_APP_ID=""
 VAULT_CREATED=0
@@ -48,6 +61,10 @@ cleanup() {
     fi
     echo
     echo "==> Tearing down"
+    if [ -n "$SSH_TMP" ]; then
+        rm -f "${SSH_TMP:?}"/*
+        rmdir "$SSH_TMP"
+    fi
     # Best-effort: a failure here must not mask the test's own exit status.
     if [ -n "$SP_APP_ID" ]; then
         az ad sp delete --id "$SP_APP_ID" 2>/dev/null \
@@ -154,6 +171,57 @@ az keyvault key create --vault-name "$VAULT" --name wgtest-key --kty EC --curve 
 az keyvault key create --vault-name "$VAULT" --name wgtest-key-plain --kty EC --curve P-256 \
     --ops sign verify -o none
 
+VM_IP=""
+if [ "$SSH_E2E" = "1" ]; then
+    echo "==> Creating the signing key $CA_KEY"
+    az keyvault key create --vault-name "$VAULT" --name "$CA_KEY" --kty EC --curve P-256 \
+        --ops sign verify -o none
+    SSH_TMP="$(mktemp -d)"
+    # The CA's public half, in the one-line form sshd reads.
+    az keyvault key download --vault-name "$VAULT" --name "$CA_KEY" --encoding PEM \
+        --file "$SSH_TMP/ca.pem"
+    ssh-keygen -i -m PKCS8 -f "$SSH_TMP/ca.pem" > "$SSH_TMP/ca.pub"
+    ssh-keygen -lf "$SSH_TMP/ca.pub"
+
+    echo "==> Creating the VM $VM_NAME"
+    # Only this machine may reach port 22. The VM's own key is a throwaway:
+    # logins in the test use certificates, not this key.
+    ssh-keygen -q -t ed25519 -N "" -f "$SSH_TMP/vm_key"
+    az network nsg create --resource-group "$RG" --name "$VM_NAME-nsg" -o none
+    az network nsg rule create --resource-group "$RG" --nsg-name "$VM_NAME-nsg" \
+        --name ssh-from-here --priority 100 --access Allow --protocol Tcp \
+        --destination-port-ranges 22 --source-address-prefixes "$MY_IP/32" -o none
+    VM_IP="$(az vm create --resource-group "$RG" --name "$VM_NAME" --location "$LOCATION" \
+        --image Ubuntu2204 --size "$VM_SIZE" --admin-username "$VM_USER" \
+        --authentication-type ssh --ssh-key-values "$SSH_TMP/vm_key.pub" \
+        --nsg "$VM_NAME-nsg" --public-ip-sku Standard \
+        --tags purpose=warpgate-kv-e2e ephemeral=true \
+        --query publicIpAddress -o tsv)"
+
+    echo "==> Trusting the vault key as a user CA on the VM"
+    # A drop-in rather than an edit of sshd_config: Ubuntu includes
+    # sshd_config.d first, and sshd keeps the first value it sees, so this
+    # wins over any TrustedUserCAKeys line further down. sshd -T proves it.
+    CA_PUB="$(cat "$SSH_TMP/ca.pub")"
+    ca_install_output="$(az vm run-command invoke --resource-group "$RG" --name "$VM_NAME" \
+        --command-id RunShellScript --query 'value[0].message' -o tsv --scripts "
+set -e
+echo '$CA_PUB' > /etc/ssh/wg_kv_ca.pub
+chmod 644 /etc/ssh/wg_kv_ca.pub
+echo 'TrustedUserCAKeys /etc/ssh/wg_kv_ca.pub' > /etc/ssh/sshd_config.d/10-wg-kv-ca.conf
+sshd -t
+systemctl reload ssh
+sshd -T | grep -i '^trustedusercakeys'
+")"
+    echo "$ca_install_output"
+    grep -q '^trustedusercakeys /etc/ssh/wg_kv_ca.pub$' <<<"$ca_install_output" \
+        || { echo "ERROR: sshd is not using the vault CA"; exit 1; }
+
+    export WARPGATE_AZURE_TEST_SSH_HOST="$VM_IP"
+    export WARPGATE_AZURE_TEST_SSH_USER="$VM_USER"
+    export WARPGATE_AZURE_TEST_SSH_CA_KEY="$CA_KEY"
+fi
+
 echo
 echo "==> Running the tests"
 export WARPGATE_AZURE_TEST_KEYVAULT_URL="$VAULT_URL"
@@ -174,3 +242,15 @@ ssh-keygen -L -f "$CERT"
 
 cd "$ROOT/tests"
 poetry run pytest -v --timeout 300 test_secret_backend_azure_keyvault.py "$@"
+
+if [ "$SSH_E2E" = "1" ]; then
+    echo
+    echo "==> Checking the VM's sshd log for a login accepted on the CA"
+    sshd_log="$(az vm run-command invoke --resource-group "$RG" --name "$VM_NAME" \
+        --command-id RunShellScript --query 'value[0].message' -o tsv \
+        --scripts "journalctl -t sshd --no-pager | grep 'Accepted publickey' || true")"
+    echo "$sshd_log"
+    grep -Eq "Accepted publickey for $VM_USER .* CA " <<<"$sshd_log" \
+        || { echo "ERROR: no login through the vault CA in the sshd log"; exit 1; }
+    echo "    login accepted on the vault CA"
+fi
