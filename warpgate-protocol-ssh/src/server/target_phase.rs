@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use anyhow::Result;
 use russh::server::ChannelOpenHandle;
@@ -97,6 +98,7 @@ struct StampedTargetSession {
     /// recording. Each channel's `ConnectionRecorder` holds it, so it ends
     /// when the last of them closes
     traffic_recorders: HashMap<TrafficRecorderKey, Weak<TrafficRecorder>>,
+    inactivity_timeout: Option<Duration>,
 }
 
 impl StampedTargetSession {
@@ -214,6 +216,24 @@ impl TargetPhase {
         )
     }
 
+    /// The target's timeout can only shorten `global`: the transport-level
+    /// timeout is fixed from `global` before the target is known.
+    /// `None` at the administrator gate, which produces no events
+    pub fn inactivity_timeout(&self, global: Duration) -> Option<Duration> {
+        match &self.0 {
+            State::Selecting {
+                stage: Stage::AwaitingApproval,
+                ..
+            } => None,
+            State::Stamped { session, .. } => Some(
+                session
+                    .inactivity_timeout
+                    .map_or(global, |timeout| timeout.min(global)),
+            ),
+            _ => Some(global),
+        }
+    }
+
     pub const fn is_closed(&self) -> bool {
         matches!(self.0, State::Closed)
     }
@@ -271,6 +291,10 @@ impl TargetPhase {
                     session: StampedTargetSession {
                         id: admitted.id(),
                         traffic_recorders: HashMap::new(),
+                        inactivity_timeout: admitted
+                            .options()
+                            .inactivity_timeout_seconds
+                            .map(Duration::from_secs),
                     },
                     link: Link::Admitted(admitted),
                 };

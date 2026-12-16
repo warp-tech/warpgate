@@ -121,6 +121,19 @@ fn check_and_migrate_config(store: &mut yaml_serde::Value) {
                 ));
                 ssh.insert(key, Value::String(humantime));
             }
+
+            for option in [
+                "inactivity_timeout",
+                "keepalive_interval",
+                "target_handshake_timeout",
+                "host_key_verification",
+            ] {
+                if ssh.contains_key(option) {
+                    emit_config_warning(format!(
+                        "The `ssh.{option}` config option is deprecated. Its value has been imported into the database, you can remove it from the file."
+                    ));
+                }
+            }
         }
 
         if store.get("recordings").is_some() {
@@ -211,7 +224,7 @@ mod tests {
         let (store, ignored) = deserialize_store_collecting_ignored(value).unwrap();
         assert!(ignored.is_empty(), "unexpected ignored keys: {ignored:?}");
         assert_eq!(store.ssh.keepalive_interval, Some(Duration::from_secs(90)));
-        assert_eq!(store.ssh.inactivity_timeout, Duration::from_secs(300));
+        assert_eq!(store.ssh.inactivity_timeout, Some(Duration::from_secs(300)));
     }
 
     #[test]

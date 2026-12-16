@@ -419,9 +419,11 @@ class Test:
         # approval window: with the defaults an administrator has five minutes
         # to answer a gate configured to wait ten, and the user is disconnected
         # mid-decision.
-        wg = processes.start_wg(config_patch={"ssh": {"inactivity_timeout": "3s"}})
+        wg = processes.start_wg()
         wait_port(wg.http_port, recv=False)
         wait_port(wg.ssh_port)
+        with admin_client(f"https://localhost:{wg.http_port}") as api:
+            api.update_parameters(sdk.ParameterUpdate(ssh_inactivity_timeout_seconds=3))
         url, user, target = _held_ssh_target(processes, wg_c_ed25519_pubkey, wg)
         client = _connect_held(processes, wg, user, target, "echo", "gate-marker")
 

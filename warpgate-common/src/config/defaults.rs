@@ -117,14 +117,6 @@ pub fn _default_ssh_listen() -> ListenEndpoint {
     ListenEndpoint::from(SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 2222))
 }
 
-pub const fn _default_ssh_inactivity_timeout() -> Duration {
-    Duration::from_mins(5)
-}
-
-pub const fn _default_ssh_target_handshake_timeout() -> Duration {
-    Duration::from_secs(30)
-}
-
 #[inline]
 pub fn _default_ssh_ca_mount() -> String {
     "ssh".to_owned()

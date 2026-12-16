@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-20-g2ad9d52f0-modified"
+    "version": "v0.32.0-4-g5f8bf02a5-modified"
   },
   "servers": [
     {
@@ -1790,7 +1790,14 @@
             }
           },
           "400": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "409": {
             "description": "",
@@ -7365,6 +7372,21 @@
           "ssh_post_quantum_host_key_enabled": {
             "type": "boolean"
           },
+          "ssh_inactivity_timeout_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1.0
+          },
+          "ssh_keepalive_interval_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1.0
+          },
+          "ssh_target_handshake_timeout_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1.0
+          },
           "password_login_mode": {
             "$ref": "#/components/schemas/PasswordLoginMode"
           },
@@ -7587,6 +7609,7 @@
           "ssh_client_auth_keyboard_interactive",
           "ssh_host_key_verification",
           "ssh_post_quantum_host_key_enabled",
+          "ssh_inactivity_timeout_seconds",
           "password_login_mode",
           "mfa_enforcement",
           "mfa_policy_exempt_sso_users",
@@ -7653,6 +7676,18 @@
           },
           "ssh_post_quantum_host_key_enabled": {
             "type": "boolean"
+          },
+          "ssh_inactivity_timeout_seconds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "ssh_keepalive_interval_seconds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "ssh_target_handshake_timeout_seconds": {
+            "type": "integer",
+            "format": "int32"
           },
           "password_login_mode": {
             "$ref": "#/components/schemas/PasswordLoginMode"
@@ -9847,6 +9882,12 @@
           "jump_host": {
             "type": "string",
             "format": "uuid"
+          },
+          "inactivity_timeout_seconds": {
+            "type": "integer",
+            "format": "uint64",
+            "description": "Capped at the global `ssh_inactivity_timeout_seconds` parameter",
+            "minimum": 1.0
           }
         }
       },

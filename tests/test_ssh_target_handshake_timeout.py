@@ -16,8 +16,6 @@ HANDSHAKE_TIMEOUT = 3
 TIMEOUT_MESSAGE = b"SSH handshake timed out"
 HOST_KEY_PROMPT = b"Trust this key? (y/n)"
 
-config_patch = {"ssh": {"target_handshake_timeout": f"{HANDSHAKE_TIMEOUT}s"}}
-
 
 @pytest.fixture
 def silent_ssh_port():
@@ -37,12 +35,15 @@ class Test:
         timeout,
         silent_ssh_port,
     ):
-        wg = processes.start_wg(config_patch=config_patch)
+        wg = processes.start_wg()
         wait_port(wg.http_port, recv=False)
         wait_port(wg.ssh_port)
 
         url = f"https://localhost:{wg.http_port}"
         with admin_client(url) as api:
+            api.update_parameters(
+                sdk.ParameterUpdate(ssh_target_handshake_timeout_seconds=HANDSHAKE_TIMEOUT)
+            )
             role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
             user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
             api.create_password_credential(
@@ -94,12 +95,15 @@ class Test:
         timeout,
         wg_c_ed25519_pubkey,
     ):
-        wg = processes.start_wg(config_patch=config_patch)
+        wg = processes.start_wg()
         wait_port(wg.http_port, recv=False)
         wait_port(wg.ssh_port)
 
         url = f"https://localhost:{wg.http_port}"
         with admin_client(url) as api:
+            api.update_parameters(
+                sdk.ParameterUpdate(ssh_target_handshake_timeout_seconds=HANDSHAKE_TIMEOUT)
+            )
             api.update_parameters(default_params(ssh_host_key_verification="Prompt"))
 
         user, target = setup_user_and_target(processes, wg, wg_c_ed25519_pubkey)

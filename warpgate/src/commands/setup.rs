@@ -269,7 +269,6 @@ impl Answers {
             *store_key = key.clone();
         }
 
-        store.ssh.host_key_verification = self.host_key_verification;
         store.external_host = self.external_host.clone();
         store
     }
@@ -391,6 +390,7 @@ async fn bootstrap_database(
             path: answers.recordings_path(),
         },
     ))?);
+    parameters.ssh_host_key_verification = Set(answers.host_key_verification.into());
     Parameters::Entity::update(parameters).exec(db).await?;
 
     let keys_path = config.store.ssh.keys_path(params);
