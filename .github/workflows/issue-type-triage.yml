@@ -6,7 +6,6 @@ on:
 
 permissions:
   issues: write
-  models: read
 
 jobs:
   classify:
@@ -40,12 +39,20 @@ jobs:
               f.write("\n</issue_body>\n")
           PY
 
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+
+      - name: Install Copilot CLI
+        run: npm install -g @github/copilot@1.0.127
+
       - name: Guess issue type
         id: guess
-        uses: actions/ai-inference@v1.2.8
+        uses: actions/ai-inference@v3
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_PAT }}
         with:
-          model: openai/gpt-4.1
-          max-tokens: 8
+          model: claude-haiku-5.5
           prompt-file: issue.txt
           system-prompt: >-
             You are a GitHub triage assistant.
