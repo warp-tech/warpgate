@@ -1,10 +1,10 @@
 <script module lang="ts">
     import {
         api,
+        type BackendItem,
         type SecretBackendSummary,
         type SecretReferenceUsage,
         type SecretReferenceUsageInstance,
-        type BackendItem,
     } from 'admin/lib/api'
     import { stringifyError } from 'common/errors'
 
@@ -411,9 +411,7 @@
         </Button>
         <span class="text-muted">reads the secret; values are not shown</span>
         {#if fieldsError}
-            <div class="text-warning">
-                Couldn't list fields: {fieldsError}
-            </div>
+            <div class="text-warning">Couldn't list fields: {fieldsError}</div>
         {/if}
     </div>
 {/snippet}
