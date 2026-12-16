@@ -16,7 +16,7 @@ use warpgate_common::helpers::net::raise_open_files_limit;
 use warpgate_common::version::warpgate_version;
 use warpgate_common::{GlobalParams, WarpgateConfig};
 use warpgate_core::db::cleanup_db;
-use warpgate_core::logging::install_database_logger;
+use warpgate_core::logging::{install_database_logger, set_excluded_users};
 use warpgate_core::{ListenerStatusRegistry, ProtocolServer, Services};
 use warpgate_protocol_http::HTTPProtocolServer;
 use warpgate_protocol_kubernetes::KubernetesProtocolServer;
@@ -131,6 +131,16 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
     // The config file is watched and pushed onto this channel; each protocol
     // supervisor and the session-reauth loop react to changes off a clone of it.
     let config_rx = watch_config(params, services.config.clone()).await?;
+
+    set_excluded_users(&config_rx.borrow().store.log.exclude_users);
+    tokio::spawn({
+        let mut stream = WatchStream::new(config_rx.clone());
+        async move {
+            while let Some(config) = stream.next().await {
+                set_excluded_users(&config.store.log.exclude_users);
+            }
+        }
+    });
 
     let base = params.paths_relative_to().clone();
 

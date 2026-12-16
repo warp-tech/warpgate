@@ -7,6 +7,7 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::registry::LookupSpan;
 use warpgate_common::WarpgateConfig;
 
+use super::exclusions::is_excluded_user;
 use super::layer::ValuesLogLayer;
 
 static SKIP_KEY: &str = "is_socket_logging_error";
@@ -31,6 +32,14 @@ where
 
     let layer = ValuesLogLayer::new(move |mut values, target| {
         if !got_socket || values.contains_key(&SKIP_KEY) {
+            return;
+        }
+        // Same actor as the database log: inside a session `username` is the
+        // session's user, outside it is the subject of the event
+        let actor = values
+            .get("session_username")
+            .or_else(|| values.get("session").and_then(|_| values.get("username")));
+        if actor.is_some_and(|name| is_excluded_user(name)) {
             return;
         }
         values.insert("target", target);
