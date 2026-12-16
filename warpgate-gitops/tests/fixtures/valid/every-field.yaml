@@ -6,6 +6,9 @@ metadata:
 spec:
   description: Database admins
   is_default: false
+  tags:
+    team: db
+    pci: ""
 ---
 apiVersion: warpgate/v1
 kind: TargetGroup
@@ -52,6 +55,9 @@ spec:
   ticket_require_approval: true
   require_approval: true
   ticket_max_uses: 5
+  tags:
+    env: prod
+    example.com/owner: ops
   options:
     ssh:
       host: 10.0.1.10
