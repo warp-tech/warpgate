@@ -10,8 +10,7 @@
         addLabel: string
     }
 
-    let { values = $bindable(), label, placeholder, addLabel }: Props =
-        $props()
+    let { values = $bindable(), label, placeholder, addLabel }: Props = $props()
 </script>
 
 <div class="mt-3">

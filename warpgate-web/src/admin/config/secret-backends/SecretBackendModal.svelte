@@ -1,5 +1,10 @@
 <script lang="ts">
     import {
+        faCertificate,
+        faKey,
+        faLock,
+    } from '@fortawesome/free-solid-svg-icons'
+    import {
         Alert,
         Badge,
         Button,
@@ -10,7 +15,6 @@
         ModalBody,
         ModalFooter,
     } from '@sveltestrap/sveltestrap'
-    import { api } from 'admin/lib/api'
     import type {
         AzureCredentials,
         BackendItem,
@@ -20,17 +24,13 @@
         SecretBackendAuth,
         SecretBackendRequest,
     } from 'admin/lib/api'
-    import {
-        faCertificate,
-        faKey,
-        faLock,
-    } from '@fortawesome/free-solid-svg-icons'
+    import { api } from 'admin/lib/api'
     import AsyncButton from 'common/AsyncButton.svelte'
     import CollapsibleBlock from 'common/CollapsibleBlock.svelte'
     import { stringifyError } from 'common/errors'
     import InfoBox from 'common/InfoBox.svelte'
-    import FilterListEditor from './FilterListEditor.svelte'
     import Fa from 'svelte-fa'
+    import FilterListEditor from './FilterListEditor.svelte'
 
     interface Props {
         isOpen: boolean
@@ -369,13 +369,15 @@
                 label={isAzure
                     ? 'Allowed name prefixes (none: any)'
                     : 'Allowed path prefixes (none: any)'}
-                placeholder={isAzure ? 'e.g. warpgate-' : 'e.g. secret/warpgate/'}
+                placeholder={isAzure
+                    ? 'e.g. warpgate-'
+                    : 'e.g. secret/warpgate/'}
                 addLabel="Add prefix"
             />
             <InfoBox>
                 {#if isAzure}
-                    Use secret or key names; each covers every version. One
-                    list serves both: allowing the key
+                    Use secret or key names; each covers every version. One list
+                    serves both: allowing the key
                     <code>ssh-ca</code>
                     also allows a secret named <code>ssh-ca</code>.
                 {:else}
@@ -399,8 +401,7 @@
                 {:else}
                     An entry whose KV v2 custom metadata has one of these tags
                     is allowed whatever its path, in addition to the prefixes
-                    above. SSH roles have no tags, so only a prefix allows
-                    one.
+                    above. SSH roles have no tags, so only a prefix allows one.
                 {/if}
                 <strong>
                     Anyone who can edit an item's tags
@@ -411,10 +412,12 @@
                 </strong>
             </InfoBox>
 
-            {#if !isAzure && lines(allowedTags).length && !lines(allowedPaths).length}
+            {#if !isAzure &&
+                lines(allowedTags).length &&
+                !lines(allowedPaths).length}
                 <Alert color="warning" class="mt-2 mb-0">
-                    SSH roles have no tags. With tags but no path prefix, no
-                    SSH target can sign with this backend.
+                    SSH roles have no tags. With tags but no path prefix, no SSH
+                    target can sign with this backend.
                 </Alert>
             {/if}
 
@@ -438,11 +441,15 @@
                     {/if}
                 </div>
                 {#snippet itemRow(item: BackendItem)}
-                    <div class="list-group-item d-flex align-items-center gap-2 px-0">
+                    <div
+                        class="list-group-item d-flex align-items-center gap-2 px-0"
+                    >
                         <Fa fw icon={KIND_ICON[item.kind]} />
                         <div class="me-auto">
                             <div>{item.name}</div>
-                            <small class="text-muted">{KIND_LABEL[item.kind]}</small>
+                            <small class="text-muted"
+                                >{KIND_LABEL[item.kind]}</small
+                            >
                         </div>
                         {#each tagBadges(item) as tag (tag)}
                             <Badge color="secondary">{tag}</Badge>
@@ -468,7 +475,9 @@
                         label="Hidden by the filters ({hiddenItems.length})"
                         persistKey="secret-backend-preview-hidden"
                     >
-                        <div class="list-group list-group-flush preview-list text-muted">
+                        <div
+                            class="list-group list-group-flush preview-list text-muted"
+                        >
                             {#each hiddenItems as item (item.kind + item.name)}
                                 {@render itemRow(item)}
                             {/each}

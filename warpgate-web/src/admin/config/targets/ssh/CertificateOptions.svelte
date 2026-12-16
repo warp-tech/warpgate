@@ -5,7 +5,10 @@
         SecretBackendSummary,
         SSHTargetAuthSshTargetCertificateAuth,
     } from 'admin/lib/api'
-    import { listUsableItems, loadSecretBackends } from 'common/SecretRefInput.svelte'
+    import {
+        listUsableItems,
+        loadSecretBackends,
+    } from 'common/SecretRefInput.svelte'
 
     interface Props {
         auth: SSHTargetAuthSshTargetCertificateAuth
