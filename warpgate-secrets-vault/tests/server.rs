@@ -165,10 +165,7 @@ async fn signing_needs_a_prefix_since_roles_have_no_tags() {
 
     let by_prefix = backend(&["ssh/sign/wgtest-role"], &[]).await;
     let cert = sign(&by_prefix, "wgtest-role").await.unwrap();
-    assert!(
-        cert.starts_with("ssh-ed25519-cert-v01@openssh.com "),
-        "{cert}"
-    );
+    assert!(cert.starts_with("ssh-ed25519-cert-v01@openssh.com "));
     assert!(not_allowed(sign(&by_prefix, "wgtest-other").await));
 
     let by_tag = backend(&[], &["warpgate"]).await;
