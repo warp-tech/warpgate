@@ -326,14 +326,16 @@
         _type: 'TicketCreated1'
         ticket_id: string
         username: string
-        target: string
+        target_name?: string
+        target?: string
     }
 
     interface TicketDeleted1 {
         _type: 'TicketDeleted1'
         ticket_id: string
         username: string
-        target: string
+        target_name?: string
+        target?: string
     }
 
     interface WebApprovalBypassed1 {
@@ -343,7 +345,8 @@
         user_id: string
         username: string
         protocol: string
-        target: string
+        target_name?: string
+        target?: string
     }
 
     /** Identity every Kubernetes audit event carries. */
@@ -817,14 +820,20 @@
                                         Created ticket for
                                         <strong>{richEntry.username}</strong>
                                         to target
-                                        <strong>{richEntry.target}</strong>
+                                        <strong
+                                            >{richEntry.target_name ??
+                                                richEntry.target}</strong
+                                        >
                                     </div>
                                 {:else if richEntry?._type === 'TicketDeleted1'}
                                     <div class="rich-entry">
                                         Deleted ticket for
                                         <strong>{richEntry.username}</strong>
                                         targeting
-                                        <strong>{richEntry.target}</strong>
+                                        <strong
+                                            >{richEntry.target_name ??
+                                                richEntry.target}</strong
+                                        >
                                     </div>
                                 {:else if richEntry?._type ===
                                     'WebApprovalBypassed1'}
@@ -835,7 +844,10 @@
                                             name={richEntry.username}
                                         />
                                         on
-                                        <strong>{richEntry.target}</strong>
+                                        <strong
+                                            >{richEntry.target_name ??
+                                                richEntry.target}</strong
+                                        >
                                     </div>
                                 {:else if richEntry?._type ===
                                     'KubernetesExecStarted1'}

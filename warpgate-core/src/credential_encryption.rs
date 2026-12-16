@@ -168,7 +168,7 @@ async fn cas_key_state(
 
 fn parsed_options(target: &Target::Model) -> Option<TargetOptions> {
     serde_json::from_value(target.options.clone())
-        .map_err(|error| warn!(target = %target.name, %error, "Skipping a target with unreadable options"))
+        .map_err(|error| warn!(target_name = %target.name, %error, "Skipping a target with unreadable options"))
         .ok()
 }
 

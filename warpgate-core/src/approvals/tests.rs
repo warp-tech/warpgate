@@ -1296,7 +1296,10 @@ async fn a_decision_is_audited_with_nobody_waiting() {
     let event = &resolved[0];
     assert_eq!(event.get("approved").map(String::as_str), Some("true"));
     assert_eq!(event.get("resolved_by").map(String::as_str), Some("admin"));
-    assert_eq!(event.get("target").map(String::as_str), Some("a-target"));
+    assert_eq!(
+        event.get("target_name").map(String::as_str),
+        Some("a-target")
+    );
 }
 
 /// A refusal is not the user's doing, so the use the question held goes back

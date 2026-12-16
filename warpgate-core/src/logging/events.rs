@@ -625,7 +625,7 @@ impl AuditEvent {
                     _type = "TicketCreated1",
                     ticket_id = %ticket_id,
                     username = %username,
-                    target = %target,
+                    target_name = %target,
                     related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Created ticket"
                 );
@@ -642,7 +642,7 @@ impl AuditEvent {
                     _type = "TicketDeleted1",
                     ticket_id = %ticket_id,
                     username = %username,
-                    target = %target,
+                    target_name = %target,
                     related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Deleted ticket"
                 );
@@ -969,7 +969,7 @@ impl AuditEvent {
                     user_id = %user_id,
                     username = %username,
                     protocol = %protocol,
-                    target = %target_name,
+                    target_name = %target_name,
                     related_users = %format_related_ids(&[*user_id]),
                     "{message}",
                 );
@@ -999,7 +999,7 @@ impl AuditEvent {
                     user_id = %user_id,
                     username = %username,
                     protocol = %protocol,
-                    target = %target_name,
+                    target_name = %target_name,
                     kind = ?kind,
                     resolved_by = %resolved_by,
                     approved = approved,

@@ -372,7 +372,7 @@ pub async fn correlated_authorization(
         return result;
     }
 
-    warn!(user_id = %user_info.id, target = %target.name, "Kubernetes session correlation did not settle");
+    warn!(user_id = %user_info.id, target_name = %target.name, "Kubernetes session correlation did not settle");
     Err(poem::Error::from_status(
         poem::http::StatusCode::SERVICE_UNAVAILABLE,
     ))

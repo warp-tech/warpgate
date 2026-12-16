@@ -51,7 +51,7 @@ class Test:
             entries = [
                 entry.values or {}
                 for entry in api.get_logs(sdk.GetLogsRequest(limit=500))
-                if (entry.values or {}).get("target") == target.name
+                if (entry.values or {}).get("target_name") == target.name
             ]
         events = {e.get("_type") for e in entries}
         assert "SessionApprovalRequested1" in events

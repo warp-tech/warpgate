@@ -267,7 +267,7 @@ async fn negotiate_and_authorize(
     )
     .await??;
 
-    info!(target=%admitted.target().name, "Authorized");
+    info!(target_name=%admitted.target().name, "Authorized");
 
     show_banner(&mut viewer_wr, &mut events_rx, &mut render, services).await?;
 
