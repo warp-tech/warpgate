@@ -70,6 +70,7 @@
         distinctUntilChanged,
         type Observable,
         Subject,
+        startWith,
         switchMap,
         tap,
     } from 'rxjs'
@@ -84,11 +85,20 @@
 
     interface Props {
         page?: number
+        // Reloads the list (from the first page) whenever this value changes
+        reloadOn?: unknown
+        // The search text; bind it to keep it across remounts
+        filter?: string
         pageSize?: number | undefined
         load: (_: LoadOptions) => Observable<PaginatedResponse<T>>
         groupObject?: (_: T) => G
         groupKey?: (_: G) => GK
         showSearch?: boolean
+        // An outside filter is applied: keeps the search line when nothing matches
+        filtered?: boolean
+        // Rendered next to the search input, and under the search line
+        searchAddon?: Snippet<[]>
+        belowSearch?: Snippet<[]>
         header?: Snippet<[T[] | null, GroupControls, ColumnControls]>
         // `cells` renders the enabled `columns` for an item.
         item?: Snippet<[T, Snippet<[T]>]>
@@ -104,9 +114,14 @@
 
     let {
         page = $bindable(0),
+        filter = $bindable(''),
+        reloadOn = undefined,
         pageSize = undefined,
         load,
         showSearch = false,
+        filtered = false,
+        searchAddon,
+        belowSearch,
         groupObject,
         groupKey,
         header,
@@ -168,7 +183,6 @@
     })
     const listClass = $derived(enabledColumns ? 'item-list-columns' : '')
 
-    let filter = $state('')
     let loaded = $state(false)
     let list = $state.raw<T[] | null>(null)
     let total = $state(0)
@@ -176,9 +190,11 @@
 
     const page$ = new Subject<number>()
     const filter$ = new Subject<string>()
+    const reload$ = new Subject<number>()
 
     const subscription = combineLatest([
         page$,
+        reload$.pipe(startWith(0)),
         filter$.pipe(
             tap(() => {
                 loaded = false
@@ -188,7 +204,7 @@
     ])
         .pipe(
             distinctUntilChanged(),
-            switchMap(([p, f]) => {
+            switchMap(([p, , f]) => {
                 page = p
                 loaded = false
                 error = undefined
@@ -281,6 +297,7 @@
         subscription.unsubscribe()
         page$.complete()
         filter$.complete()
+        reload$.complete()
     })
 
     $effect(() => {
@@ -292,6 +309,17 @@
 
     filter$.subscribe(() => {
         page = 0
+    })
+
+    let reloads = 0
+    let mounted = false
+    $effect(() => {
+        void reloadOn
+        if (mounted) {
+            page = 0
+            reload$.next(++reloads)
+        }
+        mounted = true
     })
 </script>
 
@@ -350,12 +378,13 @@ widest one anywhere in the list. -->
 {:else}
     <div class="d-flex align-items-center mb-2" hidden={!loaded}>
         <!-- either filtering or not filtering and there are at least some items at all -->
-        {#if showSearch && (filter || !!list.length)}
+        {#if showSearch && (filter || filtered || !!list.length)}
             <Input
                 bind:value={filter}
                 placeholder="Search..."
                 class="flex-grow-1"
             />
+            {@render searchAddon?.()}
         {:else}
             <div class="flex-grow-1"></div>
         {/if}
@@ -373,6 +402,7 @@ widest one anywhere in the list. -->
             columnControls,
         )}
     </div>
+    {@render belowSearch?.()}
     {#if virtual}
         <VirtualList
             items={built.entries}

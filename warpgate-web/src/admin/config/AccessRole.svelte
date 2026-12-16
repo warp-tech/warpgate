@@ -1,7 +1,14 @@
 <script lang="ts">
     import { Alert, FormGroup, Input } from '@sveltestrap/sveltestrap'
-    import { api, type Role, type Target, type User } from 'admin/lib/api'
+    import {
+        api,
+        type Role,
+        TagKind,
+        type Target,
+        type User,
+    } from 'admin/lib/api'
     import ManagedObjectStatus from 'admin/lib/ManagedObjectStatus.svelte'
+    import TagsEditor from 'admin/lib/TagsEditor.svelte'
     import AsyncButton from 'common/AsyncButton.svelte'
     import { stringifyError } from 'common/errors'
     import ItemList, { type PaginatedResponse } from 'common/ItemList.svelte'
@@ -60,6 +67,8 @@
             )
     }
 
+    let tagsInvalid = $state(false)
+
     async function update() {
         if (!role) return
         try {
@@ -85,7 +94,7 @@
     }
 </script>
 
-<div class="container-max-md">
+<div>
     <Loadable promise={initPromise} bind:value={role}>
         {#snippet children(role)}
             <div class="page-summary-bar">
@@ -106,6 +115,14 @@
                 <FormGroup floating label="Description">
                     <Input bind:value={role.description} />
                 </FormGroup>
+
+                <div class="mb-3">
+                    <TagsEditor
+                        kind={TagKind.Role}
+                        bind:tags={role.tags}
+                        bind:invalid={tagsInvalid}
+                    />
+                </div>
 
                 <div class="mb-4">
                     <label class="d-flex align-items-center" for="isDefault">
@@ -192,7 +209,8 @@
             <AsyncButton
                 color="primary"
                 disabled={!$adminPermissions.accessRolesEdit ||
-                    !!role?.provider}
+                    !!role?.provider ||
+                    tagsInvalid}
                 class="ms-auto"
                 click={update}
             >

@@ -86,7 +86,7 @@
 
 <Loadable promise={load()}>
     {#if server}
-        <div class="container-max-md">
+        <div>
             <div class="page-summary-bar">
                 <h1>{server.name}</h1>
             </div>

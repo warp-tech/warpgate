@@ -1413,6 +1413,7 @@ mod delivery {
 
     fn test_user() -> User {
         User {
+            tags: Default::default(),
             id: UserId(Uuid::new_v4()),
             username: "someone".into(),
             description: String::new(),
@@ -1724,6 +1725,7 @@ mod polled_gate {
 
     fn gated_target(name: &str) -> Target {
         Target {
+            tags: Default::default(),
             id: TargetId(Uuid::new_v4()),
             name: name.into(),
             description: String::new(),

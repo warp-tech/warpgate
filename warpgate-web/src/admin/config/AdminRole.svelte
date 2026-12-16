@@ -142,7 +142,7 @@
     }
 </script>
 
-<div class="container-max-md">
+<div>
     <Loadable promise={initPromise} bind:value={role}>
         {#snippet children(role)}
             <div class="page-summary-bar">

@@ -27,7 +27,7 @@
     }
 </script>
 
-<div class="container-max-md">
+<div>
     <PermissionGate
         perm="adminRolesManage"
         message="You have no permission to manage admin roles."

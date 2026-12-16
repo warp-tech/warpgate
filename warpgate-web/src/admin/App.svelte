@@ -115,6 +115,7 @@
     }
 
     const wideMode = $derived(router.location.startsWith('/log'))
+    let showWarnings = $state(false)
 </script>
 
 <Loadable promise={initPromise}>
@@ -172,13 +173,27 @@
         </header>
         <main>
             {#if $serverInfo?.configWarnings?.length}
-                <Alert color="warning" fade={false} class="mb-3">
-                    <strong>Issues found:</strong>
-                    <ul class="mb-0 mt-2">
-                        {#each $serverInfo.configWarnings as warning (warning)}
-                            <li>{warning}</li>
-                        {/each}
-                    </ul>
+                <Alert color="warning" fade={false} class="mb-3 flex-shrink-0">
+                    <div class="d-flex align-items-center gap-3">
+                        <strong>
+                            Issues found ({$serverInfo.configWarnings.length})
+                        </strong>
+                        <Button
+                            color="link"
+                            size="sm"
+                            class="p-0 ms-auto"
+                            onclick={() => (showWarnings = !showWarnings)}
+                        >
+                            {showWarnings ? 'Hide details' : 'Show details'}
+                        </Button>
+                    </div>
+                    {#if showWarnings}
+                        <ul class="mb-0 mt-2">
+                            {#each $serverInfo.configWarnings as warning (warning)}
+                                <li>{warning}</li>
+                            {/each}
+                        </ul>
+                    {/if}
                 </Alert>
             {/if}
             {#if $serverInfo?.gitopsSync?.status === SyncStatus.Failed}
@@ -198,7 +213,7 @@
             </div>
         </main>
 
-        <footer class="d-flex mt-5 gap-3">
+        <footer class="d-flex flex-wrap mt-5 gap-3">
             <div>
                 {$serverInfo?.version}
             </div>
@@ -270,6 +285,7 @@
 
     header {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         padding: 7px 0;
         margin: 10px 0 20px;

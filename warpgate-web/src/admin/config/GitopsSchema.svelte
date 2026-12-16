@@ -11,7 +11,7 @@
     setCurrentSidebarSubtitle(() => 'Config format')
 </script>
 
-<div class="container-max-md">
+<div>
     <div class="page-summary-bar">
         <h1>gitops config format</h1>
         <a class="ms-auto" href="/config/gitops" use:link>GitOps settings</a>

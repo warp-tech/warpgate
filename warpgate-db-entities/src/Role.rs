@@ -4,7 +4,7 @@ use poem_openapi::Object;
 use sea_orm::entity::prelude::*;
 use sea_orm::{ColumnTrait, QueryFilter};
 use serde::Serialize;
-use warpgate_common::{ProviderId, Role};
+use warpgate_common::{ProviderId, Role, Tags};
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Object)]
 #[sea_orm(table_name = "roles")]
@@ -17,6 +17,8 @@ pub struct Model {
     pub description: String,
     pub is_default: bool,
     pub provider: Option<ProviderId>,
+    #[sea_orm(column_type = "Json")]
+    pub tags: Tags,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -81,6 +83,7 @@ impl From<Model> for Role {
             description: model.description,
             is_default: model.is_default,
             provider: model.provider,
+            tags: model.tags,
         }
     }
 }

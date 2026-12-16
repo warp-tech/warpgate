@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use warpgate_common::{MaybeSecretRef, TargetDataRequest, TargetGroupId, TargetOptions};
+use warpgate_common::{MaybeSecretRef, Tags, TargetDataRequest, TargetGroupId, TargetOptions};
 use warpgate_db_entities::TargetGroup::BootstrapThemeColor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
@@ -33,6 +33,8 @@ pub struct TargetSpec {
     pub require_approval: bool,
     #[schemars(range(min = 1))]
     pub ticket_max_uses: Option<i16>,
+    #[serde(default)]
+    pub tags: Tags,
     /// Names written in `options` where the database holds row IDs
     #[serde(skip)]
     pub references: OptionReferences,
@@ -59,6 +61,7 @@ impl TargetSpec {
             ticket_require_approval,
             require_approval,
             ticket_max_uses,
+            tags,
             references: _,
         } = self;
         TargetDataRequest {
@@ -72,6 +75,7 @@ impl TargetSpec {
             ticket_require_approval: *ticket_require_approval,
             require_approval: *require_approval,
             ticket_max_uses: *ticket_max_uses,
+            tags: Some(tags.clone()),
         }
     }
 }
@@ -139,6 +143,8 @@ pub struct RoleSpec {
     /// Grant to every new user
     #[serde(default)]
     pub is_default: bool,
+    #[serde(default)]
+    pub tags: Tags,
 }
 
 /// A key Warpgate authenticates to SSH targets with. `metadata.name` is its label.

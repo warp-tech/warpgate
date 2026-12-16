@@ -2683,6 +2683,15 @@
           },
           "default_database_name": {
             "type": "string"
+          },
+          "tags": {
+            "type": "object",
+            "title": "Key-value labels on an object, validated like Kubernetes labels.\nTags are informational and never affect access.",
+            "description": "Tags of this target. Only targets the user can access are listed.",
+            "default": {},
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         }
       },

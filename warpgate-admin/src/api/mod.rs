@@ -35,6 +35,7 @@ pub mod sessions_list;
 mod ssh_connection_test;
 mod ssh_keys;
 mod sso_credentials;
+mod tags;
 mod target_groups;
 mod targets;
 pub mod ticket_request_details;
@@ -63,6 +64,7 @@ pub fn get() -> impl OpenApi {
             logs::Api,
             (targets::ListApi, targets::DetailApi, targets::RolesApi),
             (target_groups::ListApi, target_groups::DetailApi),
+            tags::Api,
             (users::ListApi, users::DetailApi, users::RolesApi),
             (
                 password_credentials::ListApi,

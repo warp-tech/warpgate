@@ -21,6 +21,15 @@
         ModalFooter,
         Tooltip,
     } from '@sveltestrap/sveltestrap'
+    import TagBadges from 'admin/lib/TagBadges.svelte'
+    import TagFilter, { type GroupOption } from 'admin/lib/TagFilter.svelte'
+    import TagFilterBadges from 'admin/lib/TagFilterBadges.svelte'
+    import { setTagColors } from 'admin/lib/tagColorMap.svelte'
+    import {
+        buildTagIndex,
+        compareText,
+        tagFilterMatches,
+    } from 'admin/lib/tags'
     import CollapsibleGroupHeader from 'common/CollapsibleGroupHeader.svelte'
     import ConnectionInstructions from 'common/ConnectionInstructions.svelte'
     import EmptyState from 'common/EmptyState.svelte'
@@ -64,11 +73,56 @@
     )
     const webClientsEnabled = $derived($serverInfo?.webClientsEnabled ?? true)
 
+    let tagFilters: string[] = $state([])
+    let groupFilters: string[] = $state([])
+    // Every target the user can reach, whatever the search. The tags and the
+    // groups on offer come only from these, never from anywhere else.
+    let reachable: TargetSnapshot[] = $state([])
+    let tagIndex = $derived(buildTagIndex(reachable.map(t => t.tags ?? {})))
+    let groupOptions: GroupOption[] = $derived(
+        [
+            ...Map.groupBy(
+                reachable.filter(t => t.group),
+                t => t.group?.id,
+            ).values(),
+        ]
+            .map(targets => ({
+                id: targets[0]?.group?.id ?? '',
+                name: targets[0]?.group?.name ?? '',
+                color: targets[0]?.group?.color,
+                count: targets.length,
+            }))
+            .sort((a, b) => compareText(a.name, b.name)),
+    )
+
+    $effect(() => {
+        setTagColors(tagIndex)
+    })
+
+    function addTagFilter(text: string) {
+        if (!tagFilters.includes(text)) {
+            tagFilters = [...tagFilters, text]
+        }
+    }
+
     function loadTargets(
         options: LoadOptions,
     ): Observable<PaginatedResponse<TargetSnapshot>> {
-        return from(api.getTargets({ search: options.search })).pipe(
-            map(result => {
+        const everything = api.getTargets({})
+        const found = options.search
+            ? api.getTargets({ search: options.search })
+            : everything
+        const groups = groupFilters
+        const tags = tagFilters
+        return from(Promise.all([everything, found])).pipe(
+            map(([all, matching]) => {
+                reachable = all
+                const result = matching.filter(
+                    t =>
+                        (!groups.length ||
+                            (!!t.group && groups.includes(t.group.id))) &&
+                        tagFilterMatches(t.tags ?? {}, tags),
+                )
                 const items = orderForGroupedList(result, options.search, {
                     groupId: t => t.group?.id,
                     groupName: t => t.group?.name ?? '',
@@ -214,6 +268,7 @@
 
     const columns: Column<TargetSnapshot>[] = [
         { id: 'name', cell: nameCell, grow: true },
+        { id: 'tags', label: 'Tags', cell: tagsCell },
         {
             id: 'kind',
             label: 'Type',
@@ -265,6 +320,16 @@
             {/if}
         {/if}
     </div>
+{/snippet}
+
+{#snippet tagsCell(target: TargetSnapshot)}
+    {#if Object.keys(target.tags ?? {}).length}
+        <TagBadges
+            tags={target.tags}
+            onselect={addTagFilter}
+            width="min(20rem, 40vw)"
+        />
+    {/if}
 {/snippet}
 
 {#snippet kindCell(target: TargetSnapshot)}
@@ -354,8 +419,25 @@
     groupKey={group => group.id}
     storageKey="gateway-targets"
     {columns}
+    filtered={tagFilters.length > 0 || groupFilters.length > 0}
+    reloadOn={`${tagFilters.join()}|${groupFilters.join()}`}
     virtual
 >
+    {#snippet searchAddon()}
+        <TagFilter
+            index={tagIndex}
+            groups={groupOptions}
+            bind:filters={tagFilters}
+            bind:groupFilters
+        />
+    {/snippet}
+    {#snippet belowSearch()}
+        <TagFilterBadges
+            groups={groupOptions}
+            bind:filters={tagFilters}
+            bind:groupFilters
+        />
+    {/snippet}
     {#snippet header(items, groupControls, columnControls)}
         {#if items?.length}
             <ListOverflowMenu {groupControls} {columnControls}>

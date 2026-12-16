@@ -9,7 +9,8 @@ use serde_json::Value;
 use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::{
-    ProviderId, RowId, User as UserConfig, UserId, UserRequireCredentialsPolicy, WarpgateError,
+    ProviderId, RowId, Tags, User as UserConfig, UserId, UserRequireCredentialsPolicy,
+    WarpgateError,
 };
 use warpgate_db_entities::ProviderSync::PlannedField;
 use warpgate_db_entities::{AdminRole, KnownHost, User};
@@ -317,6 +318,7 @@ struct UserFields {
     credential_policy: UserRequireCredentialsPolicy,
     rate_limit_bytes_per_second: Option<i64>,
     allowed_ip_ranges: Option<Vec<String>>,
+    tags: Tags,
 }
 
 impl Audited for User::Model {
@@ -340,6 +342,7 @@ impl Audited for User::Model {
             allowed_ip_ranges: user
                 .allowed_ip_ranges
                 .map(|ranges| ranges.iter().map(|range| range.to_string()).collect()),
+            tags: user.tags,
         }))
     }
 }
@@ -464,6 +467,7 @@ mod tests {
         ranges: serde_json::Value,
     ) -> User::Model {
         User::Model {
+            tags: Default::default(),
             id: UserId(Uuid::nil()),
             username: "alice".into(),
             credential_policy: policy,
@@ -503,6 +507,7 @@ mod tests {
     async fn an_adoption_is_told_even_if_no_field_changed() {
         let db = db().await;
         let role = Role::Model {
+            tags: Default::default(),
             id: RoleId(Uuid::nil()),
             name: "dba".into(),
             description: String::new(),

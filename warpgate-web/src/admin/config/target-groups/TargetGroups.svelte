@@ -73,7 +73,7 @@
     </small>
 {/snippet}
 
-<div class="container-max-md">
+<div>
     <div class="page-summary-bar">
         <h1>target groups</h1>
         <a

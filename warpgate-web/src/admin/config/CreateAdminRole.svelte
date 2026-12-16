@@ -24,7 +24,7 @@
     }
 </script>
 
-<div class="container-max-md">
+<div>
     <PermissionGate
         perm="adminRolesManage"
         message="You have no permission to manage admin roles."
@@ -33,7 +33,7 @@
             <h1>create admin role</h1>
         </div>
 
-        <div class="narrow-page">
+        <div>
             <FormGroup floating label="Name">
                 <Input bind:value={role.name} autofocus />
             </FormGroup>

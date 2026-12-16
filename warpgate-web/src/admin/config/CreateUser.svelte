@@ -1,7 +1,9 @@
 <script lang="ts">
     import { Alert, Form, FormGroup } from '@sveltestrap/sveltestrap'
-    import { api } from 'admin/lib/api'
+    import { api, TagKind } from 'admin/lib/api'
     import PermissionGate from 'admin/lib/PermissionGate.svelte'
+    import TagsEditor from 'admin/lib/TagsEditor.svelte'
+    import type { Tags } from 'admin/lib/tags'
     import AsyncButton from 'common/AsyncButton.svelte'
     import { stringifyError } from 'common/errors'
     import OnboardingHint from 'common/OnboardingHint.svelte'
@@ -10,12 +12,15 @@
 
     let error: string | null = $state(null)
     let username = $state('')
+    let tags: Tags | undefined = $state()
+    let tagsInvalid = $state(false)
 
     async function create() {
         try {
             const user = await api.createUser({
                 createUserRequest: {
                     username,
+                    tags,
                 },
             })
             replace(`/manage/users/${user.id}`)
@@ -29,7 +34,7 @@
     perm="usersCreate"
     message="You have no permission to create users."
 >
-    <div class="container-max-md">
+    <div>
         {#if error}
             <Alert color="danger">{error}</Alert>
         {/if}
@@ -43,16 +48,24 @@
             defined and not this admin interface
         </OnboardingHint>
 
-        <div class="narrow-page">
+        <div>
             <Form>
                 <FormGroup floating label="Username">
                     <input class="form-control" required bind:value={username}>
                 </FormGroup>
 
+                <div class="mb-3">
+                    <TagsEditor
+                        kind={TagKind.User}
+                        bind:tags
+                        bind:invalid={tagsInvalid}
+                    />
+                </div>
+
                 <AsyncButton
                     color="primary"
                     click={create}
-                    disabled={!$adminPermissions.usersCreate}
+                    disabled={!$adminPermissions.usersCreate || tagsInvalid}
                 >
                     Create user
                 </AsyncButton>

@@ -8,7 +8,7 @@ use sea_orm::entity::prelude::*;
 use sea_orm::sea_query::{Func, IntoCondition};
 use serde::Serialize;
 use uuid::Uuid;
-use warpgate_common::{ProviderId, User, UserDetails, WarpgateError};
+use warpgate_common::{ProviderId, Tags, User, UserDetails, WarpgateError};
 
 use crate::{
     CertificateCredential, OtpCredential, PasswordCredential, PublicKeyCredential, Role,
@@ -33,6 +33,8 @@ pub struct Model {
     #[sea_orm(column_type = "Text", nullable)]
     pub allowed_ip_ranges: serde_json::Value,
     pub provider: Option<ProviderId>,
+    #[sea_orm(column_type = "Json")]
+    pub tags: Tags,
 }
 
 impl Related<super::Role::Entity> for Entity {
@@ -186,6 +188,7 @@ impl TryFrom<Model> for User {
             ldap_server_id: model.ldap_server_id,
             allowed_ip_ranges: allowed_ip_ranges
                 .map(|ranges| ranges.into_iter().map(Into::into).collect()),
+            tags: model.tags,
         })
     }
 }

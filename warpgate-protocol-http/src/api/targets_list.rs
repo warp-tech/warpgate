@@ -5,7 +5,7 @@ use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::EntityTrait;
 use serde::Serialize;
-use warpgate_common::{Target as TargetConfig, TargetOptions, WarpgateError};
+use warpgate_common::{Tags, Target as TargetConfig, TargetOptions, WarpgateError};
 use warpgate_common_http::{RequestAuthorization, SessionAuthorization};
 use warpgate_core::ConfigProvider;
 use warpgate_db_entities::Target::fuzzy_filter_targets;
@@ -34,6 +34,9 @@ pub struct TargetSnapshot {
     pub default_http_path: Option<String>,
     pub group: Option<GroupInfo>,
     pub default_database_name: Option<String>,
+    /// Tags of this target. Only targets the user can access are listed.
+    #[oai(default)]
+    pub tags: Tags,
 }
 
 #[derive(ApiResponse)]
@@ -107,6 +110,7 @@ impl Api {
                         .default_database_name()
                         .map(ToString::to_string),
                     group,
+                    tags: t.tags.clone(),
                 }
             })
             .collect();

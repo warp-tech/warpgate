@@ -1,0 +1,2 @@
+tests/fixtures/invalid/tags.yaml:7:5 spec.tags: invalid tag key "bad key": must start and end with a letter or digit and contain only letters, digits, '-', '_' and '.'
+tests/fixtures/invalid/tags.yaml:15:5 spec.tags: invalid value "-prod" for tag "env": must start and end with a letter or digit and contain only letters, digits, '-', '_' and '.'

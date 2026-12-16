@@ -1,6 +1,11 @@
 <script lang="ts">
-    import { api, type Role } from 'admin/lib/api'
+    import { api, type Role, TagKind } from 'admin/lib/api'
     import ManagedIcon from 'admin/lib/ManagedIcon.svelte'
+    import TagBadges from 'admin/lib/TagBadges.svelte'
+    import TagFilter from 'admin/lib/TagFilter.svelte'
+    import TagFilterBadges from 'admin/lib/TagFilterBadges.svelte'
+    import { loadTagIndex } from 'admin/lib/tagIndex'
+    import { tagQuery } from 'admin/lib/tags'
     import ItemList, {
         type LoadOptions,
         type PaginatedResponse,
@@ -10,12 +15,25 @@
     import { link } from 'svelte-spa-router'
     import { adminPermissions } from '../lib/store'
 
+    let tagFilters: string[] = $state([])
+
+    // Colors the tags of every object, whichever the filters show
+    loadTagIndex(TagKind.Role)
+    let search = $state('')
+
+    function addTagFilter(text: string) {
+        if (!tagFilters.includes(text)) {
+            tagFilters = [...tagFilters, text]
+        }
+    }
+
     function getRoles(
         options: LoadOptions,
     ): Observable<PaginatedResponse<Role>> {
         return from(
             api.getRoles({
                 search: options.search,
+                tag: tagQuery(tagFilters),
             }),
         ).pipe(
             map(roles => {
@@ -36,7 +54,7 @@
     }
 </script>
 
-<div class="container-max-md">
+<div>
     <div class="page-summary-bar">
         <h1>roles</h1>
         <a
@@ -49,14 +67,26 @@
         </a>
     </div>
 
-    <ItemList load={getRoles} showSearch={true}>
+    <ItemList
+        load={getRoles}
+        showSearch={true}
+        filtered={tagFilters.length > 0}
+        bind:filter={search}
+        reloadOn={tagFilters.join()}
+    >
+        {#snippet searchAddon()}
+            <TagFilter kind={TagKind.Role} bind:filters={tagFilters} />
+        {/snippet}
+        {#snippet belowSearch()}
+            <TagFilterBadges bind:filters={tagFilters} />
+        {/snippet}
         {#snippet item(role)}
             <a
                 class="list-group-item list-group-item-action"
                 href="/manage/access-roles/{role.id}"
                 use:link
             >
-                <div>
+                <div class="item-main">
                     <strong class="me-auto">
                         {role.name}
                     </strong>
@@ -65,6 +95,7 @@
                             {role.description}
                         </small>
                     {/if}
+                    <TagBadges tags={role.tags} onselect={addTagFilter} />
                 </div>
                 <ManagedIcon provider={role.provider} class="ms-auto" />
             </a>
@@ -76,5 +107,10 @@
     .list-group-item {
         display: flex;
         align-items: center;
+    }
+
+    .item-main {
+        flex: 1;
+        min-width: 0;
     }
 </style>

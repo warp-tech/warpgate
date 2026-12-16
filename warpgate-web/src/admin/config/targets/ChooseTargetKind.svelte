@@ -42,7 +42,7 @@
     ]
 </script>
 
-<div class="container-max-md">
+<div>
     <div class="page-summary-bar">
         <h1>add a target</h1>
     </div>
@@ -52,7 +52,7 @@
         through Warpgate
     </OnboardingHint>
 
-    <div class="narrow-page">
+    <div>
         {#each kinds as kind (kind.value)}
             <NavListItem
                 title={TARGET_KIND_LABELS[kind.value]}

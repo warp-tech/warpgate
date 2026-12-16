@@ -62,7 +62,7 @@
     }
 </script>
 
-<div class="container-max-md">
+<div>
     {#if error}
         <Alert color="danger">{error}</Alert>
     {/if}
@@ -95,7 +95,7 @@
 
         <a class="btn btn-secondary" href="/manage/tickets" use:link>Done</a>
     {:else}
-        <div class="narrow-page">
+        <div>
             <div class="page-summary-bar">
                 <h1>create an access ticket</h1>
             </div>

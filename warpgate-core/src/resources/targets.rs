@@ -7,7 +7,7 @@ use sea_orm::{
 use uuid::Uuid;
 pub use warpgate_common::TargetDataRequest;
 use warpgate_common::{
-    RoleId, RowId, SSHTargetAuth, SshClientKeyId, StoredSecrets, Target as TargetConfig,
+    RoleId, RowId, SSHTargetAuth, SshClientKeyId, StoredSecrets, Tags, Target as TargetConfig,
     TargetGroupId, TargetId, TargetOptions, WarpgateError,
 };
 use warpgate_db_entities::{
@@ -57,6 +57,9 @@ fn set_data(
     model.ticket_require_approval = Set(data.ticket_require_approval);
     model.require_approval = Set(data.require_approval);
     model.ticket_max_uses = Set(data.ticket_max_uses);
+    if let Some(tags) = &data.tags {
+        model.tags = Set(tags.clone());
+    }
     Ok(())
 }
 
@@ -128,6 +131,7 @@ pub(super) fn row(mut target: TargetConfig, roles: Vec<String>, names: &Names) -
             ticket_require_approval: target.ticket_require_approval,
             require_approval: target.require_approval,
             ticket_max_uses: target.ticket_max_uses,
+            tags: target.tags,
             references,
         },
     }
@@ -163,6 +167,7 @@ pub async fn create<C: ConnectionTrait>(
         id: Set(TargetId(Uuid::new_v4())),
         kind: Set((&data.options).into()),
         provider: Set(actor.provider_id()),
+        tags: Set(Tags::default()),
         ..Default::default()
     };
     set_data(&mut model, data)?;

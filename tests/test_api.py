@@ -358,7 +358,9 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
                 name="vault-missing",
                 backend_type="vault",
                 address="https://vault.invalid:8200",
-                auth=sdk.SecretBackendAuth(sdk.SecretBackendAuthVaultTokenAuth(method="Token", token="")),
+                auth=sdk.SecretBackendAuth(
+                    sdk.SecretBackendAuthVaultTokenAuth(method="Token", token="")
+                ),
             ),
         ),
         expected_statuses={404},
@@ -372,7 +374,9 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     AdminApiTestCase(
         id="check_secret_backend_health",
         permission="config_edit",
-        call=lambda api, r: api.check_secret_backend_health_with_http_info(str(uuid4())),
+        call=lambda api, r: api.check_secret_backend_health_with_http_info(
+            str(uuid4())
+        ),
         expected_statuses={404},
     ),
     AdminApiTestCase(
@@ -551,6 +555,12 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
             r["target_group_id"]
         ),
         expected_statuses={204},
+    ),
+    AdminApiTestCase(
+        id="get_tag_index",
+        permission=None,
+        call=lambda api, r: api.get_tag_index_with_http_info(sdk.TagKind.TARGET),
+        expected_statuses={200},
     ),
     AdminApiTestCase(
         id="get_users",
@@ -1302,15 +1312,18 @@ def test_admin_api_permission_enforcement(
             status, body = response.status_code, response.data
         except sdk.ApiException as e:
             status, body = e.status, e.body
-        assert (
-            status in case.expected_statuses
-        ), f"{case.id} expected {case.expected_statuses} but got {status}: {body}"
+        assert status in case.expected_statuses, (
+            f"{case.id} expected {case.expected_statuses} but got {status}: {body}"
+        )
 
     if case.permission:
         denied_role = _create_admin_role(
             admin_client,
             {
-                **{k: not v if isinstance(v, bool) else v for k, v in allow_payload.items()},
+                **{
+                    k: not v if isinstance(v, bool) else v
+                    for k, v in allow_payload.items()
+                },
                 "name": f"denied-{uuid4()}",
             },
         )
@@ -1328,7 +1341,9 @@ def test_admin_api_permission_enforcement(
         assert status in {
             401,
             403,
-        }, f"{case.id} should be forbidden without {case.permission}, got {status}: {body}"
+        }, (
+            f"{case.id} should be forbidden without {case.permission}, got {status}: {body}"
+        )
 
 
 def test_admin_cannot_edit_user_with_broader_admin_permissions(
@@ -1390,9 +1405,9 @@ def test_update_target_must_state_the_approval_gate(
         "an update that says nothing about the gate must be refused, "
         f"got {silent.status_code}"
     )
-    assert admin_client.get_target(
-        target.id
-    ).require_approval, "and must not have touched it"
+    assert admin_client.get_target(target.id).require_approval, (
+        "and must not have touched it"
+    )
 
     # Turning it off is an ordinary, explicit edit.
     off = _ssh_target_request(target.name)
@@ -1462,7 +1477,13 @@ def _audited(admin_client: sdk.DefaultApi, count: int, **values: str) -> list[di
 def _config(wg, *args: str) -> subprocess.CompletedProcess:
     """Runs a `warpgate config` subcommand against a running instance's database."""
     return subprocess.run(
-        [os.path.join(cargo_root, binary_path), "--config", str(wg.config_path), "config", *args],
+        [
+            os.path.join(cargo_root, binary_path),
+            "--config",
+            str(wg.config_path),
+            "config",
+            *args,
+        ],
         cwd=cargo_root,
         env={
             **os.environ,
@@ -1671,8 +1692,15 @@ spec:
     session.headers["X-Warpgate-Token"] = "token-value"
     parameters = f"https://localhost:{pg_wg.http_port}/@warpgate/admin/api/parameters"
 
-    source = {"kind": "Git", "url": f"file://{repo}", "reference": "main", "path": "warpgate"}
-    assert session.put(parameters, json={"gitops_source": source}).status_code // 100 == 2
+    source = {
+        "kind": "Git",
+        "url": f"file://{repo}",
+        "reference": "main",
+        "path": "warpgate",
+    }
+    assert (
+        session.put(parameters, json={"gitops_source": source}).status_code // 100 == 2
+    )
     try:
         dry = admin_client.dry_run_gitops(sdk.SyncGitopsRequest())
         assert (dry.revision, dry.error) == (second, None)
@@ -1680,7 +1708,9 @@ spec:
             ("create", "Role"),
             ("create", "Target"),
         ]
-        assert all(t.name != name for t in admin_client.get_targets()), "a dry run applies nothing"
+        assert all(t.name != name for t in admin_client.get_targets()), (
+            "a dry run applies nothing"
+        )
 
         with pytest.raises(sdk.ApiException) as err:
             admin_client.sync_gitops(sdk.SyncGitopsRequest(yaml="{}"))
@@ -1697,7 +1727,9 @@ spec:
         assert port() == 2222
         assert f"file://{repo}@main" in head.source
         entries = audited(head.id, 4)
-        assert {(e["_type"], e.get("action"), e.get("kind"), e.get("name")) for e in entries} == {
+        assert {
+            (e["_type"], e.get("action"), e.get("kind"), e.get("name")) for e in entries
+        } == {
             ("ProviderSynced1", None, None, None),
             ("ResourceChanged1", "Create", "Role", name),
             ("ResourceChanged1", "Create", "Target", name),
@@ -1706,12 +1738,16 @@ spec:
         [granted] = [e for e in entries if e["_type"] == "TargetRoleAdded1"]
         assert (granted["target_name"], granted["role_name"]) == (name, name)
         role_id = next(r.id for r in admin_client.get_roles() if r.name == name)
-        by_role = admin_client.get_logs(sdk.GetLogsRequest(related_access_roles=role_id, limit=500))
+        by_role = admin_client.get_logs(
+            sdk.GetLogsRequest(related_access_roles=role_id, limit=500)
+        )
         assert granted in [e.values for e in by_role], "the role's log lists the grant"
 
         again = admin_client.sync_gitops(sdk.SyncGitopsRequest())
         assert again.id == head.id, "an unchanged sync extends the latest row"
-        assert [row.revision for row in admin_client.get_gitops_history().items[:1]] == [second]
+        assert [
+            row.revision for row in admin_client.get_gitops_history().items[:1]
+        ] == [second]
         assert len(audited(head.id, 5)) == 4, "an unchanged sync is not audited again"
 
         webhook = f"https://localhost:{pg_wg.http_port}/@warpgate/api/gitops/webhook"
@@ -1741,22 +1777,37 @@ spec:
         # A push with many commits is far over the body limit of other routes.
         assert deliver(secret, b"x" * 1_000_000) == 202
         deadline = time.monotonic() + 30
-        while (latest := admin_client.get_gitops_history().items[0]).triggered_by != "Webhook":
+        while (
+            latest := admin_client.get_gitops_history().items[0]
+        ).triggered_by != "Webhook":
             assert time.monotonic() < deadline, "the webhook never synced"
             time.sleep(0.5)
         assert (latest.status, latest.revision) == ("Applied", third)
         assert port() == 2200
-        [update] = [e for e in audited(latest.id, 2) if e["_type"] == "ResourceChanged1"]
-        assert (update["action"], update["kind"], update["name"]) == ("Update", "Target", name)
+        [update] = [
+            e for e in audited(latest.id, 2) if e["_type"] == "ResourceChanged1"
+        ]
+        assert (update["action"], update["kind"], update["name"]) == (
+            "Update",
+            "Target",
+            name,
+        )
         assert '"from":2222' in update["fields"] and '"to":2200' in update["fields"]
 
         def deliver_with(headers: Dict[str, str]) -> int:
-            return requests.post(webhook, data=body, headers=headers, verify=False).status_code
+            return requests.post(
+                webhook, data=body, headers=headers, verify=False
+            ).status_code
 
         bitbucket = hmac.new(secret, body, hashlib.sha256).hexdigest()
         assert deliver_with({"X-Hub-Signature": f"sha256={bitbucket}"}) == 202
-        assert deliver_with({"Authorization": basic_auth("azure", secret.decode())}) == 202
-        assert deliver_with({"Authorization": basic_auth("azure", "wrong-secret-0123")}) == 401
+        assert (
+            deliver_with({"Authorization": basic_auth("azure", secret.decode())}) == 202
+        )
+        assert (
+            deliver_with({"Authorization": basic_auth("azure", "wrong-secret-0123")})
+            == 401
+        )
     finally:
         cleared = {"gitops_source": None, "gitops_webhook_secret": None}
         assert session.put(parameters, json=cleared).status_code // 100 == 2
@@ -1806,12 +1857,16 @@ spec:
 """
     dry = admin_client.dry_run_gitops(sdk.SyncGitopsRequest(yaml=files))
     assert (dry.source, dry.error) == ("request", None)
-    assert [(c.action, c.name) for c in dry.plan if c.action == "create"] == [("create", name)]
+    assert [(c.action, c.name) for c in dry.plan if c.action == "create"] == [
+        ("create", name)
+    ]
 
     synced = admin_client.sync_gitops(sdk.SyncGitopsRequest(yaml=files))
     assert (synced.status, synced.source, synced.error) == ("Applied", "request", None)
     target = next(t for t in admin_client.get_targets() if t.name == name)
-    assert [r.name for r in admin_client.get_target_roles(target.id)] == [hand_made.name]
+    assert [r.name for r in admin_client.get_target_roles(target.id)] == [
+        hand_made.name
+    ]
     role = admin_client.get_role(hand_made.id)
     assert role.provider is None, "granting a hand-made role does not take it over"
 
@@ -1842,17 +1897,17 @@ def test_approval_parameters_can_be_cleared_and_reject_nonsense(
     assert admin_client.get_parameters().admin_approval_grace_period_seconds == 300
 
     assert put(admin_approval_grace_period_seconds=None).status_code // 100 == 2
-    assert (
-        admin_client.get_parameters().admin_approval_grace_period_seconds is None
-    ), "an explicit null must turn approval caching off, not be ignored"
+    assert admin_client.get_parameters().admin_approval_grace_period_seconds is None, (
+        "an explicit null must turn approval caching off, not be ignored"
+    )
 
     for field in (
         "admin_approval_grace_period_seconds",
         "admin_approval_timeout_seconds",
     ):
-        assert (
-            put(**{field: -1}).status_code == 400
-        ), f"{field} must reject a negative window"
+        assert put(**{field: -1}).status_code == 400, (
+            f"{field} must reject a negative window"
+        )
 
 
 def test_ldap_server_port_must_be_in_range(pg_wg: WarpgateProcess):
@@ -1871,7 +1926,9 @@ def test_ldap_server_port_must_be_in_range(pg_wg: WarpgateProcess):
 
     for port in (0, 65536):
         assert (
-            session.post(f"{api}/ldap-servers/test", json={**body, "port": port}).status_code
+            session.post(
+                f"{api}/ldap-servers/test", json={**body, "port": port}
+            ).status_code
             == 400
         )
         assert (
@@ -1881,6 +1938,7 @@ def test_ldap_server_port_must_be_in_range(pg_wg: WarpgateProcess):
             ).status_code
             == 400
         )
+
 
 def test_update_target_rejects_duplicate_name(admin_client: sdk.DefaultApi):
     first = admin_client.create_target(_ssh_target_request(f"dup-a-{uuid4()}"))
@@ -1956,7 +2014,9 @@ def test_admin_changes_through_a_node_without_the_session_are_attributed(
     # as node A doesn't after an idle vacuum or a restart
     node_b = processes.start_wg(share_with=pg_wg)
     wait_port(node_b.http_port, for_process=node_b.process, recv=False)
-    actor, call = _logged_in_full_admin(f"https://localhost:{pg_wg.http_port}", admin_client)
+    actor, call = _logged_in_full_admin(
+        f"https://localhost:{pg_wg.http_port}", admin_client
+    )
 
     tag = uuid4().hex
     names = {f"audit-role-a-{tag}", f"audit-role-b-{tag}"}
@@ -1975,17 +2035,25 @@ def test_admin_changes_through_a_node_without_the_session_are_attributed(
     assert {e.username for e in entries.values()} == {actor.username}
     session_ids = {e.session_id for e in entries.values()}
     assert len(session_ids) == 1 and None not in session_ids
-    assert all(e.values.get("client_ip") not in (None, "<unknown>") for e in entries.values())
+    assert all(
+        e.values.get("client_ip") not in (None, "<unknown>") for e in entries.values()
+    )
 
 
 def test_admin_changes_to_roles_and_targets_are_audited(
     pg_wg: WarpgateProcess, admin_client: sdk.DefaultApi
 ):
-    actor, call = _logged_in_full_admin(f"https://localhost:{pg_wg.http_port}", admin_client)
+    actor, call = _logged_in_full_admin(
+        f"https://localhost:{pg_wg.http_port}", admin_client
+    )
 
     tag = uuid4().hex
     role = call("POST", "/admin/api/roles", {"name": f"audit-role-{tag}"})
-    call("PUT", f"/admin/api/role/{role['id']}", {"name": role["name"], "description": "dbas"})
+    call(
+        "PUT",
+        f"/admin/api/role/{role['id']}",
+        {"name": role["name"], "description": "dbas"},
+    )
     group = call("POST", "/admin/api/target-groups", {"name": f"audit-group-{tag}"})
     call(
         "PUT",
@@ -1993,7 +2061,9 @@ def test_admin_changes_to_roles_and_targets_are_audited(
         {"name": group["name"], "description": "prod"},
     )
     key = call(
-        "POST", "/admin/api/ssh/own-keys/generate", {"label": f"audit-key-{tag}", "kind": "Ed25519"}
+        "POST",
+        "/admin/api/ssh/own-keys/generate",
+        {"label": f"audit-key-{tag}", "kind": "Ed25519"},
     )
     call(
         "PUT",
@@ -2040,7 +2110,11 @@ def test_admin_changes_to_roles_and_targets_are_audited(
         admin_client,
         tag,
         expected,
-        key=lambda values: (values.get("_type"), values.get("action"), values.get("kind")),
+        key=lambda values: (
+            values.get("_type"),
+            values.get("action"),
+            values.get("kind"),
+        ),
     )
 
     assert entries.keys() == expected
@@ -2056,27 +2130,37 @@ def test_admin_changes_to_roles_and_targets_are_audited(
         "spec.options.ssh.auth.password",
         "spec.options.ssh.port",
     }
-    assert (fields["spec.options.ssh.port"]["from"], fields["spec.options.ssh.port"]["to"]) == (22, 2222)
+    assert (
+        fields["spec.options.ssh.port"]["from"],
+        fields["spec.options.ssh.port"]["to"],
+    ) == (22, 2222)
     assert fields["spec.group"]["to"] == group["name"]
     assert "secret" not in updates[0]["fields"]
 
     created = entries[("ResourceChanged1", "Create", "Target")].values["fields"]
     assert "secret" not in created
     created = {field["path"]: field for field in json.loads(created)}
-    assert created["spec.options.ssh.port"] == {"path": "spec.options.ssh.port", "to": 22}
+    assert created["spec.options.ssh.port"] == {
+        "path": "spec.options.ssh.port",
+        "to": 22,
+    }
     assert created["spec.options.ssh.auth.password"]["credential"]
 
     added = entries[("TargetRoleAdded1", None, None)].values
     assert (added["target_name"], added["role_name"]) == (target["name"], role["name"])
     expiry_changed = entries[("AccessRoleExpiryChanged1", None, None)].values
     assert expiry_changed["revocation_cleared"] in (True, "true")
-    assert expiry_changed["expires_at"].startswith(expiry.isoformat(timespec="seconds")[:19])
+    assert expiry_changed["expires_at"].startswith(
+        expiry.isoformat(timespec="seconds")[:19]
+    )
 
 
 def test_admin_changes_to_configuration_are_audited(
     pg_wg: WarpgateProcess, admin_client: sdk.DefaultApi
 ):
-    actor, call = _logged_in_full_admin(f"https://localhost:{pg_wg.http_port}", admin_client)
+    actor, call = _logged_in_full_admin(
+        f"https://localhost:{pg_wg.http_port}", admin_client
+    )
 
     tag = uuid4().hex[:8]
     ldap_body = sdk.UpdateLdapServerRequest(
@@ -2151,7 +2235,11 @@ def test_admin_changes_to_configuration_are_audited(
         admin_client,
         tag,
         expected,
-        key=lambda values: (values.get("_type"), values.get("action"), values.get("kind")),
+        key=lambda values: (
+            values.get("_type"),
+            values.get("action"),
+            values.get("kind"),
+        ),
     )
 
     assert entries.keys() == expected
@@ -2174,7 +2262,9 @@ def test_admin_changes_to_configuration_are_audited(
 def test_admin_changes_to_admin_roles_users_and_tokens_are_audited(
     pg_wg: WarpgateProcess, admin_client: sdk.DefaultApi
 ):
-    actor, call = _logged_in_full_admin(f"https://localhost:{pg_wg.http_port}", admin_client)
+    actor, call = _logged_in_full_admin(
+        f"https://localhost:{pg_wg.http_port}", admin_client
+    )
 
     tag = uuid4().hex
     admin_role_body = make_limited_admin_role_payload(
@@ -2228,7 +2318,9 @@ def test_admin_changes_to_admin_roles_users_and_tokens_are_audited(
     )
 
     expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-    token = call("POST", "/api/profile/api-tokens", {"label": f"token-{tag}", "expiry": expiry})
+    token = call(
+        "POST", "/api/profile/api-tokens", {"label": f"token-{tag}", "expiry": expiry}
+    )
     call("DELETE", f"/api/profile/api-tokens/{token['token']['id']}")
 
     expected = {
@@ -2255,7 +2347,9 @@ def test_admin_changes_to_admin_roles_users_and_tokens_are_audited(
 
     assert entries.keys() == expected
     assert all(e.username == actor.username for e in entries.values())
-    role_created = json.loads(entries[("ResourceChanged1", "AdminRole", "Create")].values["fields"])
+    role_created = json.loads(
+        entries[("ResourceChanged1", "AdminRole", "Create")].values["fields"]
+    )
     granted = {field["path"] for field in role_created if field.get("to") is True}
     assert granted == {"spec.sessions_view"}
     role_updated = entries[("ResourceChanged1", "AdminRole", "Update")].values
@@ -2319,7 +2413,10 @@ def test_admin_role_names_must_be_unique_and_non_empty(admin_client: sdk.Default
         assert admin_client.get_admin_role(second.id).name == second.name
 
     # Saving a role under the name it already has is not a conflict.
-    assert admin_client.update_admin_role(second.id, request(second.name)).name == second.name
+    assert (
+        admin_client.update_admin_role(second.id, request(second.name)).name
+        == second.name
+    )
 
     [builtin] = [r for r in admin_client.get_admin_roles() if r.builtin]
     assert builtin.name == "warpgate:admin"
@@ -2379,7 +2476,9 @@ def test_http_target_credentials_are_redacted_for_admins_without_targets_edit(
         path: [v for v in (HTTP_HEADER_SECRET, HTTP_URL_PASSWORD) if v in body]
         for path, body in bodies.items()
     }
-    assert not any(leaks.values()), f"credentials visible to a RecordingsView admin: {leaks}"
+    assert not any(leaks.values()), (
+        f"credentials visible to a RecordingsView admin: {leaks}"
+    )
 
     # Redacted values must not be writable back through this admin.
     resp = s.put(
@@ -2407,3 +2506,84 @@ def test_http_target_credentials_are_redacted_for_admins_without_targets_edit(
     after = admin_client.get_target(target.id).options.actual_instance
     assert after.headers == http.headers
     assert after.url == http.url
+
+
+def _tag_ops(api: sdk.DefaultApi, kind: str):
+    """create(name, tags), update(obj, tags), list(tags) for one kind of object"""
+
+    def target(name, tags):
+        req = _ssh_target_request(name)
+        req.tags = tags
+        return req
+
+    return {
+        "target": (
+            lambda n, t: api.create_target(target(n, t)),
+            lambda o, t: api.update_target(o.id, target(o.name, t)),
+            lambda t: api.get_targets(tag=t),
+        ),
+        "user": (
+            lambda n, t: api.create_user(sdk.CreateUserRequest(username=n, tags=t)),
+            lambda o, t: api.update_user(
+                o.id, sdk.UserDataRequest(username=o.username, tags=t)
+            ),
+            lambda t: api.get_users(tag=t),
+        ),
+        "role": (
+            lambda n, t: api.create_role(sdk.RoleDataRequest(name=n, tags=t)),
+            lambda o, t: api.update_role(
+                o.id, sdk.RoleDataRequest(name=o.name, tags=t)
+            ),
+            lambda t: api.get_roles(tag=t),
+        ),
+    }[kind]
+
+
+@pytest.mark.parametrize("kind", ["target", "user", "role"])
+def test_object_tags(admin_client: sdk.DefaultApi, kind: str):
+    create, update, listing = _tag_ops(admin_client, kind)
+    key = f"k{uuid4().hex[:10]}"
+
+    def ids(tags):
+        return {o.id for o in listing(tags)}
+
+    def index():
+        entries = admin_client.get_tag_index(sdk.TagKind(kind))
+        return {e.key: (e.count, {v.value: v.count for v in e.values}) for e in entries}
+
+    prod = create(f"tag-a-{uuid4()}", {key: "prod", "pci": ""})
+    dev = create(f"tag-b-{uuid4()}", {key: "dev"})
+    plain = create(f"tag-c-{uuid4()}", None)
+    assert prod.tags == {key: "prod", "pci": ""}
+    assert plain.tags == {}
+
+    assert ids([f"{key}:prod"]) == {prod.id}
+    assert ids([key]) == {prod.id, dev.id}
+    assert ids([key, "pci"]) == {prod.id}
+    assert ids([f"{key}:prod", f"{key}:dev"]) == {prod.id, dev.id}
+    assert ids([f"{key}:dev", f"{key}:qa"]) == {dev.id}
+    assert ids([f"{key}:dev", f"{key}:prod", "pci"]) == {prod.id}
+    assert plain.id in ids(None)
+
+    assert index()[key] == (2, {"prod": 1, "dev": 1})
+    assert index()["pci"][0] >= 1
+
+    # Leaving the field out keeps the tags; an empty object clears them.
+    assert update(dev, None).tags == {key: "dev"}
+    assert update(prod, {}).tags == {}
+    assert ids([key]) == {dev.id}
+
+    for bad in [{"bad key": "x"}, {key: "-x"}, {f"{'a' * 64}": "x"}]:
+        with pytest.raises(sdk.ApiException) as err:
+            create(f"tag-bad-{uuid4()}", bad)
+        assert err.value.status == 400, bad
+        with pytest.raises(sdk.ApiException) as err:
+            update(dev, bad)
+        assert err.value.status == 400, bad
+    assert ids([key]) == {dev.id}
+    assert index()[key] == (1, {"dev": 1})
+
+    with pytest.raises(sdk.ApiException) as err:
+        listing(["bad key"])
+    assert err.value.status == 400
+    assert "bad key" in str(err.value.body)

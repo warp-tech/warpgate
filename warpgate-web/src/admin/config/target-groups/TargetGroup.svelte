@@ -103,7 +103,7 @@
 
 <Loadable promise={initPromise}>
     {#if group}
-        <div class="container-max-md">
+        <div>
             <div class="page-summary-bar">
                 <div>
                     <h1>{group.name}</h1>

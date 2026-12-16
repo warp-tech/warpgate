@@ -37,7 +37,7 @@
     }
 </script>
 
-<div class="container-max-md">
+<div>
     <div class="page-summary-bar">
         <h1>add a target group</h1>
     </div>

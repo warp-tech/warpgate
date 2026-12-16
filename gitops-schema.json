@@ -260,6 +260,10 @@
           "default": false,
           "description": "Grant to every new user",
           "type": "boolean"
+        },
+        "tags": {
+          "$ref": "#/$defs/Tags",
+          "default": {}
         }
       },
       "type": "object",
@@ -456,6 +460,13 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "Tags": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Key-value labels on an object, validated like Kubernetes labels.\nTags are informational and never affect access.",
       "type": "object"
     },
     "TargetGroupSpec": {
@@ -917,6 +928,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "tags": {
+          "$ref": "#/$defs/Tags",
+          "default": {}
         },
         "ticket_max_duration_seconds": {
           "format": "int64",

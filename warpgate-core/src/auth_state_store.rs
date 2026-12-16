@@ -429,6 +429,7 @@ mod tests {
 
     fn test_user() -> User {
         User {
+            tags: Default::default(),
             id: UserId(Uuid::new_v4()),
             username: "alice".into(),
             description: String::new(),

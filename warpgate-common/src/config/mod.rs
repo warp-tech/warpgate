@@ -28,7 +28,7 @@ use crate::auth::CredentialKind;
 use crate::helpers::hash::hash_password;
 use crate::helpers::ipnet::WarpgateIpNet;
 use crate::helpers::otp::OtpSecretKey;
-use crate::{GlobalParams, ListenEndpoint, ProviderId, RoleId, Secret, UserId};
+use crate::{GlobalParams, ListenEndpoint, ProviderId, RoleId, Secret, Tags, UserId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Union)]
 #[oai(discriminator_name = "kind", one_of)]
@@ -175,6 +175,7 @@ pub struct User {
     pub rate_limit_bytes_per_second: Option<i64>,
     pub ldap_server_id: Option<Uuid>,
     pub allowed_ip_ranges: Option<Vec<WarpgateIpNet>>,
+    pub tags: Tags,
 }
 
 #[derive(Debug, Clone, Object)]
@@ -199,6 +200,7 @@ pub struct Role {
     pub description: String,
     pub is_default: bool,
     pub provider: Option<ProviderId>,
+    pub tags: Tags,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Object)]

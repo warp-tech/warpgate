@@ -1,0 +1,15 @@
+apiVersion: warpgate/v1
+kind: Role
+metadata:
+  name: dba
+spec:
+  tags:
+    bad key: x
+---
+apiVersion: warpgate/v1
+kind: Role
+metadata:
+  name: ops
+spec:
+  tags:
+    env: "-prod"
