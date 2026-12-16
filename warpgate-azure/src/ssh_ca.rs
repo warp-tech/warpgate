@@ -126,7 +126,8 @@ fn field_size(curve: EcdsaCurve) -> usize {
 }
 
 fn left_pad(bytes: &[u8], size: usize) -> Result<Vec<u8>, String> {
-    let bytes = &bytes[bytes.iter().take_while(|b| **b == 0).count()..];
+    let start = bytes.iter().take_while(|b| **b == 0).count();
+    let bytes = bytes.get(start..).unwrap_or_default();
     if bytes.len() > size {
         return Err("the EC point does not fit its curve".into());
     }

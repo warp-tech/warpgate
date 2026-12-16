@@ -435,7 +435,8 @@
                 </Alert>
             {:else if preview}
                 <div class="text-muted small mt-3">
-                    {allowedItems.length} allowed, {hiddenItems.length} hidden
+                    {allowedItems.length}
+                    allowed, {hiddenItems.length} hidden
                     {#if preview.truncated}
                         (list cut short; more items exist)
                     {/if}
