@@ -14,7 +14,7 @@
     }
 </script>
 
-<div class="container-max-md">
+<div>
     <div class="page-summary-bar">
         <h1>network status</h1>
     </div>

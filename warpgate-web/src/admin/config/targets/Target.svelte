@@ -148,7 +148,7 @@
 
 <Loadable promise={init()} bind:value={target}>
     {#snippet children(target)}
-        <div class="main-container container-max-lg">
+        <div class="main-container">
             <div class="flex-grow-1">
                 <Modal
                     isOpen={connectionsInstructionsModalOpen}

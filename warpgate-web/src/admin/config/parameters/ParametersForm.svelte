@@ -80,7 +80,7 @@
     }
 </script>
 
-<div class="container-max-md">
+<div>
     <div class="page-summary-bar">
         <h1>{title}</h1>
     </div>

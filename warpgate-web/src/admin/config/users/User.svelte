@@ -317,7 +317,7 @@
     }
 </script>
 
-<div class="container-max-md user-page-wrapper">
+<div class="user-page-wrapper">
     <Loadable promise={initPromise}>
         {#if user}
             {#if error}

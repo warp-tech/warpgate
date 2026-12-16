@@ -150,7 +150,7 @@
     perm="targetsCreate"
     message="You have no permission to manage targets."
 >
-    <div class="container-max-md">
+    <div>
         {#if error}
             <Alert color="danger">{error}</Alert>
         {/if}
@@ -161,7 +161,7 @@
 
         <OnboardingHint>Your users will see this name</OnboardingHint>
 
-        <div class="narrow-page">
+        <div>
             <Form
                 on:submit={e => {
                     create()

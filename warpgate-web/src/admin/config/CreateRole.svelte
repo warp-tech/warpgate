@@ -23,7 +23,7 @@
     }
 </script>
 
-<div class="container-max-md">
+<div>
     {#if error}
         <Alert color="danger">{error}</Alert>
     {/if}
@@ -32,7 +32,7 @@
         <h1>add a role</h1>
     </div>
 
-    <div class="narrow-page">
+    <div>
         <Form>
             <FormGroup floating label="Name">
                 <!-- svelte-ignore a11y_autofocus -->

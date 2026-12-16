@@ -158,7 +158,7 @@
     }
 </script>
 
-<div class="container-max-md">
+<div>
     <div class="page-summary-bar">
         <h1>gitops settings</h1>
         <a class="ms-auto" href="/status/gitops" use:link>

@@ -29,7 +29,7 @@
     perm="usersCreate"
     message="You have no permission to create users."
 >
-    <div class="container-max-md">
+    <div>
         {#if error}
             <Alert color="danger">{error}</Alert>
         {/if}
@@ -43,7 +43,7 @@
             defined and not this admin interface
         </OnboardingHint>
 
-        <div class="narrow-page">
+        <div>
             <Form>
                 <FormGroup floating label="Username">
                     <input class="form-control" required bind:value={username}>

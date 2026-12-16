@@ -72,7 +72,7 @@
     }
 </script>
 
-<div class="container-max-lg">
+<div>
     {#if error}
         <Alert color="danger">{error}</Alert>
     {/if}

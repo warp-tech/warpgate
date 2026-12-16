@@ -26,7 +26,7 @@
     })
 </script>
 
-<div class="container-max-md">
+<div>
     <div class="page-summary-bar">
         <h1>installation counter</h1>
     </div>

@@ -20,6 +20,7 @@
     let serverInfoPromise = reloadServerInfo()
     let webAuthRequests: AuthStateResponseInternal[] = $state([])
     let doNotShowAuthRequests = $state(false)
+    let wide = $state(false)
 
     async function init() {
         await serverInfoPromise
@@ -67,6 +68,9 @@
     const routes = {
         '/': wrap({
             asyncComponent: () => import('./TargetList.svelte'),
+            userData: {
+                wide: true,
+            },
             props: {
                 'on:navigation': () => (redirecting = true),
             },
@@ -134,9 +138,11 @@
     })
 
     function onRouteLoaded(detail: RouteDetail) {
-        doNotShowAuthRequests = !!(
-            detail.userData as { doNotShowAuthRequests?: boolean }
-        )?.doNotShowAuthRequests
+        const userData = detail.userData as
+            | { doNotShowAuthRequests?: boolean; wide?: boolean }
+            | undefined
+        doNotShowAuthRequests = !!userData?.doNotShowAuthRequests
+        wide = !!userData?.wide
     }
 </script>
 
@@ -144,7 +150,7 @@
 
 <BannerModal banner={$serverInfo?.banner ?? ''} />
 
-<div class="container">
+<div class="page" class:container={!wide} class:container-lg={wide}>
     <Loadable promise={initPromise}>
         {#if redirecting}
             <DelayedSpinner />
@@ -213,13 +219,16 @@
 </div>
 
 <style lang="scss">
-    .container {
-        width: 600px;
-        max-width: 100vw;
+    .page {
         min-height: 100vh;
 
         display: flex;
         flex-direction: column;
+    }
+
+    .container {
+        width: 600px;
+        max-width: 100vw;
     }
 
     main {
