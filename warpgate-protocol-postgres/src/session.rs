@@ -1,3 +1,5 @@
+mod query_results;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -348,6 +350,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
         admitted: AdmittedTarget<TargetPostgresOptions>,
     ) -> Result<(), PostgresError> {
         let options = admitted.options().clone();
+        let mut results = query_results::Observer::new(options.log_query_results);
         let target_protocol_version = match options.protocol_version {
             PostgresProtocolVersion::V3_0 => ProtocolVersion::PROTOCOL3_0,
             PostgresProtocolVersion::V3_2 => ProtocolVersion::PROTOCOL3_2,
@@ -453,6 +456,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
                             if matches!(msg.0, PgWireBackendMessage::ReadyForQuery(_)) {
                                 query_in_progress = false;
                             }
+                            results.backend(&msg.0);
                             Self::maybe_log_server_msg(&msg.0);
                             msg = self.maybe_transform_server_msg(msg);
                             self.stream.push(msg)?;

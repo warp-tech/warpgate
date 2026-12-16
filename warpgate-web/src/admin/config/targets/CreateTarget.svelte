@@ -76,6 +76,7 @@
                     },
                     username: 'postgres',
                     protocolVersion: '3.2' as const,
+                    logQueryResults: false,
                     auth: {
                         kind: 'Password' as const,
                         password: '',
