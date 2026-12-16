@@ -5,6 +5,9 @@
 //! credentials as a single AES-128-ECB encrypted block. The RFB session
 //! itself continues unencrypted, matching the reference implementations
 //! (Valence, gtk-vnc, Wireshark's dissector).
+//! DH does not authenticate the server: an active MITM can recover the account
+//! password. Parameter bounds are not proof of group strength. Use a trusted
+//! network or authenticated tunnel.
 
 mod creds;
 mod dh;
@@ -21,12 +24,18 @@ use crate::VncError;
 /// is supported.
 pub(crate) const APPLE_RFB_VERSION: &[u8; 12] = b"RFB 003.889\n";
 
-const MAX_KEY_LEN: usize = 1024;
+const MIN_KEY_LEN: usize = 128;
+const MAX_KEY_LEN: usize = 512;
 
-#[derive(Debug, Clone)]
 pub(crate) struct ArdCredentials {
     pub username: String,
     pub password: String,
+}
+
+impl ArdCredentials {
+    pub(crate) fn validate(&self) -> Result<(), VncError> {
+        creds::validate_credentials(&self.username, &self.password)
+    }
 }
 
 /// Perform the ARD authentication exchange after security type 30 has been
@@ -41,7 +50,7 @@ where
     // Server parameters: generator, key length, prime modulus, server public key.
     let generator = BigUint::from(stream.read_u16().await?);
     let key_len = usize::from(stream.read_u16().await?);
-    if key_len == 0 || key_len > MAX_KEY_LEN {
+    if !(MIN_KEY_LEN..=MAX_KEY_LEN).contains(&key_len) {
         return Err(VncError::ArdProtocol(format!(
             "key length {key_len} out of range"
         )));
@@ -51,6 +60,11 @@ where
     stream.read_exact(&mut material).await?;
     let prime = BigUint::from_bytes_be(&material[..key_len]);
     let server_key = BigUint::from_bytes_be(&material[key_len..]);
+    if prime.bits() < (MIN_KEY_LEN * 8) as u64 || !prime.bit(0) {
+        return Err(VncError::ArdProtocol(
+            "Diffie-Hellman modulus must be odd and at least 1024 bits".into(),
+        ));
+    }
     dh::validate(&generator, &prime, &server_key)?;
 
     let (private, public) = dh::generate_keypair(&generator, &prime, key_len)?;
@@ -63,7 +77,10 @@ where
         .write_all(&dh::to_fixed_be(&public, key_len)?)
         .await?;
 
-    stream.read_u32().await?.try_into()
+    Ok(match stream.read_u32().await? {
+        0 => AuthResult::Ok,
+        _ => AuthResult::Failed,
+    })
 }
 
 #[cfg(test)]
@@ -74,8 +91,8 @@ mod tests {
     use tokio::io::duplex;
 
     fn test_prime() -> BigUint {
-        // Mersenne prime 2^521 - 1, 66 bytes: exercises key lengths above 64.
-        (BigUint::from(1u8) << 521u32) - BigUint::from(1u8)
+        // Mersenne prime 2^1279 - 1, 160 bytes.
+        (BigUint::from(1u8) << 1279u32) - BigUint::from(1u8)
     }
 
     fn credentials() -> ArdCredentials {
@@ -141,28 +158,65 @@ mod tests {
 
     #[tokio::test]
     async fn authentication_failure_is_reported() {
-        let (result, _) = run_handshake(1).await;
-        assert!(matches!(result, Ok(AuthResult::Failed)));
+        for status in [1, 2, u32::MAX] {
+            let (result, _) = run_handshake(status).await;
+            assert!(matches!(result, Ok(AuthResult::Failed)));
+        }
     }
 
     #[tokio::test]
-    async fn zero_key_length_is_rejected() {
-        let (mut client, mut server) = duplex(64);
-        server.write_u16(2).await.unwrap();
-        server.write_u16(0).await.unwrap();
-        let result = authenticate(&mut client, &credentials()).await;
-        assert!(matches!(result, Err(VncError::ArdProtocol(_))));
+    async fn invalid_key_lengths_are_rejected_before_reading_material() {
+        for key_len in [0, 1, 127, 513, 1024, u16::MAX] {
+            let (mut client, mut server) = duplex(64);
+            server.write_u16(2).await.unwrap();
+            server.write_u16(key_len).await.unwrap();
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                authenticate(&mut client, &credentials()),
+            )
+            .await
+            .expect("invalid length waited for key material");
+            assert!(matches!(result, Err(VncError::ArdProtocol(_))));
+        }
     }
 
     #[tokio::test]
     async fn out_of_range_server_key_is_rejected() {
-        let (mut client, mut server) = duplex(64);
-        // p = 23, server key = p - 1.
+        let (mut client, mut server) = duplex(1024);
+        let prime = test_prime();
+        let key_len = prime.to_bytes_be().len();
         server.write_u16(5).await.unwrap();
-        server.write_u16(1).await.unwrap();
-        server.write_all(&[23]).await.unwrap();
-        server.write_all(&[22]).await.unwrap();
+        server.write_u16(key_len as u16).await.unwrap();
+        server
+            .write_all(&dh::to_fixed_be(&prime, key_len).unwrap())
+            .await
+            .unwrap();
+        server
+            .write_all(&dh::to_fixed_be(&(prime - 1u8), key_len).unwrap())
+            .await
+            .unwrap();
         let result = authenticate(&mut client, &credentials()).await;
         assert!(matches!(result, Err(VncError::ArdProtocol(_))));
+    }
+
+    #[tokio::test]
+    async fn padded_tiny_and_even_moduli_are_rejected() {
+        for prime in [BigUint::from(23u8), BigUint::from(1u8) << 1023u32] {
+            let (mut client, mut server) = duplex(1024);
+            server.write_u16(5).await.unwrap();
+            server.write_u16(128).await.unwrap();
+            server
+                .write_all(&dh::to_fixed_be(&prime, 128).unwrap())
+                .await
+                .unwrap();
+            server
+                .write_all(&dh::to_fixed_be(&BigUint::from(7u8), 128).unwrap())
+                .await
+                .unwrap();
+            assert!(matches!(
+                authenticate(&mut client, &credentials()).await,
+                Err(VncError::ArdProtocol(_))
+            ));
+        }
     }
 }

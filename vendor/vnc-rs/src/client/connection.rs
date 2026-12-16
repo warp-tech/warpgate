@@ -429,11 +429,14 @@ where
     ))
     .await?;
 
-    let pixel_format = PixelFormat::read(stream).await?;
     if pf.is_none() {
+        let pixel_format = PixelFormat::read(stream).await?;
         output_func(VncEvent::SetPixelFormat(pixel_format)).await?;
         let _ = pf.insert(pixel_format);
     } else {
+        // The validated caller format replaces this unused server default.
+        let mut raw_pf = [0u8; 16];
+        stream.read_exact(&mut raw_pf).await?;
         send_our_pf = true;
     }
 
@@ -603,9 +606,11 @@ where
                             .await?;
                         }
                         VncEncoding::LastRectPseudo => {
+                            trace!(decoded_encoding = rect.encoding as i32, "Decoded rectangle");
                             break;
                         }
                     }
+                    trace!(decoded_encoding = rect.encoding as i32, "Decoded rectangle");
                 }
                 for update in updates.into_updates() {
                     if let Some(layout) = &update.layout {
