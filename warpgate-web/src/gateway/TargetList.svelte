@@ -79,8 +79,13 @@
     )
     const webClientsEnabled = $derived($serverInfo?.webClientsEnabled ?? true)
 
+    // A session opened with a ticket can't use account endpoints: they
+    // answer 401, which sends the browser to the login page.
+    const accountSession = $derived(
+        !!$serverInfo?.username && !$serverInfo.authorizedViaTicket,
+    )
     const ticketsEnabled = $derived(
-        $serverInfo?.ticketSelfServiceEnabled ?? false,
+        accountSession && ($serverInfo?.ticketSelfServiceEnabled ?? false),
     )
     let myTickets: MyTicketModel[] = $state([])
     let myTicketRequests: TicketRequestModel[] = $state([])
@@ -137,8 +142,13 @@
         }
     }
 
+    $effect(() => {
+        if (accountSession && hasPassword === undefined) {
+            void loadPasswordState()
+        }
+    })
+
     onMount(() => {
-        void loadPasswordState()
         // Pending requests get decided elsewhere, and tickets run out.
         const interval = setInterval(() => {
             now = Date.now()
