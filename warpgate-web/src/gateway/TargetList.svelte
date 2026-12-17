@@ -4,9 +4,11 @@
     import { faClipboard } from '@fortawesome/free-regular-svg-icons'
     import {
         faArrowRight,
+        faClock,
         faDesktop,
         faEllipsisV,
         faTerminal,
+        faTicket,
     } from '@fortawesome/free-solid-svg-icons'
     import {
         Alert,
@@ -27,6 +29,7 @@
     import { stringifyError } from 'common/errors'
     import GettingStarted from 'common/GettingStarted.svelte'
     import { orderForGroupedList, resolveGroup } from 'common/groups'
+    import InfoBox from 'common/InfoBox.svelte'
     import ItemList, {
         type Column,
         type LoadOptions,
@@ -34,14 +37,22 @@
     } from 'common/ItemList.svelte'
     import ListOverflowMenu from 'common/ListOverflowMenu.svelte'
     import OnboardingHint from 'common/OnboardingHint.svelte'
+    import RelativeDate from 'common/RelativeDate.svelte'
     import { TARGET_KIND_LABELS } from 'common/targetKinds'
     import {
+        type ActivatedTicketTargetInfo,
         api,
+        type MyTicketModel,
+        PasswordState,
         TargetClickAction,
         TargetKind,
         type TargetSnapshot,
+        type TicketRequestModel,
+        TicketRequestStatus,
+        type TicketRequestTarget,
     } from 'gateway/lib/api'
     import { from, map, type Observable } from 'rxjs'
+    import { onMount } from 'svelte'
     import { get } from 'svelte/store'
     import Fa from 'svelte-fa'
     import {
@@ -51,6 +62,10 @@
         setOpenTargetsInNewTab,
     } from './lib/store'
     import { openWebDesktopSession, openWebSshSession } from './lib/webSessions'
+    import TicketRequestModal, {
+        type TicketRequestResult,
+    } from './TicketRequestModal.svelte'
+    import TicketSecret from './TicketSecret.svelte'
 
     let instructionsTarget: TargetSnapshot | undefined = $state()
     // The target an in-browser session is being opened for. Opening one can
@@ -63,6 +78,189 @@
         $serverInfo?.adminPermissions?.targetsEdit ?? false,
     )
     const webClientsEnabled = $derived($serverInfo?.webClientsEnabled ?? true)
+
+    const ticketsEnabled = $derived(
+        $serverInfo?.ticketSelfServiceEnabled ?? false,
+    )
+    let myTickets: MyTicketModel[] = $state([])
+    let myTicketRequests: TicketRequestModel[] = $state([])
+    let ticketRequestTargets: TicketRequestTarget[] | undefined = $state()
+    // Undefined until known, so nobody is told to use a ticket by mistake.
+    let hasPassword: boolean | undefined = $state()
+    let ticketModalOpen = $state(false)
+    let ticketModalTarget: string | undefined = $state()
+    let issuedTicket:
+        | { secret: string; target: ActivatedTicketTargetInfo }
+        | undefined = $state()
+    let ticketNotice: string | undefined = $state()
+    let ticketError: string | undefined = $state()
+    let ticketBusy = $state(false)
+    let now = $state(Date.now())
+
+    interface TargetTicketState {
+        active: MyTicketModel[]
+        // Set when there is exactly one active ticket.
+        single?: MyTicketModel
+        approved?: TicketRequestModel
+        pending?: TicketRequestModel
+        requestable: boolean
+        // The server refuses a new request while one is pending, and an
+        // approved one should be activated rather than requested again.
+        canRequest: boolean
+    }
+
+    async function loadTicketState() {
+        if (!ticketsEnabled) {
+            return
+        }
+        try {
+            const [tickets, requests, targets] = await Promise.all([
+                api.getMyTickets(),
+                api.getMyTicketRequests(),
+                api.getTicketRequestTargets(),
+            ])
+            myTickets = tickets
+            myTicketRequests = requests
+            ticketRequestTargets = targets
+        } catch (err) {
+            ticketError = await stringifyError(err)
+        }
+    }
+
+    async function loadPasswordState() {
+        try {
+            const credentials = await api.getMyCredentials()
+            hasPassword = credentials.password !== PasswordState.Unset
+        } catch {
+            hasPassword = undefined
+        }
+    }
+
+    onMount(() => {
+        void loadPasswordState()
+        // Pending requests get decided elsewhere, and tickets run out.
+        const interval = setInterval(() => {
+            now = Date.now()
+            if (
+                myTicketRequests.some(
+                    r => r.status === TicketRequestStatus.Pending,
+                )
+            ) {
+                void loadTicketState()
+            }
+        }, 30_000)
+        return () => clearInterval(interval)
+    })
+
+    $effect(() => {
+        if (ticketsEnabled) {
+            void loadTicketState()
+        }
+    })
+
+    function isTicketActive(ticket: MyTicketModel): boolean {
+        if (ticket.usesLeft === 0) {
+            return false
+        }
+        return !ticket.expiry || ticket.expiry.getTime() > now
+    }
+
+    function ticketStateFor(target: TargetSnapshot): TargetTicketState {
+        const requests = myTicketRequests.filter(
+            r => r.targetName === target.name,
+        )
+        const active = myTickets.filter(
+            t => t.targetName === target.name && isTicketActive(t),
+        )
+        const pending = requests.find(
+            r => r.status === TicketRequestStatus.Pending,
+        )
+        const approved = requests.find(
+            r => r.status === TicketRequestStatus.Approved && !r.ticketId,
+        )
+        const requestable =
+            ticketRequestTargets?.some(t => t.name === target.name) ?? false
+        return {
+            active,
+            single: active.length === 1 ? active[0] : undefined,
+            approved,
+            pending,
+            requestable,
+            canRequest: requestable && !pending && !approved,
+        }
+    }
+
+    // MySQL clients can't sign in through SSO or web approval: an account
+    // without a password reaches these targets with a ticket only.
+    function needsTicket(target: TargetSnapshot): boolean {
+        return (
+            target.kind === TargetKind.MySql &&
+            hasPassword === false &&
+            ticketStateFor(target).requestable
+        )
+    }
+
+    function requestTicket(target: TargetSnapshot) {
+        instructionsTarget = undefined
+        ticketNotice = undefined
+        ticketError = undefined
+        ticketModalTarget = target.name
+        ticketModalOpen = true
+    }
+
+    async function onTicketRequested(result: TicketRequestResult) {
+        if (result.secret && result.target) {
+            issuedTicket = { secret: result.secret, target: result.target }
+        } else {
+            ticketNotice =
+                'Your ticket request is pending administrator approval.'
+        }
+        await loadTicketState()
+    }
+
+    async function activateTicket(request: TicketRequestModel) {
+        ticketNotice = undefined
+        ticketError = undefined
+        ticketBusy = true
+        try {
+            const result = await api.activateTicketRequest({ id: request.id })
+            if (result.secret) {
+                issuedTicket = { secret: result.secret, target: result.target }
+            }
+        } catch (err) {
+            ticketError = await stringifyError(err)
+        } finally {
+            await loadTicketState()
+            ticketBusy = false
+        }
+    }
+
+    async function revokeTickets(targetName: string, tickets: MyTicketModel[]) {
+        const what =
+            tickets.length === 1
+                ? `the ticket${tickets[0]?.description ? ` "${tickets[0].description}"` : ''}`
+                : `all ${tickets.length} tickets`
+        if (
+            !confirm(
+                `Revoke ${what} for ${targetName}? Clients using it will no longer be able to connect.`,
+            )
+        ) {
+            return
+        }
+        ticketNotice = undefined
+        ticketError = undefined
+        ticketBusy = true
+        try {
+            await Promise.all(
+                tickets.map(t => api.deleteMyTicket({ id: t.id })),
+            )
+        } catch (err) {
+            ticketError = await stringifyError(err)
+        } finally {
+            await loadTicketState()
+            ticketBusy = false
+        }
+    }
 
     function loadTargets(
         options: LoadOptions,
@@ -212,8 +410,15 @@
         return resolveGroup(target.group)
     }
 
-    const columns: Column<TargetSnapshot>[] = [
+    const columns: Column<TargetSnapshot>[] = $derived([
         { id: 'name', cell: nameCell, grow: true },
+        {
+            id: 'ticket',
+            label: 'Ticket',
+            cell: ticketCell,
+            when: ticketsEnabled,
+            class: 'small text-end',
+        },
         {
             id: 'kind',
             label: 'Type',
@@ -228,8 +433,138 @@
             class: 'small',
         },
         { id: 'menu', cell: menuCell, class: 'ps-0' },
-    ]
+    ])
 </script>
+
+{#snippet ticketCell(target: TargetSnapshot)}
+    {@const state = ticketStateFor(target)}
+    <div class="d-flex flex-column align-items-end gap-1">
+        {#if state.single}
+            {@const ticket = state.single}
+            <div class="d-flex align-items-center gap-2">
+                <span
+                    class="d-inline-flex align-items-center gap-1 text-success text-nowrap"
+                >
+                    <Fa icon={faTicket} fw />
+                    {#if ticket.expiry}
+                        Expires <RelativeDate date={ticket.expiry} />
+                    {:else}
+                        Active
+                    {/if}
+                </span>
+                <Button
+                    color="link"
+                    size="sm"
+                    class="p-0"
+                    disabled={ticketBusy}
+                    onclick={e => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        void revokeTickets(target.name, [ticket])
+                    }}
+                >
+                    Revoke
+                </Button>
+            </div>
+        {:else if state.active.length > 1}
+            {@const tickets = state.active}
+            <Dropdown>
+                <DropdownToggle
+                    color="link"
+                    size="sm"
+                    caret
+                    class="d-inline-flex align-items-center gap-1 p-0 text-success text-nowrap text-decoration-none"
+                    aria-label={`Active tickets for ${target.name}`}
+                    onclick={e => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                    }}
+                >
+                    <Fa icon={faTicket} fw />
+                    {tickets.length} active tickets
+                </DropdownToggle>
+                <DropdownMenu end>
+                    {#each tickets as ticket (ticket.id)}
+                        <DropdownItem
+                            disabled={ticketBusy}
+                            onclick={e => {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                void revokeTickets(target.name, [ticket])
+                            }}
+                        >
+                            <div class="d-flex align-items-center gap-4 w-100">
+                                <div class="me-auto">
+                                    <div>{ticket.description || 'Ticket'}</div>
+                                    <small class="text-muted">
+                                        {#if ticket.expiry}
+                                            Expires
+                                            <RelativeDate
+                                                date={ticket.expiry}
+                                            />
+                                        {:else}
+                                            No expiry
+                                        {/if}
+                                    </small>
+                                </div>
+                                <small class="text-danger">Revoke</small>
+                            </div>
+                        </DropdownItem>
+                    {/each}
+                    <DropdownItem divider />
+                    <DropdownItem
+                        class="text-danger"
+                        disabled={ticketBusy}
+                        onclick={e => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            void revokeTickets(target.name, tickets)
+                        }}
+                    >
+                        Revoke all
+                    </DropdownItem>
+                </DropdownMenu>
+            </Dropdown>
+        {:else if state.pending}
+            <span
+                class="d-inline-flex align-items-center gap-1 text-warning text-nowrap"
+            >
+                <Fa icon={faClock} fw />
+                Pending approval
+            </span>
+        {/if}
+        {#if state.approved}
+            {@const approved = state.approved}
+            <Button
+                color="success"
+                size="sm"
+                class="text-nowrap"
+                disabled={ticketBusy}
+                onclick={e => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    void activateTicket(approved)
+                }}
+            >
+                Activate ticket
+            </Button>
+        {:else if state.canRequest}
+            <Button
+                color="primary"
+                outline
+                size="sm"
+                class="text-nowrap"
+                onclick={e => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    requestTicket(target)
+                }}
+            >
+                Request ticket
+            </Button>
+        {/if}
+    </div>
+{/snippet}
 
 {#snippet nameCell(target: TargetSnapshot)}
     <div class="d-flex align-items-center gap-2">
@@ -320,6 +655,17 @@
             >
                 Connection instructions
             </DropdownItem>
+            {#if ticketsEnabled && ticketStateFor(target).canRequest}
+                <DropdownItem
+                    onclick={e => {
+                        requestTicket(target)
+                        e.preventDefault()
+                        e.stopPropagation()
+                    }}
+                >
+                    Request ticket
+                </DropdownItem>
+            {/if}
             {#if canEditTargets}
                 <DropdownItem
                     href={`/@warpgate/admin#/manage/targets/${target.id}`}
@@ -345,6 +691,14 @@
 
 {#if openError}
     <Alert color="danger">{openError}</Alert>
+{/if}
+
+{#if ticketNotice}
+    <Alert color="info" fade={false}>{ticketNotice}</Alert>
+{/if}
+
+{#if ticketError}
+    <Alert color="danger" fade={false}>{ticketError}</Alert>
 {/if}
 
 <ItemList
@@ -455,7 +809,22 @@
     size="lg"
 >
     <ModalBody>
-        {#if instructionsTarget}
+        {#if instructionsTarget && needsTicket(instructionsTarget)}
+            <InfoBox icon={faTicket}>
+                Your account has no password, so database clients connect to
+                <strong>{instructionsTarget.name}</strong> with a ticket.
+                {#if ticketStateFor(instructionsTarget).approved}
+                    Your ticket request has been approved. Activate it below to
+                    get the connection command.
+                {:else if ticketStateFor(instructionsTarget).pending}
+                    Your ticket request is pending administrator approval; once
+                    it is approved, activate it here or from the target list.
+                {:else}
+                    Request one and the connection command appears once it is
+                    issued.
+                {/if}
+            </InfoBox>
+        {:else if instructionsTarget}
             <ConnectionInstructions
                 targetName={instructionsTarget.name}
                 username={$serverInfo?.username}
@@ -469,6 +838,38 @@
         {/if}
     </ModalBody>
     <ModalFooter>
+        {#if instructionsTarget}
+            {@const target = instructionsTarget}
+            {@const approvedRequest = ticketStateFor(target).approved}
+            {#if needsTicket(target) && approvedRequest}
+                <Button
+                    color="success"
+                    class="d-flex align-items-center justify-content-center gap-2 modal-button"
+                    disabled={ticketBusy}
+                    onclick={() => {
+                        const request = approvedRequest
+                        instructionsTarget = undefined
+                        void activateTicket(request)
+                    }}
+                >
+                    <Fa icon={faTicket} />
+                    Activate ticket
+                </Button>
+            {/if}
+        {/if}
+        {#if instructionsTarget &&
+            needsTicket(instructionsTarget) &&
+            ticketStateFor(instructionsTarget).canRequest}
+            {@const ticketTarget = instructionsTarget}
+            <Button
+                color="primary"
+                class="d-flex align-items-center justify-content-center gap-2 modal-button"
+                onclick={() => requestTicket(ticketTarget)}
+            >
+                <Fa icon={faTicket} />
+                Request ticket
+            </Button>
+        {/if}
         {#if instructionsTarget?.kind === TargetKind.Ssh && webClientsEnabled}
             {@const sshTarget = instructionsTarget}
             <Button
@@ -490,6 +891,39 @@
             on:click={() => {
                 instructionsTarget = undefined
             }}
+        >
+            Close
+        </Button>
+    </ModalFooter>
+</Modal>
+
+<TicketRequestModal
+    bind:isOpen={ticketModalOpen}
+    targets={ticketRequestTargets}
+    target={ticketModalTarget}
+    onCreated={onTicketRequested}
+/>
+
+<Modal
+    isOpen={!!issuedTicket}
+    toggle={() => (issuedTicket = undefined)}
+    size="lg"
+>
+    <ModalBody>
+        {#if issuedTicket}
+            <h4 class="mb-3">Ticket for {issuedTicket.target.name}</h4>
+            <TicketSecret
+                secret={issuedTicket.secret}
+                target={issuedTicket.target}
+            />
+        {/if}
+    </ModalBody>
+    <ModalFooter>
+        <Button
+            color="secondary"
+            class="modal-button"
+            block
+            onclick={() => (issuedTicket = undefined)}
         >
             Close
         </Button>
