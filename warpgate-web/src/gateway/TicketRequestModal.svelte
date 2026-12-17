@@ -89,7 +89,7 @@
     )
 
     $effect(() => {
-        if (durationTouched) {
+        if (!isOpen || durationTouched) {
             return
         }
         durationText = formatDurationAsHumantime(

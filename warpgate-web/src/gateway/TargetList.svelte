@@ -86,7 +86,8 @@
     let myTicketRequests: TicketRequestModel[] = $state([])
     let ticketRequestTargets: TicketRequestTarget[] | undefined = $state()
     // Undefined until known, so nobody is told to use a ticket by mistake.
-    let hasPassword: boolean | undefined = $state()
+    // null when the server won't tell, e.g. credential management is off.
+    let hasPassword: boolean | null | undefined = $state()
     let ticketModalOpen = $state(false)
     let ticketModalTarget: string | undefined = $state()
     let issuedTicket:
@@ -132,7 +133,7 @@
             const credentials = await api.getMyCredentials()
             hasPassword = credentials.password !== PasswordState.Unset
         } catch {
-            hasPassword = undefined
+            hasPassword = null
         }
     }
 
@@ -144,7 +145,8 @@
             if (
                 myTicketRequests.some(
                     r => r.status === TicketRequestStatus.Pending,
-                )
+                ) ||
+                myTickets.some(isTicketActive)
             ) {
                 void loadTicketState()
             }
@@ -198,6 +200,18 @@
             hasPassword === false &&
             ticketStateFor(target).requestable
         )
+    }
+
+    function mayNeedTicket(target: TargetSnapshot): boolean {
+        return (
+            target.kind === TargetKind.MySql &&
+            hasPassword === null &&
+            ticketStateFor(target).requestable
+        )
+    }
+
+    function offersTicket(target: TargetSnapshot): boolean {
+        return needsTicket(target) || mayNeedTicket(target)
     }
 
     function requestTicket(target: TargetSnapshot) {
@@ -825,6 +839,14 @@
                 {/if}
             </InfoBox>
         {:else if instructionsTarget}
+            {#if mayNeedTicket(instructionsTarget)}
+                <InfoBox icon={faTicket} class="mb-3">
+                    If your account has no password (for example, you only sign
+                    in through SSO), database clients connect to
+                    <strong>{instructionsTarget.name}</strong> with a ticket
+                    instead.
+                </InfoBox>
+            {/if}
             <ConnectionInstructions
                 targetName={instructionsTarget.name}
                 username={$serverInfo?.username}
@@ -841,7 +863,7 @@
         {#if instructionsTarget}
             {@const target = instructionsTarget}
             {@const approvedRequest = ticketStateFor(target).approved}
-            {#if needsTicket(target) && approvedRequest}
+            {#if offersTicket(target) && approvedRequest}
                 <Button
                     color="success"
                     class="d-flex align-items-center justify-content-center gap-2 modal-button"
@@ -858,7 +880,7 @@
             {/if}
         {/if}
         {#if instructionsTarget &&
-            needsTicket(instructionsTarget) &&
+            offersTicket(instructionsTarget) &&
             ticketStateFor(instructionsTarget).canRequest}
             {@const ticketTarget = instructionsTarget}
             <Button
