@@ -124,6 +124,7 @@ export const protocolInfo: Partial<Record<TargetKind, string>> = {
 * Minimum target: MongoDB 4.0+ (SCRAM-SHA-256), minimum client: MongoDB 3.6+ (OP_MSG).
 * Compression and checksums are not negotiated.
 * Users connect with \`authMechanism=PLAIN\` and a \`user#target\` username.
+* Clients must use TLS (\`tls=true\`, \`mongosh --tls\`): PLAIN sends the password in clear text, so plaintext clients are refused unless \`mongo.require_client_tls: false\` is set in the config.
 
 ## Supported Warpgate credentials
 

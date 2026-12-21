@@ -12,7 +12,7 @@ use defaults::{
     _default_http_listen, _default_kubernetes_listen, _default_mongo_listen,
     _default_mysql_advertised_version, _default_mysql_listen, _default_postgres_listen,
     _default_rdp_listen, _default_recordings_path, _default_retention, _default_session_max_age,
-    _default_ssh_inactivity_timeout, _default_ssh_listen, _default_vnc_listen,
+    _default_ssh_inactivity_timeout, _default_ssh_listen, _default_true, _default_vnc_listen,
 };
 use poem::http::uri::Authority;
 use poem_openapi::{Object, Union};
@@ -764,6 +764,14 @@ pub struct MongoConfig {
 
     #[serde(default)]
     pub key: String,
+
+    /// Reject clients that connect without TLS. MongoDB clients send their
+    /// Warpgate password with SASL PLAIN, i.e. in clear text unless the
+    /// connection is encrypted. When enabled (the default), a plaintext
+    /// client is refused at its first message, before it can send
+    /// credentials. Set to `false` to also accept plaintext clients.
+    #[serde(default = "_default_true")]
+    pub require_client_tls: bool,
 }
 
 impl Default for MongoConfig {
@@ -776,6 +784,7 @@ impl Default for MongoConfig {
             external_host: None,
             certificate: "".into(),
             key: "".into(),
+            require_client_tls: true,
         }
     }
 }

@@ -103,9 +103,10 @@ impl ProtocolServer for MongoProtocolServer {
         ))));
 
         let listener = address.tcp_accept_stream().await?;
-        // TLS is optional on the client leg: the first bytes decide whether
-        // the connection speaks TLS or plaintext MongoDB (a plaintext
-        // connection carries PLAIN credentials unencrypted, so it is logged).
+        // The first bytes decide whether the connection speaks TLS or
+        // plaintext MongoDB. A plaintext connection would carry the PLAIN
+        // credentials unencrypted, so it is refused unless
+        // `mongo.require_client_tls` is turned off (then it is only logged).
         let tls_config = Arc::new(tls_config);
 
         let services = self.services;
@@ -119,8 +120,13 @@ impl ProtocolServer for MongoProtocolServer {
                     let services = services.clone();
                     async move {
                         let first = read_first_chunk(&mut stream).await?;
-                        let transport: ClientStream = if is_plaintext_mongo(&first) {
-                            warn!("Client connected without TLS; PLAIN credentials are sent unencrypted");
+                        let plaintext = is_plaintext_mongo(&first);
+                        let require_client_tls =
+                            services.config.lock().await.store.mongo.require_client_tls;
+                        let transport: ClientStream = if plaintext {
+                            if !require_client_tls {
+                                warn!("Client connected without TLS; PLAIN credentials are sent unencrypted");
+                            }
                             MaybeTlsStream::Raw(PrefixedStream::new(stream, first.freeze()))
                         } else {
                             MaybeTlsStream::new(PrefixedStream::new(stream, first.freeze()))
@@ -144,9 +150,12 @@ impl ProtocolServer for MongoProtocolServer {
                             .await
                             .context("registering session")?;
 
-                        let session =
+                        let mut session =
                             MongoSession::new(server_handle, services, wrapped_stream, remote_address)
                                 .await;
+                        if plaintext && require_client_tls {
+                            session = session.reject_plaintext();
+                        }
                         let span = session.make_logging_span();
                         tokio::select! {
                             result = session.run().instrument(span) => match result {

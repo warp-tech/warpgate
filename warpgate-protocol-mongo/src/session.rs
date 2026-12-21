@@ -69,6 +69,9 @@ pub struct MongoSession<S: AsyncRead + AsyncWrite + Send + Unpin> {
     /// Request-id counter for the replies this session builds itself.
     next_request_id: i32,
     auth_reply_mode: AuthReplyMode,
+    /// The client connected without TLS while `mongo.require_client_tls` is
+    /// set: refuse it at its first message, before it sends credentials.
+    reject_plaintext: bool,
 }
 
 impl<S: AsyncRead + AsyncWrite + Send + Unpin> DbAuthTransport for MongoSession<S> {
@@ -142,7 +145,14 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
             pending_request_id: 0,
             next_request_id: 1,
             auth_reply_mode: AuthReplyMode::Sasl,
+            reject_plaintext: false,
         }
+    }
+
+    /// Refuse this (plaintext) client with a "TLS is required" error.
+    pub fn reject_plaintext(mut self) -> Self {
+        self.reject_plaintext = true;
+        self
     }
 
     pub fn make_logging_span(&self) -> tracing::Span {
@@ -155,11 +165,49 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
     }
 
     pub async fn run(mut self) -> Result<(), MongoError> {
+        if self.reject_plaintext {
+            return self.refuse_plaintext_client().await;
+        }
         let Some(approved) = self.run_authorization().await? else {
             // Denied or disconnected; the client has already been told.
             return Ok(());
         };
         self.run_authorized(approved).await
+    }
+
+    /// Answers the client's first message (its `hello`, before any
+    /// credentials) with a "TLS is required" error and closes the connection.
+    async fn refuse_plaintext_client(&mut self) -> Result<(), MongoError> {
+        warn!("Refusing a MongoDB client that connected without TLS (mongo.require_client_tls)");
+        let Some((header, body)) = self.stream.recv().await? else {
+            return Ok(());
+        };
+        match body {
+            MessageBody::Query(_) => {
+                // Legacy drivers read `$err`; modern ones (pymongo) read
+                // `errmsg` when `ok` is 0, so send both.
+                let mut doc = Document::new();
+                doc.add("ok", 0.0_f64);
+                doc.add("errmsg", TLS_REQUIRED_MESSAGE);
+                doc.add("code", TLS_REQUIRED_CODE);
+                doc.add("codeName", "WarpgateTLSRequired");
+                doc.add("$err", TLS_REQUIRED_MESSAGE);
+                let reply = query_handshake_reply(doc.encode()?);
+                self.send_op_reply(header.request_id, reply).await?;
+            }
+            _ => {
+                self.send_error(
+                    header.request_id,
+                    AuthFailure::new(
+                        TLS_REQUIRED_CODE,
+                        "WarpgateTLSRequired",
+                        TLS_REQUIRED_MESSAGE,
+                    ),
+                )
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     /// Handles handshake and authentication traffic until the login completes.
@@ -475,6 +523,9 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
         Ok(())
     }
 }
+
+const TLS_REQUIRED_CODE: i32 = 9002;
+const TLS_REQUIRED_MESSAGE: &str = "TLS is required: this Warpgate MongoDB listener does not accept plaintext connections (the PLAIN password would be sent unencrypted). Connect with tls=true (mongosh --tls).";
 
 /// How long to wait for the client's next request to report a target
 /// connection failure on, after the login itself was already acknowledged.
