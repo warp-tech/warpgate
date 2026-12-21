@@ -51,6 +51,19 @@
         "send_to": null
       }
     },
+    "mongo": {
+      "$ref": "#/$defs/MongoConfig",
+      "default": {
+        "certificate": "",
+        "enable": false,
+        "external_host": null,
+        "external_port": null,
+        "key": "",
+        "listen": "[::]:37017",
+        "proxy_protocol": false,
+        "require_client_tls": true
+      }
+    },
     "mysql": {
       "$ref": "#/$defs/MySqlConfig",
       "default": {
@@ -271,6 +284,54 @@
         "text",
         "json"
       ]
+    },
+    "MongoConfig": {
+      "type": "object",
+      "properties": {
+        "certificate": {
+          "type": "string",
+          "default": ""
+        },
+        "enable": {
+          "type": "boolean",
+          "default": false
+        },
+        "external_host": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "external_port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "key": {
+          "type": "string",
+          "default": ""
+        },
+        "listen": {
+          "$ref": "#/$defs/ListenEndpoint",
+          "default": "[::]:37017"
+        },
+        "proxy_protocol": {
+          "description": "Accept HAProxy PROXY protocol v1/v2 headers from the listener's peer.",
+          "type": "boolean",
+          "default": false
+        },
+        "require_client_tls": {
+          "description": "Reject clients that connect without TLS. MongoDB clients send their\nWarpgate password with SASL PLAIN, i.e. in clear text unless the\nconnection is encrypted. When enabled (the default), a plaintext\nclient is refused at its first message, before it can send\ncredentials. Set to `false` to also accept plaintext clients.",
+          "type": "boolean",
+          "default": true
+        }
+      }
     },
     "MySqlConfig": {
       "type": "object",
