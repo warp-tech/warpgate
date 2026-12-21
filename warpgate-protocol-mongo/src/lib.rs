@@ -1,4 +1,5 @@
 mod client;
+mod command_log;
 mod common;
 mod error;
 mod session;

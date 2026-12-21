@@ -456,7 +456,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
             tokio::select! {
                 c2s = self.stream.recv() => match c2s? {
                     Some((header, body)) => {
-                        Self::log_client_msg(&body);
+                        crate::command_log::log_client_message(&body);
                         client.push(&header, &body)?;
                         client.flush().await?;
                     }
@@ -473,28 +473,6 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
         }
 
         Ok(())
-    }
-
-    fn log_client_msg(body: &MessageBody) {
-        let MessageBody::Msg(msg) = body else {
-            return;
-        };
-        let doc = msg.document();
-        match doc.command() {
-            Ok(command) => {
-                let db = doc
-                    .get("$db")
-                    .ok()
-                    .flatten()
-                    .and_then(|value| match value {
-                        RawBsonRef::String(db) => Some(db.to_owned()),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                info!(%command, %db, "Mongo command");
-            }
-            Err(error) => warn!(%error, "Unparseable client command"),
-        }
     }
 }
 
