@@ -4,6 +4,10 @@ use std::time::Duration;
 
 use mongo_common::auth::plain::parse_client_payload;
 use mongo_common::bson::{Binary, BinarySubtype};
+use mongowire::MessageBody;
+use mongowire::api::response::op_msg;
+use mongowire::api::{handshake_reply, ping_reply, query_handshake_reply};
+use mongowire::messages::{Header, MsgFlags, OpReply, Opcode};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 use tracing::{error, info, info_span, warn};
@@ -17,14 +21,9 @@ use warpgate_core::{
 };
 use wirebson::{Bson, Document, RawBsonRef, RawDocument};
 
-use mongowire::MessageBody;
-use mongowire::api::response::op_msg;
-use mongowire::api::{handshake_reply, ping_reply, query_handshake_reply};
-use mongowire::messages::{Header, MsgFlags, Opcode, OpReply};
-
 use crate::client::MongoClient;
 use crate::error::MongoError;
-use crate::stream::{MongoStream, MAX_MESSAGE_SIZE};
+use crate::stream::{MAX_MESSAGE_SIZE, MongoStream};
 
 /// Which reply shape the outcome of a login has to travel in. Drivers either
 /// attach PLAIN credentials to the first `hello` (`speculativeAuthenticate`)
@@ -354,7 +353,11 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
         }
     }
 
-    async fn send_error(&mut self, request_id: i32, failure: AuthFailure) -> Result<(), MongoError> {
+    async fn send_error(
+        &mut self,
+        request_id: i32,
+        failure: AuthFailure,
+    ) -> Result<(), MongoError> {
         let mut doc = Document::new();
         doc.add("ok", 0.0_f64);
         doc.add("errmsg", failure.message);
@@ -511,7 +514,10 @@ enum SpeculativeAuth {
 
 /// Extracts PLAIN credentials from a SASL command document.
 fn plain_credentials(doc: &RawDocument) -> Result<(String, String), AuthFailure> {
-    let mechanism = match doc.get("mechanism").map_err(|e| auth_failure(e.to_string()))? {
+    let mechanism = match doc
+        .get("mechanism")
+        .map_err(|e| auth_failure(e.to_string()))?
+    {
         Some(RawBsonRef::String(name)) => name.to_owned(),
         _ => return Err(auth_failure("missing SASL mechanism")),
     };
@@ -525,13 +531,15 @@ fn plain_credentials(doc: &RawDocument) -> Result<(String, String), AuthFailure>
             ),
         ));
     }
-    let payload = match doc.get("payload").map_err(|e| auth_failure(e.to_string()))? {
+    let payload = match doc
+        .get("payload")
+        .map_err(|e| auth_failure(e.to_string()))?
+    {
         Some(RawBsonRef::Binary(binary)) => binary.bytes,
         Some(RawBsonRef::String(payload)) => payload.as_bytes().to_vec(),
         _ => return Err(auth_failure("missing SASL payload")),
     };
-    let message =
-        parse_client_payload(&payload).map_err(|e| auth_failure(e.to_string()))?;
+    let message = parse_client_payload(&payload).map_err(|e| auth_failure(e.to_string()))?;
     Ok((message.authc_id, message.password))
 }
 

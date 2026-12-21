@@ -189,8 +189,11 @@ mod tests {
         let mut doc = Document::new();
         doc.add("hello", 1_i32);
         let body = mongowire::MessageBody::Msg(
-            mongowire::api::response::op_msg(mongowire::messages::MsgFlags::empty(), doc.encode().unwrap())
-                .unwrap(),
+            mongowire::api::response::op_msg(
+                mongowire::messages::MsgFlags::empty(),
+                doc.encode().unwrap(),
+            )
+            .unwrap(),
         );
         let mut header = mongowire::messages::Header::new(1, 0, mongowire::messages::Opcode::Msg);
         let mut out = BytesMut::new();

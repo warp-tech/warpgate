@@ -91,8 +91,11 @@ mod tests {
             doc.add("ping", 1_i32);
             doc.add("ok", 1.0_f64);
             let body = mongowire::MessageBody::Msg(
-                mongowire::api::response::op_msg(mongowire::messages::MsgFlags::empty(), doc.encode().unwrap())
-                    .unwrap(),
+                mongowire::api::response::op_msg(
+                    mongowire::messages::MsgFlags::empty(),
+                    doc.encode().unwrap(),
+                )
+                .unwrap(),
             );
             let mut header =
                 mongowire::messages::Header::new(7, 0, mongowire::messages::Opcode::Msg);

@@ -3,6 +3,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 use mongo_common::auth::scram::{ScramClient, ScramMechanism};
 use mongo_common::bson::{Binary, BinarySubtype};
+use mongowire::MessageBody;
+use mongowire::api::response::op_msg;
+use mongowire::messages::{Header, MsgFlags};
 use tokio::net::TcpStream;
 use tracing::{debug, info};
 use warpgate_common::{DatabaseTargetAuth, SecretResolver, TargetMongoOptions};
@@ -10,16 +13,11 @@ use warpgate_core::AdmittedTarget;
 use warpgate_tls::{MaybeTlsStream, TlsMode, configure_tls_connector};
 use wirebson::{Bson, Document};
 
-use mongowire::MessageBody;
-use mongowire::api::response::op_msg;
-use mongowire::messages::{Header, MsgFlags};
-
 use crate::error::MongoError;
 use crate::stream::MongoStream;
 
 pub struct MongoClient {
-    stream:
-        MongoStream<MaybeTlsStream<TcpStream, warpgate_tls::ClientTlsStream<TcpStream>>>,
+    stream: MongoStream<MaybeTlsStream<TcpStream, warpgate_tls::ClientTlsStream<TcpStream>>>,
     request_id: i32,
 }
 
@@ -238,7 +236,9 @@ fn payload_str(doc: &Document) -> Result<String, MongoError> {
         Some(Bson::Binary(binary)) => String::from_utf8(binary.bytes.clone())
             .map_err(|_| MongoError::InvalidAuthPayload("non-UTF-8 SASL payload".into())),
         Some(Bson::String(payload)) => Ok(payload.clone()),
-        _ => Err(MongoError::InvalidAuthPayload("missing SASL payload".into())),
+        _ => Err(MongoError::InvalidAuthPayload(
+            "missing SASL payload".into(),
+        )),
     }
 }
 
