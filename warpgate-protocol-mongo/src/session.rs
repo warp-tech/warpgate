@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use mongo_common::auth::plain::parse_client_payload;
 use mongo_common::bson::{Binary, BinarySubtype};
@@ -422,15 +423,27 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
             Ok(client) => client,
             Err(error) => {
                 error!(%error, "Target connection failed");
-                self.send_error(
-                    self.pending_request_id,
-                    AuthFailure::new(
-                        9001,
-                        "WarpgateTargetError",
-                        "Failed to connect to the target database",
-                    ),
-                )
-                .await?;
+                // The login was already acknowledged by `send_auth_ok`, which
+                // answered `pending_request_id`. A second reply to that request
+                // has a `responseTo` the driver is no longer waiting for, so
+                // answer the client's following requests with the error
+                // instead (drivers may pipeline a few before reading).
+                for _ in 0..TARGET_FAILURE_MAX_REPLIES {
+                    let Ok(Ok(Some((header, _)))) =
+                        tokio::time::timeout(TARGET_FAILURE_REPLY_WAIT, self.stream.recv()).await
+                    else {
+                        break;
+                    };
+                    self.send_error(
+                        header.request_id,
+                        AuthFailure::new(
+                            9001,
+                            "WarpgateTargetError",
+                            "Failed to connect to the target database",
+                        ),
+                    )
+                    .await?;
+                }
                 return Err(error);
             }
         };
@@ -481,6 +494,12 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
         }
     }
 }
+
+/// How long to wait for the client's next request to report a target
+/// connection failure on, after the login itself was already acknowledged.
+const TARGET_FAILURE_REPLY_WAIT: Duration = Duration::from_secs(30);
+/// Upper bound on error replies sent before closing such a connection.
+const TARGET_FAILURE_MAX_REPLIES: usize = 16;
 
 /// The outcome of inspecting a hello for speculative authentication.
 enum SpeculativeAuth {
