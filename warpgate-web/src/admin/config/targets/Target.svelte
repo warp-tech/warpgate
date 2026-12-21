@@ -602,8 +602,7 @@
                                         target.requireApproval =
                                             !target.requireApproval
                                         if (target.requireApproval) {
-                                            target.requireCommandApproval =
-                                                false
+                                            target.requireCommandApproval = false
                                         }
                                         update()
                                     }}
@@ -634,9 +633,7 @@
                                         on:change={() => {
                                             target.requireCommandApproval =
                                                 !target.requireCommandApproval
-                                            if (
-                                                target.requireCommandApproval
-                                            ) {
+                                            if (target.requireCommandApproval) {
                                                 target.requireApproval = false
                                             }
                                             update()

@@ -342,13 +342,13 @@
                                 </span>
                                 <strong>{entry.command.target}</strong>
                             </div>
-                            <pre
-                                class="command-approval-command">{entry
+                            <pre class="command-approval-command">{entry
                                     .command.command}</pre>
                             {#if entry.command.environment.length}
                                 <div class="small text-muted">
                                     Environment:
-                                    {#each entry.command.environment as env (env.name)}
+                                    {#each entry.command
+                                        .environment as env (env.name)}
                                         <code>{env.name}={env.value}</code>
                                     {/each}
                                 </div>
