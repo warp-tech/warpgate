@@ -508,6 +508,7 @@ mod tests {
             ticket_requests_disabled: false,
             ticket_require_approval: false,
             require_approval: false,
+            require_command_approval: false,
             ticket_max_uses: None,
             provider: None,
         }
@@ -587,6 +588,7 @@ mod tests {
             ticket_require_approval: Set(false),
             ticket_max_uses: Set(None),
             require_approval: Set(require_approval),
+            require_command_approval: Set(false),
             ..Default::default()
         }
         .insert(&db)

@@ -21,6 +21,13 @@ pub enum SessionApprovalStep {
     Bypassed,
 }
 
+/// What happened to an SSH command's request for an administrator's approval
+#[derive(Clone, Copy)]
+pub enum CommandApprovalStep {
+    Requested,
+    TimedOut,
+}
+
 #[derive(Clone, Copy)]
 pub enum CredentialChange {
     Created,
@@ -320,6 +327,38 @@ pub enum AuditEvent {
         resolved_by: String,
         resolved_by_user_id: UserId,
         approved: bool,
+    },
+    CommandApproval {
+        step: CommandApprovalStep,
+        request_id: Uuid,
+        session_id: UserSessionId,
+        client_ip: String,
+        user_id: UserId,
+        username: String,
+        target_name: String,
+        command: String,
+    },
+    CommandApprovalResolved {
+        request_id: Uuid,
+        session_id: UserSessionId,
+        client_ip: String,
+        user_id: UserId,
+        username: String,
+        target_name: String,
+        command: String,
+        resolved_by: String,
+        resolved_by_user_id: UserId,
+        approved: bool,
+    },
+    /// The approved command was forwarded to the target. Emitted by the
+    /// session that ran it, after the target connection was established.
+    CommandApprovalExecuted {
+        request_id: Uuid,
+        session_id: UserSessionId,
+        user_id: UserId,
+        username: String,
+        target_name: String,
+        command: String,
     },
     /// A login that failed before its user was known
     UserAuthenticationFailed {
@@ -1005,6 +1044,92 @@ impl AuditEvent {
                     approved = approved,
                     related_users = %format_related_ids(&related),
                     "Session approval resolved",
+                );
+            }
+            Self::CommandApproval {
+                step,
+                request_id,
+                session_id,
+                client_ip,
+                user_id,
+                username,
+                target_name,
+                command,
+            } => {
+                let (event, message) = match step {
+                    CommandApprovalStep::Requested => (
+                        "CommandApprovalRequested1",
+                        "SSH command is awaiting administrator approval",
+                    ),
+                    CommandApprovalStep::TimedOut => {
+                        ("CommandApprovalTimedOut1", "SSH command approval timed out")
+                    }
+                };
+                info!(
+                    target: "audit",
+                    _type = event,
+                    request = %request_id,
+                    session = %session_id,
+                    client_ip = %client_ip,
+                    user_id = %user_id,
+                    username = %username,
+                    target = %target_name,
+                    command = %command,
+                    related_users = %format_related_ids(&[*user_id]),
+                    "{message}",
+                );
+            }
+            Self::CommandApprovalResolved {
+                request_id,
+                session_id,
+                client_ip,
+                user_id,
+                username,
+                target_name,
+                command,
+                resolved_by,
+                resolved_by_user_id,
+                approved,
+            } => {
+                let mut related = vec![*user_id];
+                if resolved_by_user_id != user_id {
+                    related.push(*resolved_by_user_id);
+                }
+                info!(
+                    target: "audit",
+                    _type = "CommandApprovalResolved1",
+                    request = %request_id,
+                    session = %session_id,
+                    client_ip = %client_ip,
+                    user_id = %user_id,
+                    username = %username,
+                    target = %target_name,
+                    command = %command,
+                    resolved_by = %resolved_by,
+                    approved = approved,
+                    related_users = %format_related_ids(&related),
+                    "SSH command approval resolved",
+                );
+            }
+            Self::CommandApprovalExecuted {
+                request_id,
+                session_id,
+                user_id,
+                username,
+                target_name,
+                command,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "CommandApprovalExecuted1",
+                    request = %request_id,
+                    session = %session_id,
+                    user_id = %user_id,
+                    username = %username,
+                    target = %target_name,
+                    command = %command,
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Approved SSH command forwarded to the target",
                 );
             }
             Self::UserAuthenticationFailed {

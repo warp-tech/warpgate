@@ -576,6 +576,8 @@ async fn run_target_menu_loop(
             | Event::Menu(_)
             | Event::AdminApprovalPending
             | Event::AdminApprovalResolved { .. }
+            | Event::CommandApprovalPending
+            | Event::CommandApprovalResolved { .. }
             | Event::ClientChannelOpenResult(_, _)
             | Event::ServerChannelOpenResult(_, _) => {}
         }

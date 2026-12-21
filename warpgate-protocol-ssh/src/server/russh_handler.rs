@@ -36,7 +36,7 @@ pub enum ServerHandlerEvent {
     Authenticated(HandleWrapper),
     ChannelOpenSession(ServerChannelId, ChannelOpenHandleWrapper),
     SubsystemRequest(ServerChannelId, String, oneshot::Sender<bool>),
-    PtyRequest(ServerChannelId, PtyRequest, oneshot::Sender<()>),
+    PtyRequest(ServerChannelId, PtyRequest, oneshot::Sender<bool>),
     ShellRequest(ServerChannelId, oneshot::Sender<bool>),
     AuthPublicKey(Secret<String>, PublicKey, oneshot::Sender<Auth>),
     AuthPublicKeyOffer(Secret<String>, PublicKey, oneshot::Sender<Auth>),
@@ -51,8 +51,8 @@ pub enum ServerHandlerEvent {
     ExecRequest(ServerChannelId, Bytes, oneshot::Sender<bool>),
     ChannelOpenDirectTcpIp(ServerChannelId, DirectTCPIPParams, ChannelOpenHandleWrapper),
     ChannelOpenDirectStreamlocal(ServerChannelId, String, ChannelOpenHandleWrapper),
-    EnvRequest(ServerChannelId, String, String, oneshot::Sender<()>),
-    X11Request(ServerChannelId, X11Request, oneshot::Sender<()>),
+    EnvRequest(ServerChannelId, String, String, oneshot::Sender<bool>),
+    X11Request(ServerChannelId, X11Request, oneshot::Sender<bool>),
     TcpIpForward(String, u32, oneshot::Sender<bool>),
     CancelTcpIpForward(String, u32, oneshot::Sender<bool>),
     StreamlocalForward(String, oneshot::Sender<bool>),
@@ -203,8 +203,11 @@ impl russh::server::Handler for ServerHandler {
             tx,
         ))?;
 
-        let _ = rx.await;
-        session.channel_success(channel)?;
+        if rx.await.unwrap_or(false) {
+            session.channel_success(channel)?;
+        } else {
+            session.channel_failure(channel)?;
+        }
         Ok(())
     }
 
@@ -442,8 +445,11 @@ impl russh::server::Handler for ServerHandler {
             variable_value,
             tx,
         ))?;
-        let _ = rx.await;
-        session.channel_success(channel)?;
+        if rx.await.unwrap_or(false) {
+            session.channel_success(channel)?;
+        } else {
+            session.channel_failure(channel)?;
+        }
         Ok(())
     }
 
@@ -510,8 +516,11 @@ impl russh::server::Handler for ServerHandler {
             },
             tx,
         ))?;
-        let _ = rx.await;
-        session.channel_success(channel)?;
+        if rx.await.unwrap_or(false) {
+            session.channel_success(channel)?;
+        } else {
+            session.channel_failure(channel)?;
+        }
         Ok(())
     }
 

@@ -30,6 +30,10 @@ pub enum ResourceError {
     NotFound,
     #[error("a target's protocol cannot be changed after creation")]
     ProtocolChange,
+    #[error("command approval is only available for SSH targets")]
+    CommandApprovalNotSsh,
+    #[error("session approval and command approval cannot both be required")]
+    ConflictingApprovals,
     #[error("the role is already assigned")]
     RoleAlreadyAssigned,
     #[error("managed by {}", .0.label())]
@@ -213,6 +217,7 @@ pub(crate) mod tests {
             ticket_requests_disabled: false,
             ticket_require_approval: false,
             require_approval: false,
+            require_command_approval: false,
             ticket_max_uses: None,
         }
     }

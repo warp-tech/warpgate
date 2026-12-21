@@ -31,6 +31,8 @@ pub struct TargetSpec {
     pub ticket_require_approval: bool,
     #[serde(default)]
     pub require_approval: bool,
+    #[serde(default)]
+    pub require_command_approval: bool,
     #[schemars(range(min = 1))]
     pub ticket_max_uses: Option<i16>,
     /// Names written in `options` where the database holds row IDs
@@ -58,6 +60,7 @@ impl TargetSpec {
             ticket_requests_disabled,
             ticket_require_approval,
             require_approval,
+            require_command_approval,
             ticket_max_uses,
             references: _,
         } = self;
@@ -71,6 +74,7 @@ impl TargetSpec {
             ticket_requests_disabled: *ticket_requests_disabled,
             ticket_require_approval: *ticket_require_approval,
             require_approval: *require_approval,
+            require_command_approval: *require_command_approval,
             ticket_max_uses: *ticket_max_uses,
         }
     }

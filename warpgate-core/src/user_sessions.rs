@@ -7,7 +7,8 @@ use uuid::Uuid;
 use warpgate_common::{UserId, UserSessionId, WarpgateError};
 use warpgate_db_entities::UserSession::{EndedTargetSessions, mark_ended_in_transaction};
 use warpgate_db_entities::{
-    HttpSession, SessionApprovalRequest, TargetSession, UserSession, begin_write,
+    CommandApprovalRequest, HttpSession, SessionApprovalRequest, TargetSession, UserSession,
+    begin_write,
 };
 
 use crate::logging::AuditEvent;
@@ -23,6 +24,9 @@ pub async fn settle(ended: EndedTargetSessions, db: &DatabaseConnection) {
     }
     if let Err(error) = SessionApprovalRequest::abandon_requests_for_session(db, id).await {
         error!(%error, %id, "Could not close the session's approval requests");
+    }
+    if let Err(error) = CommandApprovalRequest::abandon_requests_for_session(db, id).await {
+        error!(%error, %id, "Could not close the session's command approval requests");
     }
 }
 

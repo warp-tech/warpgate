@@ -28,11 +28,11 @@
 
     async function reload() {
         try {
-            const { sessions, tickets } = await loadPendingRequests({
+            const { sessions, commands, tickets } = await loadPendingRequests({
                 canSeeSessions,
                 canManageTickets,
             })
-            sessionCount = sessions.length
+            sessionCount = sessions.length + commands.length
             ticketCount = tickets.length
         } catch {
             // A transient failure leaves the last known counts in place rather

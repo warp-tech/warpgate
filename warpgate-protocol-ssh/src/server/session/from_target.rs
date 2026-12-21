@@ -133,6 +133,18 @@ impl ServerSession {
             RCEvent::State(state) => match state {
                 RCState::Connected => {
                     self.target.connected();
+                    // The approved command is now being forwarded to the
+                    // connected target; stamp and audit it.
+                    if let Some(request_id) = self
+                        .command_approval
+                        .as_mut()
+                        .and_then(|state| state.executed_request.take())
+                    {
+                        let services = self.services.clone();
+                        tokio::spawn(async move {
+                            services.mark_command_executed(request_id).await;
+                        });
+                    }
                     let msg = self
                         .service_output
                         .render_final_success_static_frame()
@@ -263,7 +275,12 @@ impl ServerSession {
                 self.handle_unknown_host_key(key, reply).await?;
             }
             RCEvent::ForwardedTcpIp(id, params) => {
-                if let Some(session) = self.client.handle() {
+                if self.command_approval.is_some() {
+                    // A command-approval session runs one approved command;
+                    // the target gets no channels of its own.
+                    warn!("Refusing target-initiated channel on a command-approval target");
+                    let _ = self.send_command(RCCommand::Channel(id, ChannelOperation::Close));
+                } else if let Some(session) = self.client.handle() {
                     #[allow(clippy::unwrap_used)]
                     let recording = (
                         TrafficRecorderKey::Tcp(
@@ -295,7 +312,12 @@ impl ServerSession {
                 }
             }
             RCEvent::ForwardedStreamlocal(id, params) => {
-                if let Some(session) = self.client.handle() {
+                if self.command_approval.is_some() {
+                    // A command-approval session runs one approved command;
+                    // the target gets no channels of its own.
+                    warn!("Refusing target-initiated channel on a command-approval target");
+                    let _ = self.send_command(RCCommand::Channel(id, ChannelOperation::Close));
+                } else if let Some(session) = self.client.handle() {
                     let recording = (
                         TrafficRecorderKey::Socket(params.socket_path.clone()),
                         SshRecordingMetadata::ForwardedSocket {
@@ -314,14 +336,24 @@ impl ServerSession {
                 }
             }
             RCEvent::ForwardedAgent(id) => {
-                if let Some(session) = self.client.handle() {
+                if self.command_approval.is_some() {
+                    // A command-approval session runs one approved command;
+                    // the target gets no channels of its own.
+                    warn!("Refusing target-initiated channel on a command-approval target");
+                    let _ = self.send_command(RCCommand::Channel(id, ChannelOperation::Close));
+                } else if let Some(session) = self.client.handle() {
                     self.open_server_channel_in_background(id, async move {
                         session.channel_open_agent().await
                     });
                 }
             }
             RCEvent::X11(id, originator_address, originator_port) => {
-                if let Some(session) = self.client.handle() {
+                if self.command_approval.is_some() {
+                    // A command-approval session runs one approved command;
+                    // the target gets no channels of its own.
+                    warn!("Refusing target-initiated channel on a command-approval target");
+                    let _ = self.send_command(RCCommand::Channel(id, ChannelOperation::Close));
+                } else if let Some(session) = self.client.handle() {
                     self.open_server_channel_in_background(id, async move {
                         session
                             .channel_open_x11(originator_address, originator_port)
@@ -428,6 +460,13 @@ impl ServerSession {
 
         match result {
             Ok(()) => {
+                // A command-approval channel was already confirmed to the
+                // client locally (so it would send its exec before the
+                // target was dialed); this is the target answering the
+                // open forwarded after approval. Nothing to confirm again.
+                if self.channels.get(&id).is_some_and(Channel::is_open) {
+                    return Ok(());
+                }
                 // The recorder is attached before the deferred output is
                 // replayed, so the target's first bytes are recorded too.
                 let recorder = match self.channels.take_pending_recording(id) {

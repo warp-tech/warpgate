@@ -46,6 +46,10 @@ pub fn admin_api_app() -> impl IntoEndpoint {
             crate::api::sessions_list::api_get_sessions_changes_stream,
         )
         .at(
+            "/command-approvals/changes",
+            crate::api::command_approvals::api_get_command_approvals_stream,
+        )
+        .at(
             "/session-approvals/changes",
             crate::api::session_approvals::api_get_session_approvals_stream,
         )

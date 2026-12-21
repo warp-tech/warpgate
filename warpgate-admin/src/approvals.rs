@@ -97,9 +97,26 @@ async fn check_self_approval(
     pending: &PendingApproval,
     decision: ApprovalDecision,
 ) -> Result<(), WarpgateError> {
-    if matches!(approver, Approver::TheUserThemselves)
-        || matches!(decision, ApprovalDecision::Rejected)
-    {
+    if matches!(approver, Approver::TheUserThemselves) {
+        return Ok(());
+    }
+    check_not_self_approval(
+        ctx,
+        &pending.username,
+        matches!(decision, ApprovalDecision::Approved(_)),
+    )
+    .await
+}
+
+/// An administrator may not approve their own request unless they could
+/// have removed the gate themselves (`TargetsEdit`). Rejecting your own
+/// request is always fine.
+pub async fn check_not_self_approval(
+    ctx: &AuthenticatedRequestContext,
+    requester_username: &str,
+    approved: bool,
+) -> Result<(), WarpgateError> {
+    if !approved {
         return Ok(());
     }
 
@@ -108,7 +125,7 @@ async fn check_self_approval(
         return Ok(());
     };
 
-    if !username_eq_ci(&pending.username, username)
+    if !username_eq_ci(requester_username, username)
         || has_admin_permission(ctx, Some(AdminPermission::TargetsEdit)).await?
     {
         return Ok(());

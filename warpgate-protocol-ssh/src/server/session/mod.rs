@@ -20,7 +20,9 @@ use warpgate_common::eventhub::{EventHub, EventSender};
 use warpgate_common::helpers::net::PreAuth;
 use warpgate_common::{TargetId, TargetSSHOptions, UserSessionId, WarpgateError};
 use warpgate_common_http::ext::construct_external_url;
-use warpgate_core::approvals::{GateOutcome, GatedConnection};
+use warpgate_core::approvals::{
+    CommandApprovalAsk, CommandGateOutcome, GateOutcome, GatedConnection,
+};
 use warpgate_core::recordings::TrafficConnectionParams;
 use warpgate_core::{
     AdmittedTarget, ApprovedTarget, ConfigProvider, Services, TargetAuthorization,
@@ -76,7 +78,39 @@ pub enum Event {
     AdminApprovalResolved {
         approved: Option<ApprovedTarget<TargetSSHOptions>>,
     },
+    CommandApprovalPending,
+    CommandApprovalResolved {
+        approved: Option<(ApprovedTarget<TargetSSHOptions>, Uuid)>,
+    },
 }
+
+/// State of a per-command approval session. Present for the whole session
+/// once a command-approval target is chosen: it is what makes the session
+/// single-command, before and after the decision.
+#[derive(Default)]
+pub(super) struct CommandApprovalSession {
+    /// The one session channel the command runs on, once opened
+    pub channel: Option<Uuid>,
+    /// Environment pairs asked for before the exec, shown to the approver
+    /// and forwarded only with an approved command
+    pub environment: Vec<(String, String)>,
+    /// The exec put to the administrator, once submitted
+    pub command: Option<String>,
+    /// Stdin/EOF/signal operations received while the decision is pending,
+    /// replayed in order after the approved exec
+    pub held_ops: Vec<ChannelOperation>,
+    pub held_bytes: usize,
+    /// Approved request to stamp executed once the target is connected
+    pub executed_request: Option<Uuid>,
+    /// The approved command has been forwarded; client operations on the
+    /// command channel flow normally from here
+    pub forwarded: bool,
+}
+
+/// Stdin held while a command approval is pending. A compliant client is
+/// bounded by the channel window Warpgate advertised; this caps a client
+/// that ignores it.
+pub(super) const MAX_HELD_STDIN_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone)]
 pub enum TrafficRecorderKey {
@@ -107,6 +141,7 @@ pub struct ServerSession {
     client: ClientLink,
     auth: Authenticator,
     remember_approval_by: RememberApprovalBy,
+    command_approval: Option<CommandApprovalSession>,
     /// A disconnect event used for the approval waiter
     disconnect_token: CancellationToken,
 }
@@ -171,6 +206,7 @@ impl ServerSession {
             client,
             auth: Authenticator::new(id, remote_address.ip(), services, pre_auth).await?,
             remember_approval_by: RememberApprovalBy::Nothing,
+            command_approval: None,
             disconnect_token: CancellationToken::new(),
         };
 
@@ -397,6 +433,89 @@ impl ServerSession {
         });
     }
 
+    /// Wait for a command approval in a background task, report back via
+    /// Event::CommandApprovalResolved. The target is not dialed unless the
+    /// exact command is approved.
+    pub(super) fn spawn_command_approval_gate(
+        &self,
+        authorization: TargetAuthorization<TargetSSHOptions>,
+        ask: CommandApprovalAsk,
+    ) {
+        let services = self.services.clone();
+        let session_id = self.id;
+        let cancel = self.disconnect_token.clone();
+        let event_sender = self.event_sender.clone();
+        let notify_sender = self.event_sender.clone();
+
+        tokio::spawn(async move {
+            let gate =
+                services.require_command_approval(authorization, session_id, ask, || async move {
+                    let _ = notify_sender.send_once(Event::CommandApprovalPending).await;
+                    Ok::<_, WarpgateError>(())
+                });
+
+            let approved = tokio::select! {
+                () = cancel.cancelled() => None,
+                outcome = gate => outcome.map_or_else(
+                    |error| {
+                        error!(%error, "Failed to hold the command for administrator approval");
+                        None
+                    },
+                    |outcome| match outcome {
+                        CommandGateOutcome::Approved { target, request_id } => {
+                            Some((target, request_id))
+                        }
+                        CommandGateOutcome::Refused | CommandGateOutcome::Expired => None,
+                    },
+                ),
+            };
+            let _ = event_sender
+                .send_once(Event::CommandApprovalResolved { approved })
+                .await;
+        });
+    }
+
+    /// Forward the approved command: open the target channel, then the
+    /// approved environment and exec, then everything the client sent while
+    /// waiting, in order. The remote client queues these until the dial
+    /// completes.
+    fn forward_approved_command(&mut self, request_id: Uuid) {
+        let Some(state) = &mut self.command_approval else {
+            return;
+        };
+        let (Some(channel_id), Some(command)) = (state.channel, state.command.clone()) else {
+            return;
+        };
+        state.executed_request = Some(request_id);
+        state.forwarded = true;
+        let environment = std::mem::take(&mut state.environment);
+        let held_ops = std::mem::take(&mut state.held_ops);
+        state.held_bytes = 0;
+
+        let sender = self.event_sender.clone();
+        self.send_command_with_reply(
+            RCCommand::Channel(channel_id, ChannelOperation::OpenShell),
+            move |result| async move {
+                let _ = sender
+                    .send_once(Event::ClientChannelOpenResult(channel_id, result))
+                    .await;
+            },
+        );
+        for (name, value) in environment {
+            let _ = self.send_command(RCCommand::Channel(
+                channel_id,
+                ChannelOperation::RequestEnv(name, value),
+            ));
+        }
+        let _ = self.send_command(RCCommand::Channel(
+            channel_id,
+            ChannelOperation::RequestExec(command),
+        ));
+        for op in held_ops {
+            let _ = self.send_command(RCCommand::Channel(channel_id, op));
+        }
+    }
+
     /// The dial consumes the capability minted when the target session started.
     async fn connect_remote(&self, admitted: AdmittedTarget<TargetSSHOptions>) -> Result<()> {
         let ssh_chain = resolve_approved_ssh_chain(&self.services, admitted).await?;
@@ -578,6 +697,35 @@ impl ServerSession {
                         "Waiting for an administrator to approve this session...",
                     )?;
                 }
+                Event::CommandApprovalPending => {
+                    self.emit_service_message(
+                        "Waiting for an administrator to approve this command...",
+                    )?;
+                }
+                Event::CommandApprovalResolved { approved } => {
+                    if !self.target.is_awaiting_command_approval() {
+                        // The user has aborted the wait by now
+                        return Ok(());
+                    }
+                    let Some((approved, request_id)) = approved else {
+                        self.close(CloseReason::Notice(
+                            "Command was not approved by an administrator",
+                        ))
+                        .await;
+                        return Ok(());
+                    };
+                    match self.enter_approved_target(approved).await {
+                        Ok(()) => {
+                            self.forward_approved_command(request_id);
+                            let _ = self.maybe_connect_remote().await;
+                        }
+                        Err(error) => {
+                            error!(?error, "Failed to start the target session");
+                            self.close(CloseReason::Notice("Target connection failed"))
+                                .await;
+                        }
+                    }
+                }
                 Event::AdminApprovalResolved { approved } => {
                     if !self.target.is_awaiting_approval() {
                         // The user has aborted the wait by now
@@ -650,6 +798,10 @@ impl ServerSession {
             TargetSessionStart::Started(admitted) => self.stamp_approved_target(admitted).await,
             TargetSessionStart::NeedsApproval(authorization) => {
                 Ok(self.target.require_approval(authorization)?)
+            }
+            TargetSessionStart::NeedsCommandApproval(authorization) => {
+                self.command_approval = Some(CommandApprovalSession::default());
+                Ok(self.target.require_command_approval(authorization)?)
             }
         }
     }
