@@ -94,9 +94,14 @@ class Test:
         with admin_client(url) as api:
             approval = wait_for_pending_command(api, target.name, user.username)
             assert approval.command == "echo approved-marker"
-            assert [
-                (env.name, env.value) for env in approval.environment
-            ] == [("WARPGATE_TEST_FOO", "bar")]
+            # OpenSSH also sends locale variables (LANG/LC_*) unprompted;
+            # those are fine, but nothing else may ride along, and the
+            # explicitly sent variable must be there verbatim.
+            environment = {env.name: env.value for env in approval.environment}
+            assert environment.pop("WARPGATE_TEST_FOO") == "bar"
+            assert all(
+                name == "LANG" or name.startswith("LC_") for name in environment
+            ), f"unexpected environment forwarded: {environment}"
             # Nothing has run yet: the client is still held.
             assert client.poll() is None
             api.approve_command(
