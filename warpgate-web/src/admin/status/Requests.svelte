@@ -243,7 +243,9 @@
 
         <div class="list-group list-group-flush">
             {#each entries as entry (entry.key)}
-                <div class="list-group-item d-flex align-items-center gap-4">
+                <div
+                    class="list-group-item d-flex flex-wrap align-items-center gap-4"
+                >
                     {#if entry.kind === 'session'}
                         <Fa icon={faComputer} fw />
                         <div>
@@ -334,7 +336,7 @@
                         </div>
                     {:else if entry.kind === 'command'}
                         <Fa icon={faTerminal} fw />
-                        <div class="flex-grow-1">
+                        <div class="command-approval-body">
                             <div>
                                 <strong>{entry.command.username}</strong>
                                 <span class="text-muted">
@@ -478,12 +480,20 @@
 </Modal>
 
 <style>
+    /* The command is the decision, so it gets the full row width on
+       narrow screens and the buttons wrap below it instead of
+       squeezing it into a column. */
+    .command-approval-body {
+        flex: 1 1 20rem;
+        min-width: 0;
+    }
+
     .command-approval-command {
         margin: 0.5rem 0;
         padding: 0.5rem 0.75rem;
         border: 1px solid var(--bs-border-color);
         border-radius: 0.375rem;
-        background: var(--bs-tertiary-bg);
+        color: inherit;
         font-size: 0.875rem;
         white-space: pre-wrap;
         word-break: break-all;
