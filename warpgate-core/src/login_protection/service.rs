@@ -163,11 +163,7 @@ impl LoginProtectionService {
         db: &C,
         username: &str,
     ) -> Result<Option<bool>, WarpgateError> {
-        let Some(user) = User::Entity::find()
-            .filter(User::Entity::username_eq_ci(username))
-            .one(db)
-            .await?
-        else {
+        let Some(user) = User::Entity::find_by_username(username).one(db).await? else {
             return Ok(None);
         };
         Ok(Some(

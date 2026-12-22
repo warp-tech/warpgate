@@ -109,6 +109,8 @@ pub enum WarpgateError {
     SessionNotApproved,
     #[error("cluster peer unreachable: {0}")]
     ClusterPeerUnreachable(String),
+    #[error("refusing to impersonate {0:?} on a Kubernetes target")]
+    ImpersonationRefused(String),
     #[error(transparent)]
     Encryption(#[from] crate::encryption::EncryptionError),
 }
@@ -156,6 +158,7 @@ impl UserFacingReason for WarpgateError {
             | Self::InvalidRequest(_)
             | Self::RequestBodyTooLarge
             | Self::RequestBodyTimeout
+            | Self::ImpersonationRefused(_)
             | Self::SessionEnd => self.to_string(),
 
             Self::Sso(e) => e.user_facing_reason(),
@@ -246,7 +249,9 @@ impl ResponseError for WarpgateError {
                 poem::http::StatusCode::FORBIDDEN
             }
             Self::SessionLimitReached => poem::http::StatusCode::TOO_MANY_REQUESTS,
-            Self::SessionNotApproved => poem::http::StatusCode::FORBIDDEN,
+            Self::SessionNotApproved | Self::ImpersonationRefused(_) => {
+                poem::http::StatusCode::FORBIDDEN
+            }
             Self::ClusterPeerUnreachable(_) => poem::http::StatusCode::BAD_GATEWAY,
             _ => poem::http::StatusCode::INTERNAL_SERVER_ERROR,
         }

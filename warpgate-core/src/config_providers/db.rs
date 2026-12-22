@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use data_encoding::BASE64;
@@ -23,6 +23,7 @@ use warpgate_common::{
     WarpgateError,
 };
 use warpgate_db_entities as entities;
+use warpgate_db_entities::UserRoleAssignment::GroupNames;
 use warpgate_sso::SsoProviderConfig;
 
 use super::{ConfigProvider, ValidatedApiToken, connectable_target};
@@ -296,8 +297,7 @@ impl DatabaseConfigProvider {
         &self,
         username: &str,
     ) -> Result<Option<entities::User::Model>, WarpgateError> {
-        let user_model = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
+        let user_model = entities::User::Entity::find_by_username(username)
             .one(&self.db)
             .await?;
         if user_model.is_none() {
@@ -395,8 +395,7 @@ impl DatabaseConfigProvider {
             }
         }
 
-        let existing_user = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(&preferred_username))
+        let existing_user = entities::User::Entity::find_by_username(&preferred_username)
             .one(db)
             .await?;
 
@@ -463,6 +462,33 @@ impl DatabaseConfigProvider {
 
         Ok(Some(preferred_username))
     }
+}
+
+/// Role names in SSO mappings ignore case on every database. A MySQL
+/// collation would ignore it in a query while Postgres and SQLite would not
+fn role_key(name: &str) -> String {
+    name.to_lowercase()
+}
+
+/// Roles that SSO role sync manages: those in `names`, or all roles when `None`
+fn managed_roles<R>(
+    roles: Vec<R>,
+    names: Option<Vec<String>>,
+    name: impl Fn(&R) -> &str,
+    kind: &str,
+) -> Vec<R> {
+    let Some(names) = names else {
+        return roles;
+    };
+    let existing: HashSet<String> = roles.iter().map(|role| role_key(name(role))).collect();
+    for missing in names.iter().filter(|n| !existing.contains(&role_key(n))) {
+        warn!("SSO {kind} mapping references non-existent {kind} {missing:?}, skipping");
+    }
+    let wanted: HashSet<String> = names.iter().map(|n| role_key(n)).collect();
+    roles
+        .into_iter()
+        .filter(|role| wanted.contains(&role_key(name(role))))
+        .collect()
 }
 
 /// Stores the `sub` of an e-mail-matched login, so the provider can switch to
@@ -585,8 +611,7 @@ impl ConfigProvider for DatabaseConfigProvider {
     ) -> Result<Option<Box<dyn CredentialPolicy + Sync + Send>>, WarpgateError> {
         let db = &self.db;
 
-        let user_model = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
+        let user_model = entities::User::Entity::find_by_username(username)
             .one(db)
             .await?;
 
@@ -898,8 +923,7 @@ impl ConfigProvider for DatabaseConfigProvider {
         if !authorized {
             // Cold path: distinguish a missing user/target from missing role
             // grants for diagnosability.
-            if entities::User::Entity::find()
-                .filter(entities::User::Entity::username_eq_ci(username))
+            if entities::User::Entity::find_by_username(username)
                 .one(&self.db)
                 .await?
                 .is_none()
@@ -954,97 +978,66 @@ impl ConfigProvider for DatabaseConfigProvider {
             .map_err(Into::into)
     }
 
-    async fn user_role_names_for_target(
-        &self,
-        user_id: UserId,
-        target_id: TargetId,
-    ) -> Result<Vec<String>, WarpgateError> {
-        let user_role_ids: Vec<_> = entities::UserRoleAssignment::Entity::find_active()
-            .filter(entities::UserRoleAssignment::Column::UserId.eq(user_id))
-            .all(&self.db)
-            .await?
-            .into_iter()
-            .map(|assignment| assignment.role_id)
-            .collect();
-        if user_role_ids.is_empty() {
-            return Ok(vec![]);
-        }
-        let target_role_ids: Vec<_> = entities::TargetRoleAssignment::Entity::find()
-            .filter(entities::TargetRoleAssignment::Column::TargetId.eq(target_id))
-            .all(&self.db)
-            .await?
-            .into_iter()
-            .map(|assignment| assignment.role_id)
-            .filter(|role_id| user_role_ids.contains(role_id))
-            .collect();
-        if target_role_ids.is_empty() {
-            return Ok(vec![]);
-        }
-        Ok(entities::Role::Entity::find()
-            .filter(entities::Role::Column::Id.is_in(target_role_ids))
-            .order_by_asc(entities::Role::Column::Name)
-            .all(&self.db)
-            .await?
-            .into_iter()
-            .map(|role| role.name)
-            .collect())
-    }
-
     async fn apply_sso_role_mappings(
         &self,
         username: &str,
         managed_role_names: Option<Vec<String>>,
-        assigned_role_names: Vec<String>,
+        granted: HashMap<String, BTreeSet<String>>,
     ) -> Result<(), WarpgateError> {
         let db = &self.db;
-
-        let user = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
+        let user = entities::User::Entity::find_by_username(username)
             .one(db)
             .await?
             .ok_or_else(|| WarpgateError::UserNotFound(username.into()))?;
+        let mut granted_by_key: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for (role, groups) in granted {
+            granted_by_key
+                .entry(role_key(&role))
+                .or_default()
+                .extend(groups);
+        }
+        let roles = managed_roles(
+            entities::Role::Entity::find().all(db).await?,
+            managed_role_names,
+            |role| &role.name,
+            "role",
+        );
+        let mut assignments: HashMap<_, _> = entities::UserRoleAssignment::Entity::find_active()
+            .filter(entities::UserRoleAssignment::Column::UserId.eq(user.id))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|assignment| (assignment.role_id, assignment))
+            .collect();
 
-        let managed_role_names = match managed_role_names {
-            Some(x) => x,
-            None => entities::Role::Entity::find()
-                .all(db)
-                .await?
-                .into_iter()
-                .map(|x| x.name)
-                .collect(),
-        };
-
-        for role_name in managed_role_names {
-            let Some(role) = entities::Role::Entity::find()
-                .filter(entities::Role::Column::Name.eq(role_name.clone()))
-                .one(db)
-                .await?
-            else {
-                warn!("SSO role mapping references non-existent role {role_name:?}, skipping");
-                continue;
-            };
-
-            let assignment = entities::UserRoleAssignment::Entity::find_active()
-                .filter(entities::UserRoleAssignment::Column::UserId.eq(user.id))
-                .filter(entities::UserRoleAssignment::Column::RoleId.eq(role.id))
-                .one(db)
-                .await?;
-
-            match (assignment, assigned_role_names.contains(&role_name)) {
-                (None, true) => {
-                    info!("Adding role {role_name} for user {username} (from SSO)");
-                    entities::UserRoleAssignment::Entity::idempotent_grant(
-                        db, user.id, role.id, None,
-                    )
-                    .await?;
+        for role in roles {
+            let role_name = &role.name;
+            match (
+                assignments.remove(&role.id),
+                granted_by_key.get(&role_key(role_name)),
+            ) {
+                (assignment, Some(groups)) => {
+                    let assignment = match assignment {
+                        Some(assignment) => assignment,
+                        None => {
+                            info!("Adding role {role_name} for user {username} (from SSO)");
+                            entities::UserRoleAssignment::Entity::idempotent_grant(
+                                db, user.id, role.id, None,
+                            )
+                            .await?
+                        }
+                    };
+                    // An OIDC bearer login runs on every Kubernetes request.
+                    // Unchanged groups must not cost a write
+                    if let Some(model) = assignment.with_sso_groups(GroupNames(groups.clone())) {
+                        model.update(db).await?;
+                    }
                 }
-                (Some(assignment), false) => {
+                (Some(assignment), None) => {
                     info!("Removing role {role_name} for user {username} (from SSO)");
-                    let mut model: entities::UserRoleAssignment::ActiveModel = assignment.into();
-                    model.revoked_at = Set(Some(OffsetDateTime::now_utc()));
-                    model.update(db).await?;
+                    assignment.revoked().update(db).await?;
                 }
-                _ => (),
+                (None, None) => (),
             }
         }
 
@@ -1058,50 +1051,43 @@ impl ConfigProvider for DatabaseConfigProvider {
         assigned_admin_role_names: Vec<String>,
     ) -> Result<(), WarpgateError> {
         let db = &self.db;
-
-        let user = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
+        let user = entities::User::Entity::find_by_username(username)
             .one(db)
             .await?
             .ok_or_else(|| WarpgateError::UserNotFound(username.into()))?;
 
-        let managed_admin_role_names = match managed_admin_role_names {
-            Some(x) => x,
-            None => entities::AdminRole::Entity::find()
-                .all(db)
-                .await?
-                .into_iter()
-                .map(|x| x.name)
-                .collect(),
-        };
+        let assigned: HashSet<String> = assigned_admin_role_names
+            .iter()
+            .map(|n| role_key(n))
+            .collect();
+        let roles = managed_roles(
+            entities::AdminRole::Entity::find().all(db).await?,
+            managed_admin_role_names,
+            |role| &role.name,
+            "admin role",
+        );
+        let mut assignments: HashMap<_, _> = entities::UserAdminRoleAssignment::Entity::find()
+            .filter(entities::UserAdminRoleAssignment::Column::UserId.eq(user.id))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|assignment| (assignment.admin_role_id, assignment))
+            .collect();
 
-        for role_name in managed_admin_role_names {
-            let Some(role) = entities::AdminRole::Entity::find()
-                .filter(entities::AdminRole::Column::Name.eq(role_name.clone()))
-                .one(db)
-                .await?
-            else {
-                warn!(
-                    "SSO admin role mapping references non-existent admin role {role_name:?}, skipping"
-                );
-                continue;
-            };
-
-            let assignment = entities::UserAdminRoleAssignment::Entity::find()
-                .filter(entities::UserAdminRoleAssignment::Column::UserId.eq(user.id))
-                .filter(entities::UserAdminRoleAssignment::Column::AdminRoleId.eq(role.id))
-                .one(db)
-                .await?;
-
-            match (assignment, assigned_admin_role_names.contains(&role_name)) {
+        for role in roles {
+            let role_name = &role.name;
+            match (
+                assignments.remove(&role.id),
+                assigned.contains(&role_key(role_name)),
+            ) {
                 (None, true) => {
                     info!("Adding admin role {role_name} for user {username} (from SSO)");
-                    let values = entities::UserAdminRoleAssignment::ActiveModel {
+                    entities::UserAdminRoleAssignment::ActiveModel {
                         user_id: Set(user.id),
                         admin_role_id: Set(role.id),
-                    };
-
-                    values.insert(db).await?;
+                    }
+                    .insert(db)
+                    .await?;
                 }
                 (Some(assignment), false) => {
                     info!("Removing admin role {role_name} for user {username} (from SSO)");
@@ -1204,6 +1190,8 @@ impl ConfigProvider for DatabaseConfigProvider {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
+    use std::collections::BTreeMap;
+
     use sea_orm::ActiveValue::Set;
     use sea_orm::{ActiveModelTrait, Database};
     use warpgate_common::RoleId;
@@ -1926,98 +1914,116 @@ mod tests {
         .id
     }
 
-    async fn target_named(db: &DatabaseConnection, name: &str) -> TargetId {
-        entities::Target::ActiveModel {
-            id: Set(TargetId(Uuid::new_v4())),
-            name: Set(name.to_owned()),
-            description: Set(String::new()),
-            kind: Set(entities::Target::TargetKind::Kubernetes),
-            options: Set(serde_json::json!({})),
-            ticket_requests_disabled: Set(false),
-            ticket_require_approval: Set(false),
-            require_approval: Set(false),
-            ..Default::default()
-        }
-        .insert(db)
-        .await
-        .unwrap()
-        .id
+    fn role_groups<C, G>(roles: &[(&str, &[&str])]) -> C
+    where
+        C: FromIterator<(String, G)>,
+        G: FromIterator<String>,
+    {
+        roles
+            .iter()
+            .map(|(role, groups)| {
+                let groups = groups.iter().map(|group| (*group).to_owned()).collect();
+                ((*role).to_owned(), groups)
+            })
+            .collect()
     }
 
-    async fn bind_role_to_target(db: &DatabaseConnection, target_id: TargetId, role_id: RoleId) {
-        entities::TargetRoleAssignment::ActiveModel {
-            target_id: Set(target_id),
-            role_id: Set(role_id),
-            ..Default::default()
-        }
-        .insert(db)
-        .await
-        .unwrap();
+    #[test]
+    fn managed_roles_ignore_case() {
+        let roles = || {
+            ["wg-dev", "WG-Prod", "wg-other"]
+                .map(str::to_owned)
+                .to_vec()
+        };
+        let names = |names: &[&str]| Some(names.iter().map(|n| (*n).to_owned()).collect());
+
+        assert_eq!(managed_roles(roles(), None, |r| r, "role"), roles());
+        assert_eq!(
+            managed_roles(
+                roles(),
+                names(&["wg-dev", "wg-prod", "missing"]),
+                |r| r,
+                "role"
+            ),
+            ["wg-dev", "WG-Prod"]
+        );
     }
 
-    /// These names become impersonated Kubernetes groups, so a role the user
-    /// has lost, or one that belongs to another target, must not be sent.
+    /// Kubernetes impersonation sends these groups to the cluster. They must
+    /// not outlive the assignment that an SSO login recorded them on
     #[tokio::test]
-    async fn user_role_names_for_target_is_scoped_and_active_only() {
+    async fn sso_groups_live_and_die_with_the_assignment() {
         set_config_migration_values(ConfigMigrationValues::default());
         let db = Database::connect("sqlite::memory:").await.unwrap();
         migrate_database(&db).await.unwrap();
         let user_id = user_named(&db, "dev").await;
-        let team_a = role_named(&db, "TeamA").await;
-        let team_b = role_named(&db, "TeamB").await;
-        let revoked = role_named(&db, "Revoked").await;
-        let expired = role_named(&db, "Expired").await;
-        let other_users_only = role_named(&db, "OtherUser").await;
-
-        let dev = target_named(&db, "dev-cluster").await;
-        let prod = target_named(&db, "prod-cluster").await;
-        for role in [team_a, revoked, expired, other_users_only] {
-            bind_role_to_target(&db, dev, role).await;
+        let mut roles = HashMap::new();
+        for role in ["wg-dev", "wg-everyone", "by-hand", "wg-prod"] {
+            roles.insert(role, role_named(&db, role).await);
         }
-        bind_role_to_target(&db, prod, team_b).await;
-
-        for role in [team_b, team_a, revoked, expired] {
-            entities::UserRoleAssignment::Entity::idempotent_grant(&db, user_id, role, None)
+        let grant_by_hand = async |role: &str| {
+            entities::UserRoleAssignment::Entity::idempotent_grant(&db, user_id, roles[role], None)
                 .await
                 .unwrap();
-        }
-        let assignment = |role| {
-            entities::UserRoleAssignment::Entity::find_active()
-                .filter(entities::UserRoleAssignment::Column::UserId.eq(user_id))
-                .filter(entities::UserRoleAssignment::Column::RoleId.eq(role))
         };
-        let mut model: entities::UserRoleAssignment::ActiveModel =
-            assignment(revoked).one(&db).await.unwrap().unwrap().into();
-        model.revoked_at = Set(Some(OffsetDateTime::now_utc()));
-        model.update(&db).await.unwrap();
-        let mut model: entities::UserRoleAssignment::ActiveModel =
-            assignment(expired).one(&db).await.unwrap().unwrap().into();
-        model.expires_at = Set(Some(OffsetDateTime::UNIX_EPOCH));
-        model.update(&db).await.unwrap();
+        grant_by_hand("by-hand").await;
 
         let provider = DatabaseConfigProvider::without_policy(&db);
-        // TeamB is the user's, but it grants access to another target only.
-        assert_eq!(
+        let login = async |granted: &[(&str, &[&str])]| {
+            let managed = ["wg-dev", "wg-everyone", "wg-prod"].map(str::to_owned);
             provider
-                .user_role_names_for_target(user_id, dev)
+                .apply_sso_role_mappings("dev", Some(managed.into()), role_groups(granted))
                 .await
-                .unwrap(),
-            ["TeamA"],
-        );
-        assert_eq!(
-            provider
-                .user_role_names_for_target(user_id, prod)
-                .await
-                .unwrap(),
-            ["TeamB"],
-        );
-        let nobody = user_named(&db, "nobody").await;
-        assert!(
-            provider
-                .user_role_names_for_target(nobody, dev)
+                .unwrap();
+        };
+        let active = async || {
+            entities::UserRoleAssignment::Entity::active_roles_with_sso_groups(&db, user_id)
                 .await
                 .unwrap()
-                .is_empty()
+                .into_iter()
+                .map(|(role, groups)| (role, groups.into_iter().collect::<Vec<_>>()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let expected = role_groups::<BTreeMap<_, Vec<_>>, _>;
+
+        login(&[
+            ("wg-dev", &["eng-dev"]),
+            ("wg-everyone", &[]),
+            ("wg-prod", &["sre", "eng-prod"]),
+        ])
+        .await;
+        assert_eq!(
+            active().await,
+            expected(&[
+                ("by-hand", &[]),
+                ("wg-dev", &["eng-dev"]),
+                ("wg-everyone", &[]),
+                ("wg-prod", &["eng-prod", "sre"]),
+            ])
         );
+
+        // The next login replaces the groups. A role that it no longer grants
+        // is revoked with its groups
+        login(&[("wg-dev", &["eng-platform"])]).await;
+        assert_eq!(
+            active().await,
+            expected(&[("by-hand", &[]), ("wg-dev", &["eng-platform"])])
+        );
+
+        // An expired assignment keeps its groups but is not active. Granting
+        // the role back by hand drops them
+        login(&[("wg-dev", &["eng-platform"]), ("wg-prod", &["sre"])]).await;
+        let assignment =
+            entities::UserRoleAssignment::Entity::find_by_id((user_id, roles["wg-prod"]))
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+        let mut expired: entities::UserRoleAssignment::ActiveModel = assignment.into();
+        expired.expires_at = Set(Some(OffsetDateTime::now_utc() - time::Duration::seconds(1)));
+        assert!(expired.update(&db).await.unwrap().sso_groups.is_some());
+        assert!(!active().await.contains_key("wg-prod"));
+        grant_by_hand("wg-prod").await;
+        assert_eq!(active().await["wg-prod"], Vec::<String>::new());
     }
 }

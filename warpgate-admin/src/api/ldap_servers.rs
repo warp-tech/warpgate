@@ -97,10 +97,7 @@ impl ImportApi {
         let mut imported = Vec::new();
         for dn in &body.dns {
             if let Some(user) = all_users.iter().find(|u| &u.dn == dn) {
-                let existing = warpgate_db_entities::User::Entity::find()
-                    .filter(warpgate_db_entities::User::Entity::username_eq_ci(
-                        &user.username,
-                    ))
+                let existing = warpgate_db_entities::User::Entity::find_by_username(&user.username)
                     .one(db)
                     .await?;
                 if existing.is_none() {

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::ops::Deref;
 
@@ -67,11 +67,14 @@ pub trait ConfigProvider {
         sso_config: SsoProviderConfig,
     ) -> Result<Option<String>, WarpgateError>;
 
+    /// Grants the user the roles in `granted` and revokes the other roles in
+    /// `managed_role_names` (all roles when `None`). Each granted role is
+    /// recorded with the provider's groups that map to it
     async fn apply_sso_role_mappings(
         &self,
         username: &str,
         managed_role_names: Option<Vec<String>>,
-        active_role_names: Vec<String>,
+        granted: HashMap<String, BTreeSet<String>>,
     ) -> Result<(), WarpgateError>;
 
     /// Similar to `apply_sso_role_mappings` but operates on *admin* roles.
@@ -101,14 +104,6 @@ pub trait ConfigProvider {
         &self,
         user_id: UserId,
     ) -> Result<HashSet<TargetId>, WarpgateError>;
-
-    /// Names of the user's active access roles that are assigned to this
-    /// target, so a role granted for another target is never forwarded.
-    async fn user_role_names_for_target(
-        &self,
-        user_id: UserId,
-        target_id: TargetId,
-    ) -> Result<Vec<String>, WarpgateError>;
 
     async fn update_public_key_last_used(
         &self,
@@ -803,6 +798,7 @@ mod tests {
             granted_at: Set(None),
             expires_at: Set(None),
             revoked_at: Set(None),
+            sso_groups: Set(None),
         })
         .exec(&db)
         .await

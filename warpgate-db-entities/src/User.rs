@@ -5,7 +5,7 @@ use ipnet::IpNet;
 use poem_openapi::Object;
 use sea_orm::Set;
 use sea_orm::entity::prelude::*;
-use sea_orm::sea_query::{Func, IntoCondition};
+use sea_orm::sea_query::Func;
 use serde::Serialize;
 use uuid::Uuid;
 use warpgate_common::{ProviderId, User, UserDetails, WarpgateError};
@@ -148,10 +148,12 @@ impl RelationTrait for Relation {
 impl ActiveModelBehavior for ActiveModel {}
 
 impl Entity {
-    pub fn username_eq_ci(username: &str) -> impl IntoCondition {
+    pub fn find_by_username(username: &str) -> Select<Self> {
         // Imported here because `ExprTrait::is_null` shadows `serde_json::Value::is_null`.
         use sea_orm::sea_query::ExprTrait;
-        Expr::expr(Func::lower(Expr::col(Column::Username))).eq(username.to_lowercase())
+        Self::find().filter(
+            Expr::expr(Func::lower(Expr::col(Column::Username))).eq(username.to_lowercase()),
+        )
     }
 }
 

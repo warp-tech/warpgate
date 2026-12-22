@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
@@ -16,7 +16,7 @@ use tracing::{Instrument, debug, error, warn};
 use url::Url;
 use warpgate_common::helpers::websocket::pump_websocket;
 use warpgate_common::http_headers::may_forward_header;
-use warpgate_common::{KubernetesImpersonation, TargetKubernetesOptions, WarpgateError};
+use warpgate_common::{KubernetesImpersonation, TargetKubernetesOptions, UserId, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::logging::{
     get_client_ip, log_request_error, log_request_result, span_for_request,
@@ -27,7 +27,8 @@ use warpgate_common_http::{
 };
 use warpgate_core::logging::KubernetesAuditSubject;
 use warpgate_core::recordings::{TerminalRecorder, TerminalRecordingStreamId};
-use warpgate_core::{ConfigProvider, Services, WarpgateServerHandle};
+use warpgate_core::{Services, WarpgateServerHandle};
+use warpgate_db_entities::UserRoleAssignment;
 
 use crate::audit::{
     PendingRun, StreamOperation, classify_node_run, classify_pod_write, classify_stream,
@@ -59,22 +60,60 @@ fn is_impersonation_header(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with("impersonate-")
 }
 
+/// Groups to impersonate along with the user. They come from all of the user's
+/// active roles, including roles without access to this target. The cluster's
+/// RBAC decides what each group may do
+async fn impersonated_groups(
+    services: &Services,
+    mode: KubernetesImpersonation,
+    user_id: UserId,
+) -> Result<BTreeSet<String>, WarpgateError> {
+    let roles = || UserRoleAssignment::Entity::active_roles_with_sso_groups(&services.db, user_id);
+    Ok(match mode {
+        KubernetesImpersonation::Off
+        | KubernetesImpersonation::AllowAll
+        | KubernetesImpersonation::WarpgateUsername => BTreeSet::new(),
+        KubernetesImpersonation::WarpgateUsernameAndRoles => {
+            roles().await?.into_iter().map(|(name, _)| name).collect()
+        }
+        KubernetesImpersonation::WarpgateUsernameAndSsoGroups => roles()
+            .await?
+            .into_iter()
+            .flat_map(|(_, groups)| groups)
+            .collect(),
+    })
+}
+
+/// A user or group name as an impersonation header value. A name that cannot
+/// be sent unchanged fails the whole request. Dropping only its header would
+/// send the request with fewer groups, or as the target credential
+fn impersonated_name(name: &str) -> Result<http::HeaderValue, WarpgateError> {
+    let refused = || WarpgateError::ImpersonationRefused(name.to_owned());
+    // `system:` names, such as `system:masters`, belong to the cluster.
+    // Neither Warpgate nor an identity provider may grant them. An HTTP/1.1
+    // server trims spaces and tabs from header values. A padded name would
+    // pass this check and arrive at the cluster as a different name
+    let padding = [' ', '\t'];
+    if name.is_empty()
+        || name.starts_with(padding)
+        || name.ends_with(padding)
+        || name.starts_with("system:")
+    {
+        return Err(refused());
+    }
+    // `from_str` would reject non-ASCII names, which the cluster accepts as
+    // UTF-8
+    http::HeaderValue::from_bytes(name.as_bytes()).map_err(|_| refused())
+}
+
 /// The `Impersonate-*` headers to send upstream. No other path may carry one
-/// to the cluster. `roles` is only read by
-/// [`KubernetesImpersonation::WarpgateUsernameAndRoles`]; it is empty otherwise.
+/// to the cluster.
 fn upstream_impersonation_headers(
     mode: KubernetesImpersonation,
     client_headers: &http::HeaderMap,
     username: &str,
-    roles: &[String],
+    groups: &BTreeSet<String>,
 ) -> Result<http::HeaderMap, WarpgateError> {
-    // Not `from_str`: that rejects the non-ASCII names the cluster accepts as
-    // UTF-8. An invalid name fails the request: dropping just its header would
-    // send the request with fewer groups, or as the target credential itself.
-    let value = |name: &str| {
-        http::HeaderValue::from_bytes(name.as_bytes())
-            .with_context(|| format!("{name:?} as an impersonation header value"))
-    };
     let mut headers = http::HeaderMap::new();
     match mode {
         KubernetesImpersonation::Off => {}
@@ -86,15 +125,13 @@ fn upstream_impersonation_headers(
             }
         }
         KubernetesImpersonation::WarpgateUsername => {
-            headers.insert("impersonate-user", value(username)?);
+            headers.insert("impersonate-user", impersonated_name(username)?);
         }
-        KubernetesImpersonation::WarpgateUsernameAndRoles => {
-            headers.insert("impersonate-user", value(username)?);
-            // Impersonation replaces the whole identity, so a user without
-            // groups matches only per-user RBAC. The roles are what the user's
-            // identity provider says they are.
-            for role in roles {
-                headers.append("impersonate-group", value(role)?);
+        KubernetesImpersonation::WarpgateUsernameAndRoles
+        | KubernetesImpersonation::WarpgateUsernameAndSsoGroups => {
+            headers.insert("impersonate-user", impersonated_name(username)?);
+            for group in groups {
+                headers.append("impersonate-group", impersonated_name(group)?);
             }
         }
     }
@@ -289,27 +326,19 @@ pub async fn handle_api_request(
         let response = async {
             let target = admitted.target_for_request(target)?;
 
+            let mode = target.options().impersonation;
+            let groups = impersonated_groups(ctx.services(), mode, admitted.user_info().id).await?;
+            let impersonation = upstream_impersonation_headers(
+                mode,
+                req.headers(),
+                &admitted.user_info().username,
+                &groups,
+            )?;
             // Built once per request and handed to both branches, so every
             // Kubernetes audit event names the same actor, session and target.
             // The *user* session id is the one the log layer keys entries by —
             // recordings key off the target session id instead, and the two
             // must not be confused.
-            let options = target.options();
-            let roles = match options.impersonation {
-                KubernetesImpersonation::WarpgateUsernameAndRoles => {
-                    ctx.services()
-                        .config_provider
-                        .user_role_names_for_target(admitted.user_info().id, target.id)
-                        .await?
-                }
-                _ => vec![],
-            };
-            let impersonation = upstream_impersonation_headers(
-                options.impersonation,
-                req.headers(),
-                &admitted.user_info().username,
-                &roles,
-            )?;
             let audit_subject = KubernetesAuditSubject {
                 session_id: user_session_id.0,
                 user_id: admitted.user_info().id,
@@ -1503,9 +1532,9 @@ mod tests {
         }
     }
 
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
-    use warpgate_common::KubernetesImpersonation;
+    use warpgate_common::{KubernetesImpersonation, WarpgateError};
 
     use super::{
         combined_header_values, forwardable_request_headers, is_impersonation_header,
@@ -1600,13 +1629,14 @@ mod tests {
         client.append("impersonate-group", "system:masters".parse().unwrap());
         client.append("impersonate-group", "devs".parse().unwrap());
         client.insert("accept", "*/*".parse().unwrap());
-        let roles = ["TeamA".to_owned(), "Team B (UUID: 1)".to_owned()];
+        let groups = BTreeSet::from(["eng-platform".to_owned(), "Team B (UUID: 1)".to_owned()]);
+        let none = BTreeSet::new();
         let headers =
-            |mode| upstream_impersonation_headers(mode, &client, "alice", &roles).unwrap();
+            |mode, groups| upstream_impersonation_headers(mode, &client, "alice", groups).unwrap();
 
-        assert!(headers(KubernetesImpersonation::Off).is_empty());
+        assert!(headers(KubernetesImpersonation::Off, &none).is_empty());
 
-        let all = headers(KubernetesImpersonation::AllowAll);
+        let all = headers(KubernetesImpersonation::AllowAll, &none);
         assert_eq!(all.len(), 3);
         assert_eq!(all.get_all("impersonate-group").iter().count(), 2);
         assert!(!all.contains_key("accept"));
@@ -1615,36 +1645,41 @@ mod tests {
             r#"{"impersonate-group":"system:masters, devs","impersonate-user":"root"}"#
         );
 
-        // warpgate_username leaves the groups out.
-        let plain = headers(KubernetesImpersonation::WarpgateUsername);
-        assert_eq!(plain.get("impersonate-user").unwrap(), "alice");
-        assert_eq!(plain.get_all("impersonate-group").iter().count(), 0);
-
-        let mode = KubernetesImpersonation::WarpgateUsernameAndRoles;
-
-        // The username plus one group per role; the client's own headers never
-        // reach the cluster.
-        let own = headers(mode);
+        // Client headers never get to the cluster. Groups are sent only in the
+        // group modes
+        let own = headers(KubernetesImpersonation::WarpgateUsername, &groups);
+        assert_eq!(own.len(), 1);
         assert_eq!(own.get("impersonate-user").unwrap(), "alice");
-        let groups: Vec<_> = own.get_all("impersonate-group").iter().collect();
-        assert_eq!(groups, ["TeamA", "Team B (UUID: 1)"]);
-        assert!(!own.contains_key("accept"));
 
-        // No roles, no groups.
-        let none = upstream_impersonation_headers(mode, &client, "alice", &[]).unwrap();
-        assert_eq!(none.get("impersonate-user").unwrap(), "alice");
-        assert_eq!(none.get_all("impersonate-group").iter().count(), 0);
+        let mode = KubernetesImpersonation::WarpgateUsernameAndSsoGroups;
+        let own = headers(mode, &groups);
+        assert_eq!(own.len(), 3);
+        assert_eq!(own.get("impersonate-user").unwrap(), "alice");
+        let sent: Vec<_> = own.get_all("impersonate-group").iter().collect();
+        assert_eq!(sent, ["Team B (UUID: 1)", "eng-platform"]);
+        assert_eq!(headers(mode, &none).len(), 1);
+        assert_eq!(
+            headers(KubernetesImpersonation::WarpgateUsernameAndRoles, &groups),
+            own
+        );
 
-        let utf8 = upstream_impersonation_headers(mode, &client, "józef", &[]).unwrap();
+        let utf8 = upstream_impersonation_headers(mode, &client, "józef", &none).unwrap();
         assert_eq!(
             utf8.get("impersonate-user").unwrap().as_bytes(),
             "józef".as_bytes()
         );
-        assert!(upstream_impersonation_headers(mode, &client, "a\r\nb", &[]).is_err());
 
-        // One unencodable role fails the request instead of dropping that group.
-        let bad = ["TeamA".to_owned(), "x\r\ny".to_owned()];
-        assert!(upstream_impersonation_headers(mode, &client, "alice", &bad).is_err());
+        // A single name that cannot be sent fails the whole request
+        for bad in ["x\r\ny", "system:masters", " system:masters", "devs\t", ""] {
+            let with_bad = BTreeSet::from(["eng-platform".to_owned(), bad.to_owned()]);
+            assert!(matches!(
+                upstream_impersonation_headers(mode, &client, "alice", &with_bad),
+                Err(WarpgateError::ImpersonationRefused(name)) if name == bad
+            ));
+            for mode in [mode, KubernetesImpersonation::WarpgateUsername] {
+                assert!(upstream_impersonation_headers(mode, &client, bad, &none).is_err());
+            }
+        }
     }
 
     #[test]

@@ -34,7 +34,7 @@ async def _issue_user_token(url, user, label):
             return (await response.json())["secret"]
 
 
-def _configure_rbac(k3s, namespace, role_a_name, suffix):
+def _configure_rbac(k3s, namespace, group, suffix):
     service_account = f"impersonator-{suffix}"
     cluster_role = f"impersonate-{suffix}"
     pod_name = f"visible-pod-{suffix}"
@@ -96,7 +96,7 @@ def _configure_rbac(k3s, namespace, role_a_name, suffix):
                 "kind": "Role",
                 "name": f"pod-reader-{suffix}",
             },
-            "subjects": [{"kind": "Group", "name": role_a_name, "apiGroup": rbac_api}],
+            "subjects": [{"kind": "Group", "name": group, "apiGroup": rbac_api}],
         },
         {
             "apiVersion": "v1",
@@ -109,7 +109,7 @@ def _configure_rbac(k3s, namespace, role_a_name, suffix):
             },
         },
     ]
-    # Only the Pod API object matters; image pulls and readiness are irrelevant.
+    # Only the Pod API object matters. Image pulls and readiness are irrelevant
     k3s.kubectl(
         ["--request-timeout=15s", "apply", "-f", "-"],
         input=json.dumps({"apiVersion": "v1", "kind": "List", "items": objects}).encode(),
@@ -157,7 +157,7 @@ def _assert_pods_forbidden(result, username, namespace):
     diagnostic = result.stderr.decode(errors="replace")
     assert result.returncode != 0, f"Unexpected access to pods: {result.stdout!r}"
     assert "Error from server (Forbidden)" in diagnostic, diagnostic
-    # A failure to impersonate as the ServiceAccount must not pass this check.
+    # A failure to impersonate as the ServiceAccount must not pass this check
     assert f'User "{username}"' in diagnostic, diagnostic
     assert 'cannot list resource "pods"' in diagnostic, diagnostic
     assert f'namespace "{namespace}"' in diagnostic, diagnostic
@@ -167,15 +167,18 @@ def _assert_pods_forbidden(result, username, namespace):
 async def test_kubernetes_impersonation_groups(processes, shared_wg):
     suffix = uuid.uuid4().hex
     namespace = f"impersonation-{suffix}"
-    role_a_name = f"pod-readers-a-{suffix}"
+    # The cluster binds a role that has no access to the target in Warpgate.
+    # Only user A holds it
+    readers_name = f"pod-readers-{suffix}"
     k3s = processes.shared_k3s()
-    upstream_token, pod_name = _configure_rbac(k3s, namespace, role_a_name, suffix)
+    upstream_token, pod_name = _configure_rbac(k3s, namespace, readers_name, suffix)
     url = f"https://localhost:{shared_wg.http_port}"
     target_name = f"k8s-groups-{suffix}"
 
     with admin_client(url) as api:
-        role_a = api.create_role(sdk.RoleDataRequest(name=role_a_name))
-        role_b = api.create_role(sdk.RoleDataRequest(name=f"pod-readers-b-{suffix}"))
+        role_a = api.create_role(sdk.RoleDataRequest(name=f"k8s-a-{suffix}"))
+        role_b = api.create_role(sdk.RoleDataRequest(name=f"k8s-b-{suffix}"))
+        readers = api.create_role(sdk.RoleDataRequest(name=readers_name))
         users = []
         for label, role in [("a", role_a), ("b", role_b)]:
             user = api.create_user(
@@ -186,6 +189,7 @@ async def test_kubernetes_impersonation_groups(processes, shared_wg):
             )
             api.add_user_role(user.id, role.id)
             users.append(user)
+        api.add_user_role(users[0].id, readers.id)
 
         target = api.create_target(
             sdk.TargetDataRequest(
@@ -198,7 +202,7 @@ async def test_kubernetes_impersonation_groups(processes, shared_wg):
                         kind="Kubernetes",
                         cluster_url=f"https://127.0.0.1:{k3s.port}",
                         tls=sdk.Tls(mode=sdk.TlsMode.PREFERRED, verify=False),
-                        # The SDK enum takes the API value, not the config spelling.
+                        # The SDK enum takes the API value, not the config spelling
                         impersonation=sdk.KubernetesImpersonation(
                             "WarpgateUsernameAndRoles"
                         ),
@@ -227,7 +231,7 @@ async def test_kubernetes_impersonation_groups(processes, shared_wg):
     denied = _get_pods(server, namespace, token_b)
     _assert_pods_forbidden(denied, user_b.username, namespace)
 
-    # kubectl requires --as together with --as-group to send these headers.
+    # kubectl requires --as together with --as-group to send these headers
     spoofed = _get_pods(
         server,
         namespace,
