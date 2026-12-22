@@ -814,14 +814,13 @@ impl Connector {
         ssh_options: &TargetSSHOptions,
         parameters: &Parameters::Model,
     ) -> Arc<russh::client::Config> {
-        let mut config = russh::client::Config {
-            preferred: preferred_algos(ssh_options.crypto_level),
-            nodelay: true,
-            // Extra time for the "closing due to inactivity" message to be sent
-            inactivity_timeout: Some(parameters.ssh_inactivity_timeout() + Duration::from_secs(10)),
-            keepalive_interval: parameters.ssh_keepalive_interval(),
-            ..Default::default()
-        };
+        let mut config = russh::client::Config::default();
+        config.preferred = preferred_algos(ssh_options.crypto_level);
+        config.nodelay = true;
+        // Extra time for the "closing due to inactivity" message to be sent
+        config.inactivity_timeout =
+            Some(parameters.ssh_inactivity_timeout() + Duration::from_secs(10));
+        config.keepalive_interval = parameters.ssh_keepalive_interval();
         if ssh_options.crypto_level == SshCryptoLevel::AllowLegacy
             && let Ok(gex) = russh::client::GexParams::new(2048, 2048, 8192)
         {
