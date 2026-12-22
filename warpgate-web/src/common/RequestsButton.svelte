@@ -64,7 +64,7 @@
         class={classnames('d-flex align-items-center gap-2', className)}
     >
         <Fa icon={faHand} />
-        <span>
+        <span class="text-nowrap">
             {count}
             user request{count === 1 ? '' : 's'}
             {#if !collapsed}

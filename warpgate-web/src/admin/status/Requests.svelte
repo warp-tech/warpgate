@@ -364,7 +364,7 @@
                             </div>
                         </div>
 
-                        <ButtonGroup class="ms-auto">
+                        <ButtonGroup class="command-approval-actions">
                             <AsyncButton
                                 color="success"
                                 click={() => approveCommand(entry.command)}
@@ -486,6 +486,16 @@
     .command-approval-body {
         flex: 1 1 20rem;
         min-width: 0;
+    }
+
+    :global(.command-approval-actions) {
+        flex: 1 1 100%;
+    }
+
+    :global(.command-approval-actions .btn) {
+        flex: 1;
+        padding-top: 0.75rem;
+        padding-bottom: 0.75rem;
     }
 
     .command-approval-command {
