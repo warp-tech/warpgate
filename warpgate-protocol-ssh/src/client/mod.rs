@@ -775,12 +775,16 @@ fn preferred_algos(level: SshCryptoLevel) -> Preferred {
         .collect();
     kex.extend(classical);
 
-    // The only key exchange some FIPS-mode servers offer. Listed
-    // last, so it is picked only when nothing else matches.
+    // The only key exchanges some hardened or FIPS-mode servers offer. Listed
+    // last, so they are picked only when nothing else matches.
     kex.extend([
         kex::ECDH_SHA2_NISTP256,
         kex::ECDH_SHA2_NISTP384,
         kex::ECDH_SHA2_NISTP521,
+        kex::DH_G18_SHA512,
+        kex::DH_G17_SHA512,
+        kex::DH_G16_SHA512,
+        kex::DH_G15_SHA512,
     ]);
     let mut algos = Preferred {
         kex: kex.into(),
