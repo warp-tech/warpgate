@@ -57,6 +57,14 @@ enum Stage {
     /// [`TargetPhase::next_step`] moved the authorization into that wait, so
     /// a second call cannot start another
     AwaitingApproval,
+    /// A command-approval target was chosen; the session waits for the
+    /// client's exec request before asking an administrator. The target is
+    /// not dialed and no target session exists yet
+    CommandApproval(TargetAuthorization<TargetSSHOptions>),
+    /// The exec is held while an administrator decides on that exact
+    /// command. [`TargetPhase::take_command_authorization`] moved the
+    /// authorization into that wait, so a second exec cannot start another
+    AwaitingCommandApproval,
 }
 
 impl Stage {
@@ -185,6 +193,16 @@ impl TargetPhase {
         }
     }
 
+    pub const fn is_awaiting_command_approval(&self) -> bool {
+        matches!(
+            self.0,
+            State::Selecting {
+                stage: Stage::AwaitingCommandApproval,
+                ..
+            }
+        )
+    }
+
     pub const fn is_awaiting_approval(&self) -> bool {
         matches!(
             self.0,
@@ -222,7 +240,7 @@ impl TargetPhase {
     pub fn inactivity_timeout(&self, global: Duration) -> Option<Duration> {
         match &self.0 {
             State::Selecting {
-                stage: Stage::AwaitingApproval,
+                stage: Stage::AwaitingApproval | Stage::AwaitingCommandApproval,
                 ..
             } => None,
             State::Stamped { session, .. } => Some(
@@ -276,6 +294,35 @@ impl TargetPhase {
         }
     }
 
+    pub fn require_command_approval(
+        &mut self,
+        authorization: TargetAuthorization<TargetSSHOptions>,
+    ) -> Result<(), WarpgateError> {
+        match &mut self.0 {
+            State::Selecting { stage, .. } if stage.can_choose_target() => {
+                *stage = Stage::CommandApproval(authorization);
+                Ok(())
+            }
+            _ => Err(invalid("a command approval")),
+        }
+    }
+
+    /// Move the authorization into the command-approval wait. `None` unless
+    /// the session is waiting for an exec on a command-approval target, so
+    /// exactly one exec can ever be put to an administrator
+    pub fn take_command_authorization(&mut self) -> Option<TargetAuthorization<TargetSSHOptions>> {
+        let State::Selecting { stage, .. } = &mut self.0 else {
+            return None;
+        };
+        match std::mem::replace(stage, Stage::AwaitingCommandApproval) {
+            Stage::CommandApproval(authorization) => Some(authorization),
+            other => {
+                *stage = other;
+                None
+            }
+        }
+    }
+
     /// Record the target session that `admitted` belongs to and return the
     /// requests that waited for it. Fails unless a target can still be
     /// chosen or the session is waiting at the gate
@@ -285,7 +332,11 @@ impl TargetPhase {
     ) -> Result<Parked, WarpgateError> {
         match std::mem::replace(&mut self.0, State::Closed) {
             State::Selecting { stage, parked }
-                if stage.can_choose_target() || matches!(stage, Stage::AwaitingApproval) =>
+                if stage.can_choose_target()
+                    || matches!(
+                        stage,
+                        Stage::AwaitingApproval | Stage::AwaitingCommandApproval
+                    ) =>
             {
                 self.0 = State::Stamped {
                     session: StampedTargetSession {

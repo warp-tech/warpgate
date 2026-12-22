@@ -270,7 +270,9 @@
 
     header {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
+        row-gap: 0.5rem;
         padding: 7px 0;
         margin: 10px 0 20px;
 

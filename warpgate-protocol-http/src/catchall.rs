@@ -89,6 +89,12 @@ pub async fn catchall_endpoint(
         }
         Ok(TargetSessionStart::Started(started)) => started,
         Err(error) => return Err(error.into()),
+        Ok(TargetSessionStart::NeedsCommandApproval(_)) => {
+            // Command approval is SSH-only (enforced at target write time)
+            return Err(poem::Error::from_status(
+                poem::http::StatusCode::INTERNAL_SERVER_ERROR,
+            ));
+        }
         Ok(TargetSessionStart::NeedsApproval(authorization)) => {
             // Fail early, before we get to websocket
             match resolve_admin_approval(req, &ctx, &handle, authorization).await? {
@@ -328,6 +334,7 @@ mod tests {
             ticket_requests_disabled: false,
             ticket_require_approval: false,
             require_approval: false,
+            require_command_approval: false,
             ticket_max_uses: None,
             provider: None,
         }

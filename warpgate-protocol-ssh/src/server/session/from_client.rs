@@ -13,13 +13,23 @@ use tracing::*;
 use uuid::Uuid;
 use warpgate_common::{Secret, TargetOptions, TargetSSHOptions, WarpgateError};
 use warpgate_core::ConfigProvider;
+use warpgate_core::approvals::CommandApprovalAsk;
 use warpgate_core::recordings::{TerminalRecorder, TrafficConnectionParams};
 use warpgate_db_entities::Parameters;
 
 use super::{
-    CloseReason, Event, MAX_PENDING_CHANNEL_OPENS, ServerSession, TrafficRecorderKey,
-    TrafficRecording,
+    CloseReason, Event, MAX_HELD_STDIN_BYTES, MAX_PENDING_CHANNEL_OPENS, ServerSession,
+    TrafficRecorderKey, TrafficRecording,
 };
+
+/// Environment pairs a client may ask for before a command-approval exec.
+/// They are shown to the approver, so they are bounded like the command.
+const MAX_COMMAND_ENVIRONMENT_PAIRS: usize = 64;
+const MAX_COMMAND_ENVIRONMENT_NAME_BYTES: usize = 1024;
+const MAX_COMMAND_ENVIRONMENT_VALUE_BYTES: usize = 8192;
+/// The exec string is stored and displayed for approval; bound it well
+/// above any real command line.
+const MAX_COMMAND_BYTES: usize = 256 * 1024;
 use crate::server::auth::{AuthAttempt, AuthVerdict, Login, LoginDestination};
 use crate::server::channel_registry::Channel;
 use crate::server::exec_recording::is_scp_transfer;
@@ -72,6 +82,9 @@ impl ServerSession {
             .await?
             .into_iter()
             .filter(|target| authorized_ids.contains(&target.id))
+            // Command-approval targets need an exec from the client; the
+            // menu's interactive shell cannot provide one.
+            .filter(|target| !target.require_command_approval)
             .filter_map(|target| match target.options.clone() {
                 TargetOptions::Ssh(mut options) => {
                     if options.username.is_empty() {
@@ -138,6 +151,29 @@ impl ServerSession {
             }
 
             ServerHandlerEvent::ChannelOpenSession(server_channel_id, reply) => {
+                if self.command_approval.is_some() {
+                    // The one command channel. It is confirmed locally, not
+                    // by the target: the client only sends its exec after
+                    // confirmation, and the target is not dialed until an
+                    // administrator approves that exact command.
+                    if self
+                        .command_approval
+                        .as_ref()
+                        .is_some_and(|state| state.channel.is_some())
+                    {
+                        warn!(channel=%server_channel_id.0, "Refusing extra channel on a command-approval target");
+                        return Ok(());
+                    }
+                    let id =
+                        self.channels
+                            .begin_client_open(server_channel_id, true, reply.0, None);
+                    if let Some(state) = self.command_approval.as_mut() {
+                        state.channel = Some(id);
+                    }
+                    let _ = self.channels.accept_client_open(id, None).await;
+                    info!(channel=%server_channel_id.0, "Opening command-approval channel");
+                    return Ok(());
+                }
                 if !self.admit_client_open(server_channel_id) {
                     return Ok(());
                 }
@@ -151,12 +187,22 @@ impl ServerSession {
             }
 
             ServerHandlerEvent::SubsystemRequest(server_channel_id, name, reply) => {
+                if self.command_approval.is_some() {
+                    warn!(%name, "Refusing subsystem on a command-approval target");
+                    let _ = reply.send(false);
+                    return Ok(());
+                }
                 self._channel_subsystem_request(server_channel_id, name)
                     .await?;
                 let _ = reply.send(true);
             }
 
             ServerHandlerEvent::PtyRequest(server_channel_id, request, reply) => {
+                if self.command_approval.is_some() {
+                    warn!("Refusing PTY on a command-approval target");
+                    let _ = reply.send(false);
+                    return Ok(());
+                }
                 let channel_id = self.map_channel(server_channel_id)?;
                 let Some(channel_state) = self.channels.get_mut(&channel_id) else {
                     return Err(WarpgateError::InconsistentState(
@@ -176,10 +222,15 @@ impl ServerSession {
                 if let Some(channel_state) = self.channels.get_mut(&channel_id) {
                     channel_state.mark_pty();
                 }
-                let _ = reply.send(());
+                let _ = reply.send(true);
             }
 
             ServerHandlerEvent::ShellRequest(server_channel_id, reply) => {
+                if self.command_approval.is_some() {
+                    warn!("Refusing shell on a command-approval target");
+                    let _ = reply.send(false);
+                    return Ok(());
+                }
                 let channel_id = self.map_channel(server_channel_id)?;
                 self.maybe_connect_remote().await?;
                 self.maybe_start_target_selection_menu(channel_id).await?;
@@ -230,8 +281,20 @@ impl ServerSession {
             }
 
             ServerHandlerEvent::ChannelClose(channel, reply) => {
+                let command_channel_gone = self.command_approval.as_ref().is_some_and(|state| {
+                    !state.forwarded
+                        && state.channel.is_some_and(|id| {
+                            self.channels.get(&id).and_then(Channel::server_id) == Some(channel)
+                        })
+                });
                 self._channel_close(channel)?;
                 let _ = reply.send(());
+                if command_channel_gone {
+                    // Nothing left to approve or run; closing also cancels
+                    // the pending request via the disconnect token.
+                    self.disconnect_token.cancel();
+                    self.close(CloseReason::Ended).await;
+                }
             }
 
             ServerHandlerEvent::ChannelEof(channel, reply) => {
@@ -250,47 +313,95 @@ impl ServerSession {
             }
 
             ServerHandlerEvent::ExecRequest(channel, data, reply) => {
+                if self.command_approval.is_some() {
+                    let accepted = self._command_exec_request(channel, data).await?;
+                    let _ = reply.send(accepted);
+                    return Ok(());
+                }
                 self._channel_exec_request(channel, data).await?;
                 let _ = reply.send(true);
             }
 
             ServerHandlerEvent::ChannelOpenDirectTcpIp(channel, params, reply) => {
+                if self.command_approval.is_some() {
+                    warn!("Refusing direct-tcpip on a command-approval target");
+                    return Ok(());
+                }
                 self._channel_open_direct_tcpip(channel, params, reply.0)
                     .await;
             }
 
             ServerHandlerEvent::ChannelOpenDirectStreamlocal(channel, path, reply) => {
+                if self.command_approval.is_some() {
+                    warn!("Refusing direct-streamlocal on a command-approval target");
+                    return Ok(());
+                }
                 self._channel_open_direct_streamlocal(channel, path, reply.0)
                     .await;
             }
 
             ServerHandlerEvent::EnvRequest(channel, name, value, reply) => {
+                if self.command_approval.is_some() {
+                    let accepted = self._command_env_request(channel, name, value);
+                    let _ = reply.send(accepted);
+                    return Ok(());
+                }
                 self._channel_env_request(channel, name, value)?;
-                let _ = reply.send(());
+                let _ = reply.send(true);
             }
 
             ServerHandlerEvent::X11Request(channel, request, reply) => {
+                if self.command_approval.is_some() {
+                    warn!("Refusing X11 forwarding on a command-approval target");
+                    let _ = reply.send(false);
+                    return Ok(());
+                }
                 self._channel_x11_request(channel, request).await?;
-                let _ = reply.send(());
+                let _ = reply.send(true);
             }
 
             ServerHandlerEvent::TcpIpForward(address, port, reply) => {
+                if self.command_approval.is_some() {
+                    warn!("Refusing remote forwarding on a command-approval target");
+                    let _ = reply.send(false);
+                    return Ok(());
+                }
                 self._tcpip_forward(address, port, reply).await;
             }
 
             ServerHandlerEvent::CancelTcpIpForward(address, port, reply) => {
+                if self.command_approval.is_some() {
+                    // Forwarding was never granted in this mode, so there is
+                    // nothing to cancel — and nothing to queue for the target.
+                    let _ = reply.send(false);
+                    return Ok(());
+                }
                 self._cancel_tcpip_forward(address, port, reply);
             }
 
             ServerHandlerEvent::StreamlocalForward(socket_path, reply) => {
+                if self.command_approval.is_some() {
+                    warn!("Refusing remote forwarding on a command-approval target");
+                    let _ = reply.send(false);
+                    return Ok(());
+                }
                 self._streamlocal_forward(socket_path, reply).await;
             }
 
             ServerHandlerEvent::CancelStreamlocalForward(socket_path, reply) => {
+                if self.command_approval.is_some() {
+                    let _ = reply.send(false);
+                    return Ok(());
+                }
                 self._cancel_streamlocal_forward(socket_path, reply);
             }
 
             ServerHandlerEvent::AgentForward(channel, reply) => {
+                if self.command_approval.is_some() {
+                    warn!("Refusing agent forwarding on a command-approval target");
+                    let _ = reply.send(false);
+                    return Ok(());
+                }
                 self._agent_forward(channel)?;
                 let _ = reply.send(true);
             }
@@ -426,6 +537,10 @@ impl ServerSession {
         server_channel_id: ServerChannelId,
         request: PtyRequest,
     ) -> Result<()> {
+        if self.command_approval.is_some() {
+            // No PTY on a command-approval target, so no window to change
+            return Ok(());
+        }
         let channel_id = self.map_channel(server_channel_id)?;
         let Some(channel_state) = self.channels.get_mut(&channel_id) else {
             return Err(WarpgateError::InconsistentState(
@@ -459,6 +574,131 @@ impl ServerSession {
             ChannelOperation::ResizePty(request),
         ))?;
         Ok(())
+    }
+
+    /// Hold a client operation on the command channel while the decision is
+    /// pending. `None` means the normal path applies (not command mode, or
+    /// the approved command was already forwarded); `Some(false)` means the
+    /// operation was refused.
+    fn hold_command_op(
+        &mut self,
+        channel_id: Uuid,
+        op: ChannelOperation,
+        bytes: usize,
+    ) -> Option<bool> {
+        let state = self.command_approval.as_mut()?;
+        if state.forwarded {
+            return None;
+        }
+        if state.channel != Some(channel_id) {
+            return Some(false);
+        }
+        if state.held_bytes + bytes > MAX_HELD_STDIN_BYTES {
+            warn!("Too much stdin held for a command approval, refusing");
+            return Some(false);
+        }
+        state.held_bytes += bytes;
+        state.held_ops.push(op);
+        Some(true)
+    }
+
+    /// Environment asked for before the exec. It becomes part of what the
+    /// administrator approves and is forwarded only with the command.
+    fn _command_env_request(
+        &mut self,
+        server_channel_id: ServerChannelId,
+        name: String,
+        value: String,
+    ) -> bool {
+        let Ok(channel_id) = self.map_channel(server_channel_id) else {
+            return false;
+        };
+        let Some(state) = self.command_approval.as_mut() else {
+            return false;
+        };
+        if state.channel != Some(channel_id)
+            || state.command.is_some()
+            || state.environment.len() >= MAX_COMMAND_ENVIRONMENT_PAIRS
+            || name.len() > MAX_COMMAND_ENVIRONMENT_NAME_BYTES
+            || value.len() > MAX_COMMAND_ENVIRONMENT_VALUE_BYTES
+        {
+            warn!(%name, "Refusing environment on a command-approval target");
+            return false;
+        }
+        debug!(channel=%channel_id, %name, "Environment for command approval");
+        state.environment.push((name, value));
+        true
+    }
+
+    /// The one exec a command-approval session may submit. It is held —
+    /// the target is not dialed — until an administrator approves this
+    /// exact command. Anything else (a second exec, an exec on another
+    /// channel) is refused and ends the session: the approval covers one
+    /// command, so there is nothing legitimate left to do.
+    async fn _command_exec_request(
+        &mut self,
+        server_channel_id: ServerChannelId,
+        data: Bytes,
+    ) -> Result<bool> {
+        let channel_id = self.map_channel(server_channel_id)?;
+        let command = std::str::from_utf8(&data).inspect_err(|_| {
+            error!(channel=%channel_id, ?data, "Requested exec - invalid UTF-8");
+        })?;
+        if command.is_empty() || command.len() > MAX_COMMAND_BYTES {
+            warn!(channel=%channel_id, "Refusing empty or oversized command for approval");
+            return Ok(false);
+        }
+        let command = command.to_string();
+        info!(channel=%channel_id, %command, "Exec command awaiting approval");
+
+        let on_command_channel = self
+            .command_approval
+            .as_ref()
+            .is_some_and(|state| state.channel == Some(channel_id) && state.command.is_none());
+        let Some(authorization) = on_command_channel
+            .then(|| self.target.take_command_authorization())
+            .flatten()
+        else {
+            warn!(channel=%channel_id, "Refusing extra exec on a command-approval target");
+            self.close(CloseReason::Notice(
+                "Only a single approved command may run on this target",
+            ))
+            .await;
+            return Ok(false);
+        };
+
+        let should_record = !is_scp_transfer(&command)
+            || Parameters::Entity::get(&self.services.db)
+                .await
+                .map_or(true, |p| p.record_scp);
+        if should_record {
+            self.start_terminal_recording(
+                channel_id,
+                SshRecordingMetadata::Exec {
+                    // HACK russh ChannelId is opaque except via Display
+                    channel: server_channel_id.0.to_string().parse().unwrap_or_default(),
+                },
+            )
+            .await?;
+        }
+
+        let environment = self
+            .command_approval
+            .as_mut()
+            .map(|state| {
+                state.command = Some(command.clone());
+                state.environment.clone()
+            })
+            .unwrap_or_default();
+        self.spawn_command_approval_gate(
+            authorization,
+            CommandApprovalAsk {
+                command,
+                environment,
+                remote_ip: Some(self.remote_address.ip()),
+            },
+        );
+        Ok(true)
     }
 
     async fn _channel_exec_request(
@@ -638,6 +878,23 @@ impl ServerSession {
                 .await;
         }
 
+        // While a command approval is pending, stdin is held and replayed
+        // after the approved exec; the target is not dialed yet.
+        if self.command_approval.is_some() {
+            match self.hold_command_op(channel_id, ChannelOperation::Data(data.clone()), data.len())
+            {
+                Some(true) => return Ok(()),
+                Some(false) => {
+                    self.close(CloseReason::Notice(
+                        "Only a single approved command may run on this target",
+                    ))
+                    .await;
+                    return Ok(());
+                }
+                None => {}
+            }
+        }
+
         // While the target selection menu is open, keystrokes drive the menu
         // (handled above) and there's no target to forward them to.
         // Otherwise forward the data even before the target connection is
@@ -660,13 +917,27 @@ impl ServerSession {
     }
 
     fn _extended_data(
-        &self,
+        &mut self,
         server_channel_id: ServerChannelId,
         code: u32,
         data: Bytes,
     ) -> Result<()> {
         let channel_id = self.map_channel(server_channel_id)?;
         debug!(channel=%server_channel_id.0, ?data, "Data");
+        let bytes = data.len();
+        if let Some(held) = self.hold_command_op(
+            channel_id,
+            ChannelOperation::ExtendedData {
+                ext: code,
+                data: data.clone(),
+            },
+            bytes,
+        ) {
+            if !held {
+                warn!(channel=%channel_id, "Dropping extended data on a command-approval target");
+            }
+            return Ok(());
+        }
         let _ = self.send_command(RCCommand::Channel(
             channel_id,
             ChannelOperation::ExtendedData { ext: code, data },
@@ -778,16 +1049,32 @@ impl ServerSession {
         Ok(())
     }
 
-    fn _channel_eof(&self, server_channel_id: ServerChannelId) -> Result<()> {
+    fn _channel_eof(&mut self, server_channel_id: ServerChannelId) -> Result<()> {
         let channel_id = self.map_channel(server_channel_id)?;
         debug!(channel=%channel_id, "EOF");
+        if self
+            .hold_command_op(channel_id, ChannelOperation::Eof, 0)
+            .is_some()
+        {
+            return Ok(());
+        }
         let _ = self.send_command(RCCommand::Channel(channel_id, ChannelOperation::Eof));
         Ok(())
     }
 
-    pub fn _channel_signal(&self, server_channel_id: ServerChannelId, signal: Sig) -> Result<()> {
+    pub fn _channel_signal(
+        &mut self,
+        server_channel_id: ServerChannelId,
+        signal: Sig,
+    ) -> Result<()> {
         let channel_id = self.map_channel(server_channel_id)?;
         debug!(channel=%channel_id, ?signal, "Signal");
+        if self
+            .hold_command_op(channel_id, ChannelOperation::Signal(signal.clone()), 0)
+            .is_some()
+        {
+            return Ok(());
+        }
         self.send_command(RCCommand::Channel(
             channel_id,
             ChannelOperation::Signal(signal),

@@ -127,6 +127,7 @@
                     options,
                     groupId: selectedGroupId,
                     requireApproval: false,
+                    requireCommandApproval: false,
                     ticketRequestsDisabled: false,
                     ticketRequireApproval: false,
                 },

@@ -120,6 +120,12 @@ where
             return Ok(Admission::Admitted(admitted));
         }
         TargetSessionStart::NeedsApproval(authorization) => authorization,
+        TargetSessionStart::NeedsCommandApproval(_) => {
+            // Only the SSH session can hold an exec for command approval;
+            // other protocols never see SSH targets, so fail closed.
+            warn!("Command approval requested outside SSH, refusing");
+            return Ok(Admission::Refused);
+        }
     };
 
     let session_id = handle.lock().await.user_session_id();

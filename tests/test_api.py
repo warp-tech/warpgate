@@ -151,6 +151,30 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200, 404},
     ),
     AdminApiTestCase(
+        id="get_command_approvals",
+        permission="approve_sessions",
+        call=lambda api, r: api.get_command_approvals_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="approve_command",
+        permission="approve_sessions",
+        call=lambda api, r: api.approve_command_with_http_info(
+            r["command_approval_id"],
+            sdk.ResolveCommandRequest(command="echo no-such-command"),
+        ),
+        expected_statuses={200, 404},
+    ),
+    AdminApiTestCase(
+        id="reject_command",
+        permission="approve_sessions",
+        call=lambda api, r: api.reject_command_with_http_info(
+            r["command_approval_id"],
+            sdk.ResolveCommandRequest(command="echo no-such-command"),
+        ),
+        expected_statuses={200, 404},
+    ),
+    AdminApiTestCase(
         id="get_recording",
         permission="recordings_view",
         call=lambda api, r: api.get_recording_with_http_info(r["recording_id"]),
@@ -1217,6 +1241,7 @@ def api_test_resources(
 
     # fake IDs here
     resources["session_id"] = str(uuid4())
+    resources["command_approval_id"] = str(uuid4())
     resources["recording_id"] = str(uuid4())
     resources["ssh_known_host_id"] = str(uuid4())
     resources["ssh_client_key_id"] = str(uuid4())

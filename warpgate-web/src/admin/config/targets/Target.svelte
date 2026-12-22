@@ -601,6 +601,9 @@
                                     on:change={() => {
                                         target.requireApproval =
                                             !target.requireApproval
+                                        if (target.requireApproval) {
+                                            target.requireCommandApproval = false
+                                        }
                                         update()
                                     }}
                                     checked={target.requireApproval}
@@ -617,6 +620,40 @@
                                 requests are refused with a retryable response
                                 until then.
                             </small>
+
+                            {#if target.options.kind === 'Ssh'}
+                                <label
+                                    for="requireCommandApproval"
+                                    class="d-flex align-items-center mb-2 mt-3"
+                                >
+                                    <Input
+                                        id="requireCommandApproval"
+                                        class="mb-0 me-2"
+                                        type="switch"
+                                        on:change={() => {
+                                            target.requireCommandApproval =
+                                                !target.requireCommandApproval
+                                            if (target.requireCommandApproval) {
+                                                target.requireApproval = false
+                                            }
+                                            update()
+                                        }}
+                                        checked={target.requireCommandApproval}
+                                    />
+                                    <div>
+                                        Require administrator approval for each
+                                        command
+                                    </div>
+                                </label>
+                                <small class="form-text text-muted">
+                                    The client's command is held before the
+                                    target is contacted, and an administrator
+                                    approves that exact command. Only that one
+                                    command runs: no shell, PTY, SFTP or port
+                                    forwarding, and approvals are never
+                                    remembered.
+                                </small>
+                            {/if}
                         </Section>
 
                         {#if $serverInfo?.ticketSelfServiceEnabled}

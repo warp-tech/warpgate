@@ -2,6 +2,7 @@
     import {
         faComputer,
         faEllipsisVertical,
+        faTerminal,
         faTicket,
     } from '@fortawesome/free-solid-svg-icons'
     import {
@@ -20,6 +21,7 @@
     import {
         ApprovalScope,
         api,
+        type CommandApprovalItem,
         type SessionApprovalItem,
         type TicketRequest,
     } from 'admin/lib/api'
@@ -43,10 +45,12 @@
     // target it reaches, so its id alone does not distinguish them.
     type Entry = { key: string; at: Date } & (
         | { kind: 'session'; session: SessionApprovalItem }
+        | { kind: 'command'; command: CommandApprovalItem }
         | { kind: 'ticket'; ticket: TicketRequest }
     )
 
     let sessions: SessionApprovalItem[] = $state([])
+    let commands: CommandApprovalItem[] = $state([])
     let tickets: TicketRequest[] = $state([])
     // Separate slots: a background refresh must not eat the message telling
     // the admin their action failed, and an action must not hide a list that
@@ -74,6 +78,14 @@
                     session,
                 }),
             ),
+            ...commands.map(
+                (command): Entry => ({
+                    kind: 'command',
+                    key: `command:${command.id}`,
+                    at: command.started,
+                    command,
+                }),
+            ),
             ...tickets.map(
                 (ticket): Entry => ({
                     kind: 'ticket',
@@ -94,6 +106,7 @@
                 canManageTickets,
             })
             sessions = result.sessions
+            commands = result.commands
             tickets = result.tickets
             loadError = undefined
         } catch (err) {
@@ -159,6 +172,27 @@
         )
     }
 
+    // The command is echoed with the decision so it lands on the exact
+    // command this list rendered — a different stored command reads as
+    // already gone (404) rather than getting an approval meant for this one.
+    async function approveCommand(item: CommandApprovalItem) {
+        await runAction(() =>
+            api.approveCommand({
+                id: item.id,
+                resolveCommandRequest: { command: item.command },
+            }),
+        )
+    }
+
+    async function rejectCommand(item: CommandApprovalItem) {
+        await runAction(() =>
+            api.rejectCommand({
+                id: item.id,
+                resolveCommandRequest: { command: item.command },
+            }),
+        )
+    }
+
     async function approveTicket(request: TicketRequest) {
         await runAction(() => api.approveTicketRequest({ id: request.id }))
     }
@@ -189,8 +223,8 @@
 </div>
 
 <OnboardingHint>
-    When your user requests a ticket or a just-in-time session approval, the
-    request will appear here.
+    When your user requests a ticket, a just-in-time session approval or a
+    command approval, the request will appear here.
 </OnboardingHint>
 
 {#if !canSeeSessions && !canManageTickets}
@@ -209,7 +243,9 @@
 
         <div class="list-group list-group-flush">
             {#each entries as entry (entry.key)}
-                <div class="list-group-item d-flex align-items-center gap-4">
+                <div
+                    class="list-group-item d-flex flex-wrap align-items-center gap-4"
+                >
                     {#if entry.kind === 'session'}
                         <Fa icon={faComputer} fw />
                         <div>
@@ -298,6 +334,50 @@
                                 </AsyncButton>
                             </ButtonGroup>
                         </div>
+                    {:else if entry.kind === 'command'}
+                        <Fa icon={faTerminal} fw />
+                        <div class="command-approval-body">
+                            <div>
+                                <strong>{entry.command.username}</strong>
+                                <span class="text-muted">
+                                    wants to run a command on
+                                </span>
+                                <strong>{entry.command.target}</strong>
+                            </div>
+                            <pre class="command-approval-command">{entry
+                                    .command.command}</pre>
+                            {#if entry.command.environment.length}
+                                <div class="small text-muted">
+                                    Environment:
+                                    {#each entry.command
+                                        .environment as env (env.name)}
+                                        <code>{env.name}={env.value}</code>
+                                    {/each}
+                                </div>
+                            {/if}
+                            <div class="small text-muted">
+                                {#if entry.command.address}
+                                    {entry.command.address}
+                                    ·
+                                {/if}
+                                <RelativeDate date={entry.command.started} />
+                            </div>
+                        </div>
+
+                        <ButtonGroup class="command-approval-actions">
+                            <AsyncButton
+                                color="success"
+                                click={() => approveCommand(entry.command)}
+                            >
+                                Approve command
+                            </AsyncButton>
+                            <AsyncButton
+                                color="danger"
+                                click={() => rejectCommand(entry.command)}
+                            >
+                                Reject
+                            </AsyncButton>
+                        </ButtonGroup>
                     {:else}
                         <Fa icon={faTicket} fw />
                         <div>
@@ -398,3 +478,34 @@
         </Button>
     </ModalFooter>
 </Modal>
+
+<style>
+    /* The command is the decision, so it gets the full row width on
+       narrow screens and the buttons wrap below it instead of
+       squeezing it into a column. */
+    .command-approval-body {
+        flex: 1 1 20rem;
+        min-width: 0;
+    }
+
+    :global(.command-approval-actions) {
+        flex: 1 1 100%;
+    }
+
+    :global(.command-approval-actions .btn) {
+        flex: 1;
+        padding-top: 0.75rem;
+        padding-bottom: 0.75rem;
+    }
+
+    .command-approval-command {
+        margin: 0.5rem 0;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 0.375rem;
+        color: inherit;
+        font-size: 0.875rem;
+        white-space: pre-wrap;
+        word-break: break-all;
+    }
+</style>

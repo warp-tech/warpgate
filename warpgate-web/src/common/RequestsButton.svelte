@@ -28,11 +28,11 @@
 
     async function reload() {
         try {
-            const { sessions, tickets } = await loadPendingRequests({
+            const { sessions, commands, tickets } = await loadPendingRequests({
                 canSeeSessions,
                 canManageTickets,
             })
-            sessionCount = sessions.length
+            sessionCount = sessions.length + commands.length
             ticketCount = tickets.length
         } catch {
             // A transient failure leaves the last known counts in place rather
@@ -64,7 +64,7 @@
         class={classnames('d-flex align-items-center gap-2', className)}
     >
         <Fa icon={faHand} />
-        <span>
+        <span class="text-nowrap">
             {count}
             user request{count === 1 ? '' : 's'}
             {#if !collapsed}

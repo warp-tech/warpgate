@@ -671,6 +671,10 @@ pub struct Target {
     pub ticket_requests_disabled: bool,
     pub ticket_require_approval: bool,
     pub require_approval: bool,
+    /// SSH only: hold each exec request until an administrator approves the
+    /// exact command; mutually exclusive with `require_approval`
+    #[serde(default)]
+    pub require_command_approval: bool,
     pub ticket_max_uses: Option<i16>,
     #[serde(default)]
     pub provider: Option<ProviderId>,
@@ -691,6 +695,8 @@ pub struct TargetDataRequest {
     pub ticket_requests_disabled: bool,
     pub ticket_require_approval: bool,
     pub require_approval: bool,
+    #[oai(default)]
+    pub require_command_approval: bool,
     #[oai(validator(minimum(value = "1")))]
     pub ticket_max_uses: Option<i16>,
 }

@@ -39,6 +39,7 @@ pub const CLOSE_SESSIONS_ROUTE: &str = "/cluster/close-sessions";
 pub enum ClusterNotification {
     SessionsChanged,
     SessionApprovalsChanged,
+    CommandApprovalsChanged,
     WebAuthRequested {
         session_id: UserSessionId,
         user_id: UserId,

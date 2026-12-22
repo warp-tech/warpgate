@@ -1,5 +1,6 @@
 import {
     api,
+    type CommandApprovalItem,
     type SessionApprovalItem,
     type TicketRequest,
     TicketRequestStatus,
@@ -16,21 +17,26 @@ export interface ApprovalRequestPermissions {
 
 export interface PendingRequests {
     sessions: SessionApprovalItem[]
+    commands: CommandApprovalItem[]
     tickets: TicketRequest[]
 }
 
 export async function loadPendingRequests(
     permissions: ApprovalRequestPermissions,
 ): Promise<PendingRequests> {
-    const [sessions, tickets] = await Promise.all([
+    const [sessions, commands, tickets] = await Promise.all([
         permissions.canSeeSessions
             ? api.getSessionApprovals()
+            : Promise.resolve([]),
+        // Command approvals share the session-approval permission
+        permissions.canSeeSessions
+            ? api.getCommandApprovals()
             : Promise.resolve([]),
         permissions.canManageTickets
             ? api.getTicketRequests({ status: TicketRequestStatus.Pending })
             : Promise.resolve([]),
     ])
-    return { sessions, tickets }
+    return { sessions, commands, tickets }
 }
 
 /**
@@ -54,16 +60,21 @@ export function watchPendingRequests(
     onChange()
     const interval = setInterval(onChange, POLL_INTERVAL_MS)
 
-    let socket: WebSocket | undefined
+    const sockets: WebSocket[] = []
     if (permissions.canSeeSessions) {
-        socket = new WebSocket(
-            `wss://${location.host}/@warpgate/admin/api/session-approvals/changes`,
-        )
-        socket.addEventListener('message', onChange)
+        for (const path of ['session-approvals', 'command-approvals']) {
+            const socket = new WebSocket(
+                `wss://${location.host}/@warpgate/admin/api/${path}/changes`,
+            )
+            socket.addEventListener('message', onChange)
+            sockets.push(socket)
+        }
     }
 
     return () => {
-        socket?.close()
+        for (const socket of sockets) {
+            socket.close()
+        }
         clearInterval(interval)
     }
 }

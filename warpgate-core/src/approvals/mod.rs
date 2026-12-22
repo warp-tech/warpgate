@@ -5,6 +5,10 @@
 //! * Admin just-in-time approvals
 //!   - is a per-target policy setting
 //!   - check happens after the user session is running and before target session is started
+//! * Admin per-command approvals (SSH)
+//!   - is a per-target policy setting, mutually exclusive with the above
+//!   - the client's exec is held before the target is dialed and an
+//!     administrator approves that exact command; nothing is remembered
 //!
 //! Both states are persisted in DB (source of truth) and can be read by any node (both request and decision which remains there as audit trail)
 //! In a cross-node situation, the node with the session polling for admin decision or periodically checking for any settled web user aprovals.
@@ -19,16 +23,18 @@ use time::OffsetDateTime;
 use warpgate_common::WarpgateError;
 pub use warpgate_common::auth::ApprovalScope;
 use warpgate_common::auth::{WebApprovalMatchKey, WebApprovalScopeKey};
-use warpgate_db_entities::{Parameters, SessionApprovalRequest};
+use warpgate_db_entities::{CommandApprovalRequest, Parameters, SessionApprovalRequest};
 
 use crate::auth_state_store::TIMEOUT;
 use crate::helpers::i64_seconds_to_duration;
 
+mod command;
 mod gate;
 mod self_approval;
 mod subject;
 mod wait;
 
+pub use command::*;
 pub use gate::*;
 pub(crate) use self_approval::*;
 use subject::*;
@@ -111,5 +117,6 @@ pub(crate) async fn reap_stale(db: &DatabaseConnection) -> Result<(), WarpgateEr
     let lifetime = request_lifetime(db).await?;
     #[allow(clippy::cast_possible_wrap)]
     let cutoff = OffsetDateTime::now_utc() - time::Duration::seconds(lifetime.as_secs() as i64);
-    SessionApprovalRequest::abandon_all_requested_before(db, cutoff).await
+    SessionApprovalRequest::abandon_all_requested_before(db, cutoff).await?;
+    CommandApprovalRequest::abandon_all_requested_before(db, cutoff).await
 }

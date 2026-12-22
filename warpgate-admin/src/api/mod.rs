@@ -15,6 +15,7 @@ pub(crate) mod common;
 pub(crate) use admin_scheme::{AdminContext, ClusterOrAdminContext, guard_user_mutation};
 pub use common::admin_permission_set;
 pub use limited_json::SELF_LIMITED_ROUTES;
+pub mod command_approvals;
 mod known_hosts_detail;
 mod known_hosts_list;
 mod ldap_servers;
@@ -89,6 +90,7 @@ pub fn get() -> impl OpenApi {
                 network_status::Api,
             ),
             session_approvals::Api,
+            command_approvals::Api,
         ),
         (
             certificate_credentials::ListApi,

@@ -17,7 +17,9 @@ use warpgate_common::helpers::net::PreAuth;
 use warpgate_common::{
     NodeId, PostQuantumPolicy, Protocol, Target, UserId, UserSessionId, WarpgateError,
 };
-use warpgate_db_entities::{SessionApprovalRequest, TargetSession, UserSession};
+use warpgate_db_entities::{
+    CommandApprovalRequest, SessionApprovalRequest, TargetSession, UserSession,
+};
 
 use crate::rate_limiting::{RateLimiterRegistry, RateLimiterStackHandle};
 use crate::{CachedParameter, SessionHandle, WarpgateServerHandle};
@@ -258,6 +260,10 @@ impl State {
         {
             error!(%error, %id, "Could not close the session's approval requests");
         }
+        if let Err(error) = CommandApprovalRequest::abandon_requests_for_session(&self.db, id).await
+        {
+            error!(%error, %id, "Could not close the session's command approval requests");
+        }
     }
 
     pub async fn remove_session(&mut self, id: UserSessionId) {
@@ -416,6 +422,7 @@ mod tests {
             ticket_requests_disabled: false,
             ticket_require_approval: false,
             require_approval: false,
+            require_command_approval: false,
             ticket_max_uses: None,
             provider: None,
         }

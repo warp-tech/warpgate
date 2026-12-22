@@ -138,6 +138,12 @@
         <Fa icon={faLock} {id}></Fa>
         <Tooltip target={id} delay="500"> Requires admin approval </Tooltip>
     {/if}
+    {#if target.requireCommandApproval}
+        <Fa icon={faLock} {id}></Fa>
+        <Tooltip target={id} delay="500">
+            Requires admin approval for each command
+        </Tooltip>
+    {/if}
 {/snippet}
 
 <div>

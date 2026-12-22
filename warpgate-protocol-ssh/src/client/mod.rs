@@ -173,10 +173,19 @@ async fn resolve_ssh_chain(
     })?;
 
     let mut jumps = vec![];
-    for id in chain_ids {
+    for (index, id) in chain_ids.into_iter().enumerate() {
         let Some(t) = targets.iter().find(|t| t.id == id) else {
             return Err(unresolvable_jump_host(id));
         };
+        if index > 0 && t.require_command_approval {
+            // A jump host only ever gets a direct-tcpip channel, never an
+            // exec, so there is no command an administrator could approve.
+            // Fail closed rather than silently bypassing its approval mode.
+            return Err(WarpgateError::InconsistentState(format!(
+                "SSH target {} requires command approval and cannot be a jump host",
+                t.name
+            )));
+        }
         let Some(opts) = TargetSSHOptions::extract(&t.options) else {
             return Err(unresolvable_jump_host(id));
         };

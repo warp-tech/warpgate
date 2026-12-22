@@ -150,6 +150,13 @@ impl WarpgateServerHandle {
     ) -> Result<TargetSessionStart<O>, WarpgateError> {
         self.stamp_target_session_identity(&authorization).await?;
 
+        if authorization.target().require_command_approval {
+            // No target session yet: it starts only once an administrator
+            // approves the exact command (SSH only, enforced at target
+            // write time). Unlike session approval there is no
+            // already-open-session shortcut — one approval, one command.
+            return Ok(TargetSessionStart::NeedsCommandApproval(authorization));
+        }
         if self.needs_target_approval(authorization.target()).await? {
             return Ok(TargetSessionStart::NeedsApproval(authorization));
         }
@@ -280,6 +287,10 @@ pub enum TargetSessionStart<O> {
     Started(AdmittedTarget<O>),
     // returns TargetAuthorization back -> proceed to Services::require_admin_approval/poll_admin_approval -> register_approved_target_session
     NeedsApproval(TargetAuthorization<O>),
+    // returns TargetAuthorization back -> the SSH session holds the client's
+    // exec, proceeds to Services::require_command_approval ->
+    // register_approved_target_session
+    NeedsCommandApproval(TargetAuthorization<O>),
 }
 
 /// An admitted target session = approved session + its DB ID
@@ -325,7 +336,9 @@ impl<O> TargetSessionStart<O> {
     pub(crate) fn started(self) -> AdmittedTarget<O> {
         match self {
             Self::Started(started) => started,
-            Self::NeedsApproval(_) => panic!("the test target should not require approval"),
+            Self::NeedsApproval(_) | Self::NeedsCommandApproval(_) => {
+                panic!("the test target should not require approval")
+            }
         }
     }
 }

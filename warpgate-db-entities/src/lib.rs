@@ -9,6 +9,7 @@ macro_rules! with_every_entity {
             AdminRole,
             ApiToken,
             CertificateCredential,
+            CommandApprovalRequest,
             CertificateRevocation,
             FailedLoginAttempt,
             HttpSession,

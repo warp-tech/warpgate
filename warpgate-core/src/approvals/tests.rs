@@ -1740,6 +1740,7 @@ mod polled_gate {
             ticket_requests_disabled: false,
             ticket_require_approval: false,
             require_approval: true,
+            require_command_approval: false,
             ticket_max_uses: None,
             provider: None,
         }
@@ -2110,5 +2111,345 @@ mod polled_gate {
             Advertised::AlreadyAdvertised,
             "an answer on the row is not overwritten by asking again",
         );
+    }
+}
+
+// --- The command gate: one exec, one decision, nothing remembered -----------
+
+mod command_gate {
+    use sea_orm::ColumnTrait;
+    use warpgate_common::{
+        SSHTargetAuth, SshCryptoLevel, SshTargetPublicKeyAuth, Target, TargetOptions,
+        TargetSSHOptions,
+    };
+    use warpgate_db_entities::SessionApprovalRequest::ApprovalRequestStatus as Status;
+    use warpgate_db_entities::{CommandApprovalRequest as CAR, Parameters};
+
+    use super::delivery::test_services;
+    use super::*;
+    use crate::Services;
+
+    fn command_target(name: &str) -> Target {
+        Target {
+            id: TargetId(Uuid::new_v4()),
+            name: name.into(),
+            description: String::new(),
+            allow_roles: vec![],
+            options: TargetOptions::Ssh(TargetSSHOptions {
+                host: "target".into(),
+                port: 22,
+                username: "root".into(),
+                crypto_level: SshCryptoLevel::Modern,
+                auth: SSHTargetAuth::PublicKey(SshTargetPublicKeyAuth { key_id: None }),
+                jump_host: None,
+                inactivity_timeout_seconds: None,
+            }),
+            rate_limit_bytes_per_second: None,
+            group_id: None,
+            ticket_max_duration_seconds: None,
+            ticket_requests_disabled: false,
+            ticket_require_approval: false,
+            require_approval: false,
+            require_command_approval: true,
+            ticket_max_uses: None,
+            provider: None,
+        }
+    }
+
+    fn someone() -> AuthStateUserInfo {
+        AuthStateUserInfo {
+            id: UserId(Uuid::new_v4()),
+            username: "someone".into(),
+        }
+    }
+
+    fn ask(command: &str) -> CommandApprovalAsk {
+        CommandApprovalAsk {
+            command: command.into(),
+            environment: vec![("FOO".into(), "bar".into())],
+            remote_ip: None,
+        }
+    }
+
+    async fn pending_command(db: &DatabaseConnection) -> CAR::Model {
+        for _ in 0..100 {
+            if let Some(row) = CAR::Entity::find()
+                .filter(CAR::Column::Status.eq(Status::Pending))
+                .one(db)
+                .await
+                .unwrap()
+            {
+                return row;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the command request should have been advertised");
+    }
+
+    fn spawn_gate(
+        services: &Services,
+        session_id: UserSessionId,
+        user_info: AuthStateUserInfo,
+        target: Target,
+        ticket_id: Option<Uuid>,
+        command: &str,
+    ) -> tokio::task::JoinHandle<Result<CommandGateOutcome, WarpgateError>> {
+        let services = services.clone();
+        let command = command.to_owned();
+        tokio::spawn(async move {
+            services
+                .require_command_approval(
+                    crate::TargetAuthorization::new(user_info, target, Protocol::Ssh, ticket_id),
+                    session_id,
+                    ask(&command),
+                    || async { Ok::<_, WarpgateError>(()) },
+                )
+                .await
+        })
+    }
+
+    #[tokio::test]
+    async fn an_approved_command_is_admitted_with_its_request() {
+        let db = migrated_db().await;
+        audit_events();
+        let services = test_services(&db).await;
+        let gate = spawn_gate(
+            &services,
+            UserSessionId(Uuid::new_v4()),
+            someone(),
+            command_target("prod"),
+            None,
+            "sudo systemctl restart app",
+        );
+
+        let row = pending_command(&db).await;
+        assert_eq!(row.command, "sudo systemctl restart app");
+        assert_eq!(row.environment_pairs(), vec![("FOO".into(), "bar".into())]);
+
+        assert!(
+            record_command_decision(&db, row.id, &row.command, true, admin_actor())
+                .await
+                .unwrap()
+        );
+        let outcome = tokio::time::timeout(Duration::from_secs(5), gate)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let CommandGateOutcome::Approved { request_id, .. } = outcome else {
+            panic!("the approved command should be admitted");
+        };
+        assert_eq!(request_id, row.id);
+
+        services.mark_command_executed(request_id).await;
+        let row = CAR::Entity::find_by_id(row.id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.status, Status::Approved);
+        assert!(row.executed_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_decision_for_a_different_command_does_not_land() {
+        let db = migrated_db().await;
+        audit_events();
+        let services = test_services(&db).await;
+        let gate = spawn_gate(
+            &services,
+            UserSessionId(Uuid::new_v4()),
+            someone(),
+            command_target("prod"),
+            None,
+            "echo harmless",
+        );
+
+        let row = pending_command(&db).await;
+        // The administrator's screen showed a different command than the
+        // stored request: the approval must not be redirected onto it.
+        assert!(
+            !record_command_decision(&db, row.id, "rm -rf /", true, admin_actor())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            CAR::Entity::find_by_id(row.id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            Status::Pending
+        );
+
+        assert!(
+            record_command_decision(&db, row.id, &row.command, false, admin_actor())
+                .await
+                .unwrap()
+        );
+        let outcome = tokio::time::timeout(Duration::from_secs(5), gate)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(outcome, CommandGateOutcome::Refused));
+    }
+
+    /// Approving one command remembers nothing: the identical command in a
+    /// new session is a fresh question.
+    #[tokio::test]
+    async fn approvals_are_never_remembered() {
+        let db = migrated_db().await;
+        audit_events();
+        let services = test_services(&db).await;
+        let user = someone();
+        let target = command_target("prod");
+
+        let gate = spawn_gate(
+            &services,
+            UserSessionId(Uuid::new_v4()),
+            user.clone(),
+            target.clone(),
+            None,
+            "echo hi",
+        );
+        let row = pending_command(&db).await;
+        assert!(
+            record_command_decision(&db, row.id, &row.command, true, admin_actor())
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), gate)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            CommandGateOutcome::Approved { .. }
+        ));
+
+        let gate = spawn_gate(
+            &services,
+            UserSessionId(Uuid::new_v4()),
+            user,
+            target,
+            None,
+            "echo hi",
+        );
+        let row = pending_command(&db).await;
+        assert!(
+            record_command_decision(&db, row.id, &row.command, false, admin_actor())
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), gate)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            CommandGateOutcome::Refused
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_command_times_out_closed() {
+        let db = migrated_db().await;
+        audit_events();
+        Parameters::Entity::update_many()
+            .col_expr(Parameters::Column::AdminApprovalTimeoutSeconds, 1i64.into())
+            .exec(&db)
+            .await
+            .unwrap();
+        let services = test_services(&db).await;
+        let gate = spawn_gate(
+            &services,
+            UserSessionId(Uuid::new_v4()),
+            someone(),
+            command_target("prod"),
+            None,
+            "echo hi",
+        );
+
+        let outcome = tokio::time::timeout(Duration::from_secs(10), gate)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(outcome, CommandGateOutcome::Expired));
+        let row = CAR::Entity::find().one(&db).await.unwrap().unwrap();
+        assert_eq!(row.status, Status::TimedOut);
+        // And it can no longer be approved into the void.
+        assert!(
+            !record_command_decision(&db, row.id, &row.command, true, admin_actor())
+                .await
+                .unwrap()
+        );
+    }
+
+    /// Dropping the wait (the client disconnected) abandons the request
+    /// instead of leaving it approvable.
+    #[tokio::test]
+    async fn a_dropped_wait_abandons_the_request() {
+        let db = migrated_db().await;
+        audit_events();
+        let services = test_services(&db).await;
+        let gate = spawn_gate(
+            &services,
+            UserSessionId(Uuid::new_v4()),
+            someone(),
+            command_target("prod"),
+            None,
+            "echo hi",
+        );
+        let row = pending_command(&db).await;
+        gate.abort();
+        for _ in 0..100 {
+            let status = CAR::Entity::find_by_id(row.id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .status;
+            if status == Status::Abandoned {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the abandoned request should have been closed");
+    }
+
+    /// The ticket use was spent at authentication; only an approval keeps
+    /// the spend.
+    #[tokio::test]
+    async fn a_rejected_command_refunds_the_ticket() {
+        let db = migrated_db().await;
+        audit_events();
+        let services = test_services(&db).await;
+        let ticket_id = ticket_with_uses(&db, 0).await;
+        let gate = spawn_gate(
+            &services,
+            UserSessionId(Uuid::new_v4()),
+            someone(),
+            command_target("prod"),
+            Some(ticket_id),
+            "echo hi",
+        );
+        let row = pending_command(&db).await;
+        assert!(
+            record_command_decision(&db, row.id, &row.command, false, admin_actor())
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), gate)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            CommandGateOutcome::Refused
+        ));
+        assert_eq!(uses_left(&db, ticket_id).await, Some(1));
     }
 }

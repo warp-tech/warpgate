@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.32.0-4-g5f8bf02a5-modified"
+    "version": "v0.32.0-9-g4d0ccb5e-modified"
   },
   "servers": [
     {
@@ -4749,6 +4749,122 @@
         "operationId": "reject_session"
       }
     },
+    "/command-approvals": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CommandApprovalItem"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_command_approvals"
+      }
+    },
+    "/command-approvals/{id}/approve": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveCommandRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "approve_command"
+      }
+    },
+    "/command-approvals/{id}/reject": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveCommandRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "reject_command"
+      }
+    },
     "/users/{user_id}/credentials/certificates": {
       "get": {
         "parameters": [
@@ -6152,6 +6268,66 @@
           },
           "remote_key_base64": {
             "type": "string"
+          }
+        }
+      },
+      "CommandApprovalEnvironmentItem": {
+        "type": "object",
+        "title": "CommandApprovalEnvironmentItem",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "CommandApprovalItem": {
+        "type": "object",
+        "title": "CommandApprovalItem",
+        "required": [
+          "id",
+          "session_id",
+          "username",
+          "target",
+          "command",
+          "environment",
+          "started"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandApprovalEnvironmentItem"
+            }
+          },
+          "started": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -8407,6 +8583,19 @@
           }
         }
       },
+      "ResolveCommandRequest": {
+        "type": "object",
+        "title": "ResolveCommandRequest",
+        "description": "The command the administrator saw. The decision only lands if it still\nmatches the stored request, so an approval cannot be redirected onto a\ndifferent command than the one that was displayed.",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string"
+          }
+        }
+      },
       "Role": {
         "type": "object",
         "title": "Role",
@@ -9322,7 +9511,8 @@
           "options",
           "ticket_requests_disabled",
           "ticket_require_approval",
-          "require_approval"
+          "require_approval",
+          "require_command_approval"
         ],
         "properties": {
           "id": {
@@ -9364,6 +9554,10 @@
           },
           "require_approval": {
             "type": "boolean"
+          },
+          "require_command_approval": {
+            "type": "boolean",
+            "description": "SSH only: hold each exec request until an administrator approves the\nexact command; mutually exclusive with `require_approval`"
           },
           "ticket_max_uses": {
             "type": "integer",
@@ -9422,6 +9616,10 @@
           },
           "require_approval": {
             "type": "boolean"
+          },
+          "require_command_approval": {
+            "type": "boolean",
+            "default": false
           },
           "ticket_max_uses": {
             "type": "integer",

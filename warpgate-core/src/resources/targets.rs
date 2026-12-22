@@ -47,6 +47,14 @@ fn set_data(
     if let Some(tls) = data.options.tls() {
         tls.check_ca().map_err(ResourceError::InvalidTlsCa)?;
     }
+    if data.require_command_approval {
+        if data.require_approval {
+            return Err(ResourceError::ConflictingApprovals);
+        }
+        if !matches!(data.options, TargetOptions::Ssh(_)) {
+            return Err(ResourceError::CommandApprovalNotSsh);
+        }
+    }
     model.name = Set(data.name.clone());
     model.description = Set(data.description.clone().unwrap_or_default());
     model.options = Set(serialize_options_for_storage(data.options.clone())?);
@@ -56,6 +64,7 @@ fn set_data(
     model.ticket_requests_disabled = Set(data.ticket_requests_disabled);
     model.ticket_require_approval = Set(data.ticket_require_approval);
     model.require_approval = Set(data.require_approval);
+    model.require_command_approval = Set(data.require_command_approval);
     model.ticket_max_uses = Set(data.ticket_max_uses);
     Ok(())
 }
@@ -127,6 +136,7 @@ pub(super) fn row(mut target: TargetConfig, roles: Vec<String>, names: &Names) -
             ticket_requests_disabled: target.ticket_requests_disabled,
             ticket_require_approval: target.ticket_require_approval,
             require_approval: target.require_approval,
+            require_command_approval: target.require_command_approval,
             ticket_max_uses: target.ticket_max_uses,
             references,
         },
