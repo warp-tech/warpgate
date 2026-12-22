@@ -32,6 +32,7 @@ impl MigrationTrait for Migration {
                 Alias::new("ssh_host_key_verification"),
                 get_config_migration_values()
                     .ssh_host_key_verification
+                    .unwrap_or_default()
                     .to_value(),
             )
             .to_owned();

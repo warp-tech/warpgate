@@ -85,6 +85,12 @@ pub struct AdminPermissions {
     config_edit: bool,
     admin_roles_manage: bool,
     ticket_requests_manage: bool,
+
+    gitops_manage: bool,
+
+    ssh_keys_create: bool,
+    ssh_keys_edit: bool,
+    ssh_keys_delete: bool,
 }
 
 impl From<AdminPermissionSet> for AdminPermissions {
@@ -109,6 +115,10 @@ impl From<AdminPermissionSet> for AdminPermissions {
             config_edit: set.contains(AdminPermission::ConfigEdit),
             admin_roles_manage: set.contains(AdminPermission::AdminRolesManage),
             ticket_requests_manage: set.contains(AdminPermission::TicketRequestsManage),
+            gitops_manage: set.contains(AdminPermission::GitopsManage),
+            ssh_keys_create: set.contains(AdminPermission::SshKeysCreate),
+            ssh_keys_edit: set.contains(AdminPermission::SshKeysEdit),
+            ssh_keys_delete: set.contains(AdminPermission::SshKeysDelete),
         }
     }
 }
@@ -156,6 +166,8 @@ pub struct Info {
     show_session_menu: bool,
     logo_etag: Option<String>,
     config_warnings: Option<Vec<String>>,
+    /// For admins
+    ssh_inactivity_timeout_seconds: Option<i32>,
     /// For admins, while a GitOps source is configured or files are pushed
     /// through the API
     gitops_sync: Option<GitopsSyncInfo>,
@@ -323,6 +335,9 @@ impl Api {
         };
 
         let can_edit_config = admin_permissions.as_ref().is_some_and(|p| p.config_edit);
+        let ssh_inactivity_timeout_seconds = admin_permissions
+            .is_some()
+            .then_some(parameters.ssh_inactivity_timeout_seconds);
 
         let should_prompt_analytics = {
             let instance_older_than_a_week = time::OffsetDateTime::now_utc()
@@ -425,6 +440,7 @@ impl Api {
             logo_etag: parameters.logo_etag(),
             show_session_menu: parameters.show_session_menu,
             config_warnings: can_edit_config.then(warnings),
+            ssh_inactivity_timeout_seconds,
             gitops_sync,
         })))
     }

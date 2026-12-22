@@ -5,7 +5,8 @@ use std::path::{Path as FilePath, PathBuf};
 use poem_openapi::types::{ParseFromJSON, ToJSON};
 use serde_json::Value;
 use warpgate_common::{
-    MaybeSecretRef, TargetDataRequest, TargetOptions, TargetSecrets, public_key_of_pem,
+    MaybeSecretRef, SshCryptoLevel, TargetDataRequest, TargetOptions, TargetSecrets,
+    public_key_of_private_key,
 };
 use warpgate_resources::{OptionReferences, Path, ResourceKind, Segment, changed_paths};
 
@@ -276,15 +277,32 @@ pub fn check_document(doc: &Document) -> (Option<Resource>, Vec<Diagnostic>) {
         for (path, message) in malformed.chain(located) {
             diagnostics.push(Diagnostic::new(doc.value_location(&path), path, message));
         }
+
+        // `crypto_level` decides alone when it is set, so a boolean that says
+        // otherwise is a line that silently does nothing.
+        if let TargetOptions::Ssh(ssh) = options {
+            let field = |name| get(&doc.value, &["spec", "options", "ssh", name]);
+            let level_given = field("crypto_level").is_some_and(|level| !level.is_null());
+            let allows_legacy = ssh.crypto_level == SshCryptoLevel::AllowLegacy;
+            let boolean = field("allow_insecure_algos").and_then(Value::as_bool);
+            if level_given && boolean.is_some_and(|boolean| boolean != allows_legacy) {
+                let path = Path::keys(&["spec", "options", "ssh", "allow_insecure_algos"]);
+                diagnostics.push(Diagnostic::new(
+                    doc.key_location(&path),
+                    path,
+                    "contradicts `crypto_level`, which decides; remove this deprecated field",
+                ));
+            }
+        }
     }
 
     if let Resource::SshClientKey(key) = &resource {
         let problem = match &key.spec.private_key {
-            MaybeSecretRef::Inline(pem) => pem
+            MaybeSecretRef::Inline(private_key) => private_key
                 .reveal()
-                .ok()
-                .and_then(|pem| public_key_of_pem(pem.expose_secret()).ok())
-                .is_none()
+                .is_ok_and(|private_key| {
+                    public_key_of_private_key(private_key.expose_secret()).is_err()
+                })
                 .then_some(
                     "not a private key in OpenSSH or PKCS#8 PEM format without a passphrase",
                 ),
@@ -437,7 +455,17 @@ fn get<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::without_value;
+    use super::{check_files, without_value};
+
+    #[test]
+    fn a_key_literal_that_does_not_decrypt_here_is_left_to_the_plan() {
+        let foreign = format!("wgenc:v1:deadbeef:{}", "A".repeat(40));
+        let file = format!(
+            "apiVersion: warpgate/v1\nkind: SshClientKey\nmetadata:\n  name: deploy\nspec:\n  private_key: {foreign}\n"
+        );
+        let files = [("keys.yaml".into(), file)];
+        assert!(check_files(&files).is_ok());
+    }
 
     #[test]
     fn invalid_type_messages_lose_the_value_and_nothing_else() {

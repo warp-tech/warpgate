@@ -55,7 +55,13 @@
         </div>
         <div class="col-md-4">
             <FormGroup floating label="Port">
-                <Input bind:value={port} type="number" required />
+                <Input
+                    bind:value={port}
+                    type="number"
+                    min="1"
+                    max="65535"
+                    required
+                />
             </FormGroup>
         </div>
     </div>

@@ -3,6 +3,7 @@ use openidconnect::{CsrfToken, Nonce, PkceCodeVerifier, RedirectUrl};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tracing::{debug, error, warn};
+use warpgate_tls::TlsCryptoLevel;
 
 use crate::{
     GroupClaim, SsoClient, SsoError, SsoInternalProviderConfig, SsoLoginResponse, SsoResult,
@@ -40,21 +41,23 @@ impl SsoLoginRequest {
         &self.redirect_url
     }
 
-    pub async fn verify_code(self, code: String) -> Result<SsoLoginResponse, SsoError> {
-        let config = self.config.clone();
-        let result = SsoClient::new(config.clone())?
+    pub async fn verify_code(
+        self,
+        code: String,
+        crypto_level: TlsCryptoLevel,
+    ) -> Result<SsoLoginResponse, SsoError> {
+        let client = SsoClient::new(self.config, crypto_level)?;
+        let result = client
             .finish_login(self.pkce_verifier, self.redirect_url, &self.nonce, code)
             .await?;
-        Ok(map_sso_result(&config, result).await)
+        Ok(map_sso_result(&client, result).await)
     }
 }
 
 /// Map verified OIDC claims (+ optional userinfo claims) into a SsoLoginResponse.
 /// Shared by the interactive code flow and the bearer-token (kubectl) flow.
-pub async fn map_sso_result(
-    config: &SsoInternalProviderConfig,
-    result: SsoResult,
-) -> SsoLoginResponse {
+pub async fn map_sso_result(client: &SsoClient, result: SsoResult) -> SsoLoginResponse {
+    let config = client.config();
     debug!("OIDC claims: {:?}", result.claims);
     debug!("OIDC userinfo claims: {:?}", result.userinfo_claims);
 
@@ -96,27 +99,32 @@ pub async fn map_sso_result(
         .map(ToString::to_string);
     let email_verified = get_claim!(email_verified);
 
-    let (access_groups, admin_groups) =
-        match crate::google_groups::fetch_groups_if_configured(config, email.as_deref()).await {
-            Ok(Some(google_groups)) => (Some(google_groups.clone()), Some(google_groups)),
-            Ok(None) if !config.supports_role_claims() => (None, None),
-            Ok(None) => (
-                extract_groups(
-                    &result,
-                    config.roles_claim(),
-                    config.role_mappings().is_some(),
-                ),
-                extract_groups(
-                    &result,
-                    config.admin_roles_claim(),
-                    config.admin_role_mappings().is_some(),
-                ),
+    let (access_groups, admin_groups) = match crate::google_groups::fetch_groups_if_configured(
+        config,
+        client.http_client(),
+        email.as_deref(),
+    )
+    .await
+    {
+        Ok(Some(google_groups)) => (Some(google_groups.clone()), Some(google_groups)),
+        Ok(None) if !config.supports_role_claims() => (None, None),
+        Ok(None) => (
+            extract_groups(
+                &result,
+                config.roles_claim(),
+                config.role_mappings().is_some(),
             ),
-            Err(e) => {
-                error!("Failed to fetch Google groups: {e}");
-                (None, None)
-            }
-        };
+            extract_groups(
+                &result,
+                config.admin_roles_claim(),
+                config.admin_role_mappings().is_some(),
+            ),
+        ),
+        Err(e) => {
+            error!("Failed to fetch Google groups: {e}");
+            (None, None)
+        }
+    };
 
     SsoLoginResponse {
         preferred_username,
@@ -224,7 +232,8 @@ mod tests {
             "issuer_url": "https://idp.example.com", "scopes": [],
         }))
         .unwrap();
-        let response = super::map_sso_result(&config, result).await;
+        let client = crate::SsoClient::new(config, warpgate_tls::TlsCryptoLevel::Normal).unwrap();
+        let response = super::map_sso_result(&client, result).await;
         assert_eq!(
             response.preferred_username.as_deref(),
             Some("alice@example.com")

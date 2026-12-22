@@ -7,14 +7,15 @@ use tracing::{Instrument, info_span};
 use uuid::Uuid;
 use warpgate_common::auth::AuthStateUserInfo;
 use warpgate_common::{
-    NodeId, Protocol, Target, TargetOptionsVariant, TargetSessionId, UserSessionId, WarpgateError,
+    FromTargetOptions, NodeId, PostQuantumPolicy, Protocol, Target, TargetOptionsVariant,
+    TargetSessionId, UserSessionId, WarpgateError,
 };
 use warpgate_db_entities::TargetSession::TargetSessionOpenOutcome;
 use warpgate_db_entities::{TargetSession, UserSession};
 
 use crate::logging::AuditEvent;
 use crate::rate_limiting::{RateLimiterRegistry, stack_rate_limiters};
-use crate::{ApprovedTarget, State, TargetAuthorization, UserSessionState};
+use crate::{ApprovedTarget, CachedParameter, State, TargetAuthorization, UserSessionState};
 
 pub trait SessionHandle {
     fn close(&mut self);
@@ -35,6 +36,7 @@ pub struct WarpgateServerHandle {
     node_owned: bool,
     node_id: NodeId,
     provisional: bool,
+    post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
 }
 
 impl WarpgateServerHandle {
@@ -48,6 +50,7 @@ impl WarpgateServerHandle {
         protocol: Protocol,
         node_owned: bool,
         node_id: NodeId,
+        post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
     ) -> Self {
         Self {
             user_session_id,
@@ -59,6 +62,7 @@ impl WarpgateServerHandle {
             node_owned,
             node_id,
             provisional: false,
+            post_quantum_policy,
         }
     }
 
@@ -103,6 +107,12 @@ impl WarpgateServerHandle {
     ) -> Result<(), WarpgateError> {
         use sea_orm::ActiveValue::Set;
 
+        // Only a completed authentication gives a session an identity. A ticket
+        // login has no auth state and ends its unauthenticated phase here
+        if let Some(pre_auth) = state.pre_auth() {
+            pre_auth.credential_accepted();
+        }
+
         if state.user_info.as_ref() == Some(&user_info) {
             return Ok(());
         }
@@ -134,7 +144,7 @@ impl WarpgateServerHandle {
         Ok(())
     }
 
-    pub async fn start_target_session<O>(
+    pub async fn start_target_session<O: FromTargetOptions>(
         &self,
         authorization: TargetAuthorization<O>,
     ) -> Result<TargetSessionStart<O>, WarpgateError> {
@@ -144,19 +154,27 @@ impl WarpgateServerHandle {
             return Ok(TargetSessionStart::NeedsApproval(authorization));
         }
 
-        let id = self.open_target_session_row(&authorization).await?;
-        Ok(TargetSessionStart::Started(AdmittedTarget {
-            id,
-            approved: ApprovedTarget::new(authorization),
-        }))
+        Ok(TargetSessionStart::Started(
+            self.admit(ApprovedTarget::new(authorization)).await?,
+        ))
     }
 
     /// Register the target session in the DB and issue an ID
-    pub async fn register_approved_target_session<O>(
+    pub async fn register_approved_target_session<O: FromTargetOptions>(
         &self,
         approved: ApprovedTarget<O>,
     ) -> Result<AdmittedTarget<O>, WarpgateError> {
         self.stamp_target_session_identity(&approved).await?;
+        self.admit(approved).await
+    }
+
+    /// The target was resolved earlier, possibly before a wait for approval.
+    /// The post-quantum policy may have changed since, and is applied here
+    async fn admit<O: FromTargetOptions>(
+        &self,
+        approved: ApprovedTarget<O>,
+    ) -> Result<AdmittedTarget<O>, WarpgateError> {
+        let approved = approved.for_connection(&self.post_quantum_policy.get().await?)?;
         let id = self.open_target_session_row(&approved).await?;
         Ok(AdmittedTarget { id, approved })
     }

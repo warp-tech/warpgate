@@ -1,6 +1,6 @@
 [package]
 name = "warpgate-protocol-ssh"
-version = "0.31.1"
+version = "0.32.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -42,4 +42,5 @@ warpgate-tls = { path = "../warpgate-tls" }
 zeroize = { version = "^1.5", default-features = false }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 warpgate-db-migrations = { path = "../warpgate-db-migrations", features = ["sqlite"] }

@@ -272,10 +272,12 @@ where
     Ok(())
 }
 
+pub const VIEWER_EVENT_CHANNEL_CAPACITY: usize = 64;
+
 /// Protocol parse loop
 pub async fn read_client_messages<R>(
     mut reader: R,
-    events: tokio::sync::mpsc::UnboundedSender<ClientEvent>,
+    events: tokio::sync::mpsc::Sender<ClientEvent>,
     mut stop: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<R>
 where
@@ -290,7 +292,7 @@ where
                 Err(_) => break, // EOF / viewer gone
             },
         };
-        match msg_type {
+        let event = match msg_type {
             0 => {
                 // SetPixelFormat: 3 padding + 16-byte pixel format.
                 let mut padding = [0u8; 3];
@@ -309,7 +311,7 @@ where
                         parsed.bits_per_pixel
                     );
                 }
-                let _ = events.send(ClientEvent::PixelFormat(parsed));
+                ClientEvent::PixelFormat(parsed)
             }
             2 => {
                 // SetEncodings: 1 padding + 2 count + count * 4-byte encodings.
@@ -332,37 +334,37 @@ where
                     }
                 }
                 debug!(count, desktop_size, tight, "viewer SetEncodings");
-                let _ = events.send(ClientEvent::Encodings {
+                ClientEvent::Encodings {
                     desktop_size,
                     tight,
-                });
+                }
             }
             3 => {
                 // FramebufferUpdateRequest: incremental + x + y + w + h.
                 let mut rest = [0u8; 9];
                 reader.read_exact(&mut rest).await?;
-                let _ = events.send(ClientEvent::WantsFrame);
+                ClientEvent::WantsFrame
             }
             4 => {
                 // KeyEvent: down-flag(1) + padding(2) + keysym(4).
                 let mut rest = [0u8; 7];
                 reader.read_exact(&mut rest).await?;
                 let [down, _, _, k0, k1, k2, k3] = rest;
-                let _ = events.send(ClientEvent::Key {
+                ClientEvent::Key {
                     down: down != 0,
                     keysym: u32::from_be_bytes([k0, k1, k2, k3]),
-                });
+                }
             }
             5 => {
                 // PointerEvent: button-mask(1) + x(2) + y(2).
                 let mut rest = [0u8; 5];
                 reader.read_exact(&mut rest).await?;
                 let [buttons, x_hi, x_lo, y_hi, y_lo] = rest;
-                let _ = events.send(ClientEvent::Pointer {
+                ClientEvent::Pointer {
                     x: u16::from_be_bytes([x_hi, x_lo]),
                     y: u16::from_be_bytes([y_hi, y_lo]),
                     buttons,
-                });
+                }
             }
             6 => {
                 // ClientCutText: 3 padding + 4 length + text.
@@ -375,13 +377,14 @@ where
                 }
                 let mut text = vec![0u8; len];
                 reader.read_exact(&mut text).await?;
-                let _ = events.send(ClientEvent::Clipboard(String::from_utf8_lossy_owned(text)));
+                ClientEvent::Clipboard(String::from_utf8_lossy_owned(text))
             }
             150 => {
                 // EnableContinuousUpdates: enable + x + y + w + h.
                 debug!("viewer EnableContinuousUpdates");
                 let mut rest = [0u8; 9];
                 reader.read_exact(&mut rest).await?;
+                continue;
             }
             248 => {
                 // ClientFence: 3 padding + 4 flags + 1 length + payload.
@@ -391,12 +394,14 @@ where
                 debug!(len, "viewer ClientFence");
                 let mut payload = vec![0u8; usize::from(len)];
                 reader.read_exact(&mut payload).await?;
+                continue;
             }
             250 => {
                 // xvp: padding + version + code.
                 debug!("viewer xvp");
                 let mut rest = [0u8; 3];
                 reader.read_exact(&mut rest).await?;
+                continue;
             }
             251 => {
                 // SetDesktopSize: padding + w + h + number-of-screens + padding,
@@ -407,9 +412,40 @@ where
                 debug!(screens, "viewer SetDesktopSize");
                 let mut bodies = vec![0u8; usize::from(screens) * 16];
                 reader.read_exact(&mut bodies).await?;
+                continue;
             }
             other => bail!("unexpected client message type {other}"),
+        };
+        if events.send(event).await.is_err() {
+            break; // consumer gone
         }
     }
     Ok(reader)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::sync::{mpsc, oneshot};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn undrained_viewer_input_backpressures_the_viewer() {
+        let (mut viewer, gateway) = tokio::io::duplex(1024);
+        let (events_tx, events_rx) = mpsc::channel(VIEWER_EVENT_CHANNEL_CAPACITY);
+        let (_stop_tx, stop_rx) = oneshot::channel();
+        let reader = tokio::spawn(read_client_messages(gateway, events_tx, stop_rx));
+
+        // KeyEvent: type 4, down, padding, keysym
+        let flood = [4u8, 1, 0, 0, 0, 0, 0, b'a'].repeat(100_000);
+        let written = tokio::time::timeout(Duration::from_millis(500), viewer.write_all(&flood));
+        assert!(written.await.is_err(), "the whole flood was buffered");
+        assert_eq!(events_rx.len(), VIEWER_EVENT_CHANNEL_CAPACITY);
+
+        drop(events_rx);
+        drop(viewer);
+        assert!(reader.await.unwrap().is_ok());
+    }
 }

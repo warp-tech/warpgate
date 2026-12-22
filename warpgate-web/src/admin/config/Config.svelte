@@ -21,6 +21,9 @@
         '/parameters/network': wrap({
             asyncComponent: () => import('./parameters/Network.svelte'),
         }),
+        '/parameters/cryptography': wrap({
+            asyncComponent: () => import('./parameters/Cryptography.svelte'),
+        }),
         '/parameters/ssh': wrap({
             asyncComponent: () => import('./parameters/Ssh.svelte'),
         }),
@@ -83,6 +86,10 @@
         {
             title: 'SSH',
             href: '/config/parameters/ssh',
+        },
+        {
+            title: 'Cryptography',
+            href: '/config/parameters/cryptography',
         },
         {
             title: 'Network',

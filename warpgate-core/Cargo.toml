@@ -1,6 +1,6 @@
 [package]
 name = "warpgate-core"
-version = "0.31.1"
+version = "0.32.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -33,7 +33,7 @@ sea-orm.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-time = { workspace = true, features = ["formatting"] }
+time = { workspace = true, features = ["formatting", "local-offset"] }
 tokio.workspace = true
 tokio-util.workspace = true
 totp-rs = { version = "5.0", features = ["otpauth"], default-features = false }

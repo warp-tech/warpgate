@@ -24,12 +24,16 @@
     let clientAddress: string | undefined = $state()
     let publicKey: string | undefined = $state()
     let existingKey: { id: string; label: string } | undefined = $state()
+    let certificatePublicKey: string | undefined = $state()
     let busy = $state(false)
     let outcome: 'approved' | 'denied' | undefined = $state()
     let error: string | undefined = $state()
 
     let addsKey = $derived(
         !!publicKey && !!$serverInfo?.ownCredentialManagementAllowed,
+    )
+    let issuesCertificate = $derived(
+        !!certificatePublicKey && !!$serverInfo?.ownCredentialManagementAllowed,
     )
 
     let expirySeconds = $derived.by(() => {
@@ -74,6 +78,7 @@
         redirectUri = uri
         clientAddress = uri.host
         publicKey = probe.publicKey
+        certificatePublicKey = probe.certificatePublicKey
     }
 
     const initPromise = init()
@@ -112,11 +117,18 @@
             },
         })
 
+        const undo: { label: string; run: () => Promise<unknown> }[] = [
+            {
+                label: `API token “${appLabel}”`,
+                run: () => api.deleteMyApiToken(token),
+            },
+        ]
+
         let publicKeyId = existingKey?.id
-        let addedKeyId: string | undefined
+        let certificate: { pem: string; id: string } | undefined
         try {
             if (addsKey && publicKey && !existingKey) {
-                publicKeyId = (
+                const id = (
                     await api.addMyPublicKey({
                         newPublicKeyCredential: {
                             label: appLabel,
@@ -124,7 +136,26 @@
                         },
                     })
                 ).id
-                addedKeyId = publicKeyId
+                publicKeyId = id
+                undo.push({
+                    label: `SSH key “${appLabel}”`,
+                    run: () => api.deleteMyPublicKey({ id }),
+                })
+            }
+
+            if (issuesCertificate && certificatePublicKey) {
+                const issued = await api.issueMyCertificate({
+                    issueCertificateCredentialRequest: {
+                        label: appLabel,
+                        publicKeyPem: certificatePublicKey,
+                    },
+                })
+                const id = issued.credential.id
+                certificate = { pem: issued.certificatePem, id }
+                undo.push({
+                    label: `certificate “${appLabel}”`,
+                    run: () => api.revokeMyCertificate({ id }),
+                })
             }
 
             if (!redirectUri) {
@@ -134,20 +165,16 @@
                 token: secret,
                 token_id: token.id,
                 public_key_id: publicKeyId,
+                certificate_pem: certificate?.pem,
+                certificate_id: certificate?.id,
             })
 
             outcome = 'approved'
             window.close()
         } catch (err) {
-            // Don't leave credentials behind for a setup that didn't happen.
             const leftovers: string[] = []
-            await api.deleteMyApiToken(token).catch(() => {
-                leftovers.push(`API token “${appLabel}”`)
-            })
-            if (addedKeyId) {
-                await api.deleteMyPublicKey({ id: addedKeyId }).catch(() => {
-                    leftovers.push(`SSH key “${appLabel}”`)
-                })
+            for (const { label, run } of undo) {
+                await run().catch(() => leftovers.push(label))
             }
             if (leftovers.length) {
                 throw new Error(
@@ -197,12 +224,19 @@
                     <pre class="mt-1">{publicKey}</pre>
                 </li>
             {/if}
+            {#if issuesCertificate}
+                <li>
+                    issue a client certificate for Kubernetes targets, valid for
+                    one year
+                </li>
+            {/if}
         </ul>
 
-        {#if publicKey && !addsKey}
+        {#if (publicKey || certificatePublicKey) &&
+            !$serverInfo?.ownCredentialManagementAllowed}
             <Alert color="warning">
                 Your administrator does not allow managing your own credentials,
-                so the SSH key can't be added.
+                so no SSH key or certificate can be added.
             </Alert>
         {/if}
 

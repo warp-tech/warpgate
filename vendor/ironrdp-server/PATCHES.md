@@ -44,11 +44,30 @@ acceptance; the vendored `ironrdp-acceptor` release has no setter for it.
 Upstream added the same builder methods in #2430 (`5baa5e1d0`), past the snapshot; there an
 oversized dynamic channel message closes only its channel, here it ends the session.
 
+## TLS config picked per client
+
+`RdpServerSecurity::TlsPerClient` (`RdpServerBuilder::with_tls_config_per_client`) takes a
+`TlsConfigSelector` instead of a `TlsAcceptor` and calls it with each viewer's ClientHello
+to get the config for that handshake, or an error that refuses the viewer. rustls negotiates the first key exchange group in the
+client's order that the server has, so a server that prefers a post-quantum group over the
+client's own order needs a second config and a look at the ClientHello before choosing.
+
+Otherwise the variant behaves as `Tls`, except that UDP multitransport is not offered: that
+reuses the acceptor's one config for the sideband transport. Not upstream.
+
+## No reqwest
+
+The snapshot hands CredSSP an `ironrdp_tokio::reqwest::ReqwestNetworkClient`, which is what
+would reach a KDC. It also passes no Kerberos config, so no KDC request is ever made, and the
+client's only effect is to pull reqwest 0.12 into the build next to the 0.13 that Warpgate
+uses. `warpgate.patch` passes a `NoNetworkClient` that refuses every request, and
+`Cargo.toml` drops the `reqwest` feature of `ironrdp-tokio`. Not upstream.
+
 ## Manifest
 
 `Cargo.toml` is the snapshot's with the `*.workspace = true` package fields inlined, the
 `path = "../..."` dependency entries removed (every dependency resolves to its crates.io
 release), `[lints] workspace = true` replaced by `warnings = { level = "allow", priority = 1 }`
-under `[lints.rust]`, and `zstd-safe = "8.2"` (upstream pins `7.2`; the streaming API the
-code uses is unchanged). `LICENSE-*` are copies: in the IronRDP repository they are
+under `[lints.rust]`, `zstd-safe = "8.2"` (upstream pins `7.2`; the streaming API the
+code uses is unchanged), and `ironrdp-tokio` without its `reqwest` feature (see above). `LICENSE-*` are copies: in the IronRDP repository they are
 symlinks to the workspace root. None of this is in `warpgate.patch` (source-only).

@@ -1,7 +1,7 @@
 use std::fmt::{Display, Formatter};
 
 use bytes::Bytes;
-use russh::{ChannelId, Pty, Sig};
+use russh::{ChannelId, Preferred, Pty, Sig, cipher};
 use serde::{Deserialize, Serialize};
 use warpgate_core::sane_terminal_size;
 
@@ -100,4 +100,24 @@ pub enum SshRecordingMetadata {
     ForwardedTcpIp { host: String, port: u16 },
     #[serde(rename = "ssh-forwarded-socket")]
     ForwardedSocket { path: String },
+}
+
+/// Post-quantum key exchanges, and only ciphers with 256-bit keys. Grover's
+/// algorithm halves the strength of a cipher key, so AES-128 is left with
+/// 64 bits
+pub fn post_quantum_only_algorithms() -> Preferred {
+    const CIPHERS: &[cipher::Name] = &[
+        cipher::CHACHA20_POLY1305,
+        cipher::AES_256_GCM,
+        cipher::AES_256_CTR,
+    ];
+    Preferred {
+        cipher: Preferred::POST_QUANTUM
+            .cipher
+            .iter()
+            .filter(|name| CIPHERS.contains(name))
+            .copied()
+            .collect(),
+        ..Preferred::POST_QUANTUM
+    }
 }

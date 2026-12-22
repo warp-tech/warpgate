@@ -11,7 +11,6 @@ on:
 permissions:
   issues: write
   pull-requests: write
-  models: read
 
 concurrency:
   group: ai-comment-check-${{ github.event_name }}-${{ github.event.comment.id }}
@@ -36,13 +35,25 @@ jobs:
             echo "judge=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - uses: actions/setup-node@v7.1.0
+        if: steps.stage.outputs.judge == 'true'
+        with:
+          node-version: 24
+
+      - name: Install Copilot CLI
+        if: steps.stage.outputs.judge == 'true'
+        run: npm install -g @github/copilot@1.0.127
+
       - name: Judge
         id: judge
         if: steps.stage.outputs.judge == 'true'
-        uses: actions/ai-inference@v1.2.8
+        # Review comments on fork PRs get no secrets; a failed judgement just means no reaction.
+        continue-on-error: true
+        uses: actions/ai-inference@v3
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_PAT }}
         with:
-          model: openai/gpt-4.1
-          max-tokens: 16
+          model: claude-haiku-5.5
           prompt-file: comment.txt
           system-prompt: >-
             You estimate whether a GitHub comment was written by an LLM.

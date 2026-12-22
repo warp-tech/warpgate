@@ -65,6 +65,9 @@
                 <Input type="select" bind:value={kind}>
                     <option value={SSHClientKeyKind.Ed25519}>Ed25519</option>
                     <option value={SSHClientKeyKind.Rsa}>RSA</option>
+                    <option value={SSHClientKeyKind.MlDsa44Ed25519}>
+                        ML-DSA-44 + Ed25519 (post-quantum)
+                    </option>
                 </Input>
             </FormGroup>
         </ModalBody>

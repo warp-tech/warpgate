@@ -20,6 +20,7 @@ pub async fn command(params: &GlobalParams) -> Result<()> {
 
     let url = format!("https://{address}/@warpgate/api/info");
 
+    #[allow(clippy::disallowed_methods)] // probes localhost
     let client = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
         .use_rustls_tls()

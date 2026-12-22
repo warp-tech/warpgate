@@ -4,6 +4,7 @@
     import {
         bestDurationUnit,
         DURATION_UNITS,
+        formatDurationAsHumantime,
         humantimeDuration,
     } from './duration'
 
@@ -11,6 +12,9 @@
         label: string
         seconds: number | undefined
         onChange: (seconds: number | undefined) => void
+        placeholder?: string
+        // Exact-value placeholder that takes units into account
+        placeholderSeconds?: number
         class?: string
     }
 
@@ -18,6 +22,8 @@
         label,
         seconds,
         onChange,
+        placeholder,
+        placeholderSeconds,
         class: className = 'mb-3',
     }: Props = $props()
 
@@ -52,7 +58,10 @@
                 min="1"
                 step="1"
                 class="form-control"
-                placeholder=" "
+                placeholder={placeholder ??
+                    (placeholderSeconds != null && selectedUnit
+                        ? String(placeholderSeconds / selectedUnit.seconds)
+                        : ' ')}
                 bind:value={count}
                 onchange={emit}
             >
@@ -75,7 +84,9 @@
         <input
             type="text"
             class="form-control"
-            placeholder="e.g. 1h 30m"
+            placeholder={placeholderSeconds != null
+                ? formatDurationAsHumantime(placeholderSeconds)
+                : 'e.g. 1h 30m'}
             use:humantimeDuration={{ seconds, onChange }}
         >
     </FormGroup>

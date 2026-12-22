@@ -15,6 +15,7 @@ use warpgate_db_entities::Parameters::{
     self, ConfigMigrationValues, RecordingsStorageConfig, set_config_migration_values,
 };
 use warpgate_db_migrations::migrate_database;
+use warpgate_tls::TlsCryptoLevel;
 
 use super::storage::{RecordingSink, RemoteUpload};
 use super::*;
@@ -446,7 +447,9 @@ async fn a_failed_local_write_does_not_end() {
     let scratch = h.scratch(RecordingFile::NDJsonData).await;
     std::fs::create_dir_all(scratch.parent().unwrap()).unwrap();
     std::fs::write(&scratch, b"").unwrap();
-    let s3 = S3Storage::new(h.s3_config.as_ref().unwrap()).await.unwrap();
+    let s3 = S3Storage::new(h.s3_config.as_ref().unwrap(), TlsCryptoLevel::Normal)
+        .await
+        .unwrap();
     let sink = RecordingSink::Remote {
         // Read-only, so writing to it fails.
         scratch: tokio::fs::File::open(&scratch).await.unwrap(),
@@ -633,7 +636,9 @@ async fn s3_reads_from_an_offset_and_reports_the_size() {
         .unwrap()
         .objects
         .push(("rec.bin".into(), b"0123456789".to_vec()));
-    let s3 = S3Storage::new(h.s3_config.as_ref().unwrap()).await.unwrap();
+    let s3 = S3Storage::new(h.s3_config.as_ref().unwrap(), TlsCryptoLevel::Normal)
+        .await
+        .unwrap();
 
     assert_eq!(s3.len("rec.bin").await.unwrap(), 10);
     let mut body = Vec::new();

@@ -52,7 +52,7 @@ ironrdp-cliprdr = { version = "0.9" } # public
 ironrdp-displaycontrol = { version = "0.10" } # public
 ironrdp-echo = { version = "0.6" } # public
 ironrdp-dvc = { version = "0.10" } # public
-ironrdp-tokio = { version = "0.12", features = ["reqwest"] }
+ironrdp-tokio = { version = "0.12" }
 ironrdp-acceptor = { version = "0.12" } # public
 ironrdp-graphics = { version = "0.11" } # public
 ironrdp-rdpdr = { version = "0.9" } # public

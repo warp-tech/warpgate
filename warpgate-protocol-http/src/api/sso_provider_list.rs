@@ -12,14 +12,14 @@ use tracing::{debug, error, info, warn};
 use url::form_urlencoded;
 use uuid::Uuid;
 use warpgate_admin::api::admin_permission_set;
-use warpgate_common::auth::{AuthCredential, SsoIdentity, SsoIdentityError};
-use warpgate_common::{AdminPermission, WarpgateError};
+use warpgate_common::auth::{AuthCredential, SsoIdentity, SsoIdentityError, SubmitOutcome};
+use warpgate_common::{AdminPermission, PostQuantumService, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_common_http::logging::get_client_ip_addr;
 use warpgate_common_http::{AuthenticatedRequestContext, warpgate_csp_with_script_nonce};
 use warpgate_core::ConfigProvider;
-use warpgate_core::auth::submit_credential;
+use warpgate_core::auth::{submit_credential, unless_refused};
 use warpgate_sso::{SsoClient, SsoInternalProviderConfig, SsoMatchBy};
 
 use super::sso_provider_detail::{SSO_CONTEXT_SESSION_KEY, SsoContext};
@@ -285,7 +285,12 @@ impl Api {
 
         let response = context
             .request
-            .verify_code((*code).clone())
+            .verify_code(
+                (*code).clone(),
+                services
+                    .service_crypto_level(PostQuantumService::Sso)
+                    .await?,
+            )
             .await
             .inspect_err(|e| {
                 warn!("Failed to verify SSO code: {e:?}");
@@ -365,6 +370,9 @@ impl Api {
                             .to_string(),
                     ));
                 }
+                if let WarpgateError::LoginRefused(refusal) = e {
+                    return Ok(Err(format!("Login denied: {refusal}")));
+                }
                 return Err(e);
             }
         };
@@ -377,15 +385,13 @@ impl Api {
             ctx.services().config_provider.as_ref(),
             &ctx.services().login_protection,
         )
-        .await?;
+        .await;
 
-        if !outcome.is_valid() {
-            crate::api::auth::record_failed_login_attempt(services, client_ip, &username, "sso")
-                .await;
+        let Some(outcome) = unless_refused(outcome)?.filter(SubmitOutcome::is_valid) else {
             return Ok(Err(format!(
                 "Failed to validate SSO credential for {username}"
             )));
-        }
+        };
 
         // Stored before any remaining factor so back-channel logout and SLO
         // can find the session even when TOTP or an approval is still pending.
@@ -455,7 +461,12 @@ impl Api {
             return Ok(StartSloResponse::NotFound);
         };
 
-        let client = SsoClient::new(provider_config.provider.clone())?;
+        let client = SsoClient::new(
+            provider_config.provider.clone(),
+            ctx.services()
+                .service_crypto_level(PostQuantumService::Sso)
+                .await?,
+        )?;
         let logout_url = client.logout(state.token, return_url).await?;
 
         logout(session, &mut *session_middleware.lock().await);

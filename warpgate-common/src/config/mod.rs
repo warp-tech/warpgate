@@ -11,8 +11,7 @@ use defaults::{
     _default_audit_retention, _default_cookie_max_age, _default_database_url, _default_false,
     _default_http_listen, _default_kubernetes_listen, _default_mysql_advertised_version,
     _default_mysql_listen, _default_postgres_listen, _default_rdp_listen, _default_recordings_path,
-    _default_retention, _default_session_max_age, _default_ssh_inactivity_timeout,
-    _default_ssh_listen, _default_ssh_target_handshake_timeout, _default_vnc_listen,
+    _default_retention, _default_session_max_age, _default_ssh_listen, _default_vnc_listen,
 };
 use poem::http::uri::Authority;
 use poem_openapi::{Object, Union};
@@ -236,6 +235,12 @@ pub struct AdminRole {
     pub admin_roles_manage: bool,
 
     pub ticket_requests_manage: bool,
+
+    pub gitops_manage: bool,
+
+    pub ssh_keys_create: bool,
+    pub ssh_keys_edit: bool,
+    pub ssh_keys_delete: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema, strum::EnumIter)]
@@ -260,6 +265,10 @@ pub enum AdminPermission {
     ConfigEdit,
     AdminRolesManage,
     TicketRequestsManage,
+    GitopsManage,
+    SshKeysCreate,
+    SshKeysEdit,
+    SshKeysDelete,
 }
 
 impl AdminRole {
@@ -284,6 +293,10 @@ impl AdminRole {
             AdminPermission::ConfigEdit => self.config_edit,
             AdminPermission::AdminRolesManage => self.admin_roles_manage,
             AdminPermission::TicketRequestsManage => self.ticket_requests_manage,
+            AdminPermission::GitopsManage => self.gitops_manage,
+            AdminPermission::SshKeysCreate => self.ssh_keys_create,
+            AdminPermission::SshKeysEdit => self.ssh_keys_edit,
+            AdminPermission::SshKeysDelete => self.ssh_keys_delete,
         }
     }
 }
@@ -382,6 +395,10 @@ mod admin_permission_set_tests {
             config_edit: false,
             admin_roles_manage: false,
             ticket_requests_manage: false,
+            gitops_manage: false,
+            ssh_keys_create: false,
+            ssh_keys_edit: false,
+            ssh_keys_delete: false,
         }
     }
 
@@ -479,25 +496,37 @@ pub struct SshConfig {
     /// Only seeds the `ssh_host_key_verification` parameter when the database
     /// row is first created; the admin UI owns the setting afterwards.
     #[serde(default)]
-    pub host_key_verification: SshHostKeyVerificationMode,
+    pub host_key_verification: Option<SshHostKeyVerificationMode>,
 
-    #[serde(default = "_default_ssh_inactivity_timeout", with = "humantime_serde")]
-    #[schemars(with = "String")]
-    pub inactivity_timeout: Duration,
+    /// Deprecated: the `ssh_inactivity_timeout_seconds` parameter replaces
+    /// it. Only seeds the parameter during the upgrade that adds it.
+    #[serde(
+        default,
+        with = "humantime_serde",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>", extend("deprecated" = true))]
+    pub inactivity_timeout: Option<Duration>,
 
-    #[serde(default, with = "humantime_serde")]
-    #[schemars(with = "Option<String>")]
+    /// Deprecated: the `ssh_keepalive_interval_seconds` parameter replaces
+    /// it. Only seeds the parameter during the upgrade that adds it.
+    #[serde(
+        default,
+        with = "humantime_serde",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>", extend("deprecated" = true))]
     pub keepalive_interval: Option<Duration>,
 
-    /// Deadline for a target to accept the connection and complete key exchange.
-    /// Covers the TCP connect (or the direct-tcpip hop through a jump host) and the
-    /// SSH handshake, but not authentication. Set to `0s` to wait forever.
+    /// Deprecated: the `ssh_target_handshake_timeout_seconds` parameter
+    /// replaces it. Only seeds the parameter during the upgrade that adds it.
     #[serde(
-        default = "_default_ssh_target_handshake_timeout",
-        with = "humantime_serde"
+        default,
+        with = "humantime_serde",
+        skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "String")]
-    pub target_handshake_timeout: Duration,
+    #[schemars(with = "Option<String>", extend("deprecated" = true))]
+    pub target_handshake_timeout: Option<Duration>,
 }
 
 impl Default for SshConfig {
@@ -510,9 +539,9 @@ impl Default for SshConfig {
             host_key_verification: <_>::default(),
             external_port: None,
             external_host: None,
-            inactivity_timeout: _default_ssh_inactivity_timeout(),
+            inactivity_timeout: None,
             keepalive_interval: None,
-            target_handshake_timeout: _default_ssh_target_handshake_timeout(),
+            target_handshake_timeout: None,
         }
     }
 }

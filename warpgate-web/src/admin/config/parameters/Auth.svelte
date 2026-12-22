@@ -21,7 +21,26 @@
     })
 </script>
 
-<ParametersForm title="authentication" bind:parameters>
+<ParametersForm
+    title="authentication"
+    fields={[
+        'allowOwnCredentialManagement',
+        'banner',
+        'maxApiTokenDurationSeconds',
+        'mfaEnforcement',
+        'mfaPolicyExemptSsoUsers',
+        'passwordLoginMode',
+        'passwordPolicy',
+        'ticketAutoApproveExistingAccess',
+        'ticketMaxDurationSeconds',
+        'ticketMaxUses',
+        'ticketRequestShowAllTargets',
+        'ticketRequireDescription',
+        'ticketSelfServiceEnabled',
+        'webAuthMaxAgeSeconds',
+    ]}
+    bind:parameters
+>
     {#snippet children(parameters)}
         <Section id="credentials" title="Credentials">
             <label

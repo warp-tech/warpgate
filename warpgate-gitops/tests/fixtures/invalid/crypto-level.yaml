@@ -1,0 +1,10 @@
+apiVersion: warpgate/v1
+kind: Target
+metadata:
+  name: web
+spec:
+  options:
+    ssh:
+      host: 10.0.0.1
+      allow_insecure_algos: true
+      crypto_level: modern

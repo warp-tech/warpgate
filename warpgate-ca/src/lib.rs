@@ -103,7 +103,7 @@ impl ClusterTlsIdentity {
     pub fn issue(ca_certificate_pem: &str, ca_private_key_pem: &str) -> Result<Self, CaError> {
         let ca_key = KeyPair::from_pem(ca_private_key_pem)?;
         let issuer = Issuer::from_ca_cert_pem(ca_certificate_pem, ca_key)?;
-        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)?;
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
 
         let mut params = CertificateParams::new(vec![CLUSTER_TLS_SNI_NAME.into()])?;
         let mut dn = DistinguishedName::new();
@@ -266,6 +266,19 @@ pub fn certificate_to_pem(certificate: &Certificate) -> Result<String, CaError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cluster_identity_key_is_ml_dsa_65() {
+        let (ca_cert, ca_key) = issue_ca_root_certificate().unwrap();
+        let identity = ClusterTlsIdentity::issue(&ca_cert, &ca_key).unwrap();
+        let certificate = deserialize_certificate(&identity.certificate_pem).unwrap();
+        let key_algorithm = certificate
+            .tbs_certificate
+            .subject_public_key_info
+            .algorithm
+            .oid;
+        assert_eq!(key_algorithm.to_string(), "2.16.840.1.101.3.4.3.18");
+    }
 
     /// A client certificate has to verify under the signature algorithm it declares, or no
     /// standard verifier will accept it as issued by this CA.

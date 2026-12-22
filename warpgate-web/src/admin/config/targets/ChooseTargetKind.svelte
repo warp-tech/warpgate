@@ -20,11 +20,11 @@
         },
         {
             value: TargetKind.MySql,
-            description: 'Expose access to a database server',
+            description: 'Expose access to a MySQL database server',
         },
         {
             value: TargetKind.Postgres,
-            description: 'Expose access to a database server',
+            description: 'Expose access to a PostgreSQL database server',
         },
         {
             value: TargetKind.Kubernetes,
@@ -33,11 +33,11 @@
         },
         {
             value: TargetKind.Vnc,
-            description: 'Access a remote desktop in the browser',
+            description: 'Expose access to a remote desktop',
         },
         {
             value: TargetKind.Rdp,
-            description: 'Access a Windows remote desktop in the browser',
+            description: 'Expose access to a Windows remote desktop',
         },
     ]
 </script>

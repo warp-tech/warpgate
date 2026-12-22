@@ -40,3 +40,5 @@ node_modules
 
 rustc-ice-*.txt
 .zed
+
+coverage.lcov

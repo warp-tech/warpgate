@@ -81,11 +81,23 @@ ipnet = { version = "2", default-features = false }
 jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 serde = { version = "1.0", features = ["derive"], default-features = false }
 serde_json = { version = "1.0", default-features = false }
-russh = { version = "0.65.4", features = [
-    "des",
-    "dsa",
-    "rsa",
+russh = { version = "0.66.1", features = [
     "aws-lc-rs",
+    "cipher-3des",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "hash-sha1",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "kex-mlkem-nistp",
+    "kex-sntrup",
+    "key-dsa",
+    "key-ecdsa",
+    "key-encryption",
+    "key-mldsa",
+    "key-rsa",
 ], default-features = false }
 futures = { version = "0.3", default-features = false }
 http = { version = "1.4", default-features = false }
@@ -94,7 +106,11 @@ tokio-stream = { version = "0.1.17", features = [
 ], default-features = false }
 tokio-rustls = { version = "0.26", default-features = false }
 enum_dispatch = { version = "0.3.13", default-features = false }
-rustls = { version = "0.23", default-features = false, features = ["tls12"] }
+rustls = { version = "0.23", default-features = false, features = [
+    "tls12",
+    # Puts X25519MLKEM768 first in the default key exchange groups
+    "prefer-post-quantum",
+] }
 sqlx = { version = "0.9", features = [
     "tls-rustls-aws-lc-rs-native-roots",
 ], default-features = false }
@@ -180,12 +196,6 @@ reqwest = { version = "0.13", features = [
     "stream",
     "gzip",
 ], default-features = false }
-reqwest_12 = { package = "reqwest", version = "0.12", features = [
-    "http2",
-    "rustls-tls-native-roots-no-provider",
-    "stream",
-    "gzip",
-], default-features = false } # separate copy to control features on openidconnect->oauth2->reqwest
 regex = { version = "1.6", default-features = false, features = ["std"] }
 tokio-tungstenite = { version = "0.30", features = [
     "rustls-tls-native-roots",

@@ -47,3 +47,12 @@ impl From<TlsMode> for String {
         }
     }
 }
+
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, Enum, PartialEq, Eq, Default, JsonSchema)]
+pub enum TlsCryptoLevel {
+    #[serde(rename = "normal")]
+    #[default]
+    Normal,
+    #[serde(rename = "post_quantum_only")]
+    PostQuantumOnly,
+}
