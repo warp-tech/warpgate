@@ -55,6 +55,7 @@
       "$ref": "#/$defs/MongoConfig",
       "default": {
         "certificate": "",
+        "command_log": "full",
         "enable": false,
         "external_host": null,
         "external_port": null,
@@ -146,6 +147,26 @@
     }
   },
   "$defs": {
+    "CommandLogMode": {
+      "description": "How much of a session's traffic a database-protocol listener writes to\nthe log (and so to the admin log view and the database log table).",
+      "oneOf": [
+        {
+          "description": "One log line per command, like PostgreSQL's `Query` lines (default).\nEvery line is also a row in the database log table, so bulk traffic\n(`--pipe` imports, benchmarks) grows the database and costs\nthroughput.",
+          "type": "string",
+          "const": "full"
+        },
+        {
+          "description": "Per session, a burst of 20 commands then 5 per second are logged\nindividually; the rest are only counted by command name in a periodic\nsummary line. Not suitable when every command must be audited.",
+          "type": "string",
+          "const": "sampled"
+        },
+        {
+          "description": "Commands are not logged (session start/end and authentication still\nare).",
+          "type": "string",
+          "const": "off"
+        }
+      ]
+    },
     "HttpConfig": {
       "type": "object",
       "properties": {
@@ -291,6 +312,11 @@
         "certificate": {
           "type": "string",
           "default": ""
+        },
+        "command_log": {
+          "description": "Command audit logging: `full` (default) logs every command with its\narguments (secrets masked, long values truncated), `sampled` logs a\nrate-limited sample plus per-command counts, `off` logs no commands.",
+          "$ref": "#/$defs/CommandLogMode",
+          "default": "full"
         },
         "enable": {
           "type": "boolean",

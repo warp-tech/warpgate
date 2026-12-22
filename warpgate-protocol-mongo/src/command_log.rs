@@ -6,12 +6,26 @@
 //! JSON, including OP_MSG document sequences (kind 1 sections such as the
 //! `documents` of a bulk insert). Lines are capped at about 4 KiB and
 //! credentials are replaced by `***`.
+//!
+//! The listener's `mongo.command_log` setting ([`CommandLogMode`]) picks how
+//! much is logged:
+//! - `full` (default): every command gets its own line, like PostgreSQL. Every
+//!   log line is also a row in the database log table, so bulk traffic costs
+//!   throughput and database space.
+//! - `sampled`: each session logs commands individually up to a budget (a
+//!   burst of [`LOG_BURST`], then [`LOG_RATE_PER_SEC`] per second); commands
+//!   over the budget are only accounted for, by name and count, in a
+//!   `Mongo commands not logged individually` line at most once per
+//!   [`SUMMARY_INTERVAL`] and when the session ends.
+//! - `off`: no command is logged.
 
 use std::fmt::Write as _;
+use std::time::{Duration, Instant};
 
 use mongowire::MessageBody;
 use mongowire::messages::OpMsg;
 use tracing::info;
+use warpgate_common::CommandLogMode;
 use wirebson::{RawBsonRef, RawDocument};
 
 /// Approximate maximum length of the rendered command.
@@ -20,6 +34,16 @@ const MAX_BODY_BYTES: usize = 4096;
 const MAX_STRING_BYTES: usize = 256;
 /// Documents nested deeper than this are elided.
 const MAX_DEPTH: usize = 32;
+
+/// `sampled` mode: commands logged individually at the start of a session...
+const LOG_BURST: f64 = 20.0;
+/// ...and per second after that.
+const LOG_RATE_PER_SEC: f64 = 5.0;
+const SUMMARY_INTERVAL: Duration = Duration::from_secs(1);
+/// Distinct command names listed in a summary; the rest are counted as `…`.
+const MAX_SUMMARY_NAMES: usize = 32;
+/// Command names come from the client; longer ones are cut in a summary.
+const MAX_SUMMARY_NAME_CHARS: usize = 64;
 
 pub const MASK: &str = "\"***\"";
 
@@ -44,8 +68,160 @@ const CREDENTIAL_COMMANDS: &[&str] = &[
     "rotatecertificates",
 ];
 
-/// Logs one client->target message.
-pub fn log_client_message(body: &MessageBody) {
+/// Something to log.
+enum LogLine<'a> {
+    Command(&'a MessageBody),
+    /// Commands over the logging budget: total and `name×count, ...`.
+    Suppressed {
+        count: u64,
+        commands: &'a str,
+    },
+}
+
+fn log_line(line: LogLine<'_>) {
+    match line {
+        LogLine::Command(body) => log_command(body),
+        LogLine::Suppressed { count, commands } => info!(
+            count,
+            commands = %commands,
+            "Mongo commands not logged individually (logging rate limit)"
+        ),
+    }
+}
+
+#[derive(Debug)]
+struct Budget {
+    tokens: f64,
+    last_refill: Option<Instant>,
+    suppressed: Vec<(String, u64)>,
+    suppressed_other: u64,
+    suppressed_total: u64,
+    suppressed_since: Option<Instant>,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self {
+            tokens: LOG_BURST,
+            last_refill: None,
+            suppressed: Vec::new(),
+            suppressed_other: 0,
+            suppressed_total: 0,
+            suppressed_since: None,
+        }
+    }
+
+    fn take(&mut self, now: Instant) -> bool {
+        if let Some(last) = self.last_refill {
+            let elapsed = now.saturating_duration_since(last).as_secs_f64();
+            self.tokens = (self.tokens + elapsed * LOG_RATE_PER_SEC).min(LOG_BURST);
+        }
+        self.last_refill = Some(now);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn suppress(&mut self, name: String, now: Instant) {
+        self.suppressed_total += 1;
+        self.suppressed_since.get_or_insert(now);
+        if let Some(entry) = self.suppressed.iter_mut().find(|(n, _)| *n == name) {
+            entry.1 += 1;
+        } else if self.suppressed.len() < MAX_SUMMARY_NAMES {
+            self.suppressed.push((name, 1));
+        } else {
+            self.suppressed_other += 1;
+        }
+    }
+
+    /// Emits the pending summary if it is due (or `force`d).
+    fn flush(&mut self, now: Instant, force: bool, emit: &mut dyn FnMut(LogLine<'_>)) {
+        let Some(since) = self.suppressed_since else {
+            return;
+        };
+        if !force && now.saturating_duration_since(since) < SUMMARY_INTERVAL {
+            return;
+        }
+        let mut commands = String::new();
+        for (i, (name, count)) in self.suppressed.iter().enumerate() {
+            if i > 0 {
+                commands.push_str(", ");
+            }
+            let _ = write!(commands, "{name}×{count}");
+        }
+        if self.suppressed_other > 0 {
+            let _ = write!(commands, ", …×{}", self.suppressed_other);
+        }
+        emit(LogLine::Suppressed {
+            count: self.suppressed_total,
+            commands: &commands,
+        });
+        self.suppressed.clear();
+        self.suppressed_other = 0;
+        self.suppressed_total = 0;
+        self.suppressed_since = None;
+    }
+}
+
+/// Logs the commands of one session.
+pub struct CommandLogger {
+    mode: CommandLogMode,
+    budget: Budget,
+}
+
+impl CommandLogger {
+    pub fn new(mode: CommandLogMode) -> Self {
+        Self {
+            mode,
+            budget: Budget::new(),
+        }
+    }
+
+    /// Logs one client->target message.
+    pub fn log(&mut self, body: &MessageBody) {
+        self.log_with(body, Instant::now(), &mut log_line);
+    }
+
+    fn log_with(&mut self, body: &MessageBody, now: Instant, emit: &mut dyn FnMut(LogLine<'_>)) {
+        match self.mode {
+            CommandLogMode::Off => {}
+            CommandLogMode::Full => emit(LogLine::Command(body)),
+            CommandLogMode::Sampled => {
+                self.budget.flush(now, false, emit);
+                if self.budget.take(now) {
+                    emit(LogLine::Command(body));
+                } else {
+                    self.budget.suppress(command_name(body), now);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for CommandLogger {
+    /// The session is over, however it ended: account for what is left.
+    fn drop(&mut self) {
+        self.budget.flush(Instant::now(), true, &mut log_line);
+    }
+}
+
+fn command_name(body: &MessageBody) -> String {
+    let command = match body {
+        MessageBody::Msg(msg) => msg.document().command(),
+        MessageBody::Query(query) => query.query.command(),
+        MessageBody::Compressed(_) | MessageBody::Reply(_) => Ok(""),
+    };
+    command
+        .unwrap_or_default()
+        .chars()
+        .take(MAX_SUMMARY_NAME_CHARS)
+        .collect()
+}
+
+fn log_command(body: &MessageBody) {
     match body {
         MessageBody::Msg(msg) => {
             let Some(entry) = describe_msg(msg) else {
@@ -583,5 +759,97 @@ mod tests {
         assert!(entry.body.contains("/* 2000 docs */"));
         assert!(entry.body.contains("…(1000 bytes)"));
         assert!(entry.body.ends_with("…(truncated)"));
+    }
+
+    fn command(name: &str, target: &str) -> MessageBody {
+        MessageBody::Msg(msg(
+            doc(vec![
+                (name, Bson::from(target)),
+                ("$db", Bson::from("appdb")),
+            ]),
+            vec![],
+        ))
+    }
+
+    /// Junk commands, then the ones an auditor cares about.
+    fn junk_then_real_commands() -> Vec<MessageBody> {
+        let mut commands: Vec<_> = (0..10_000)
+            .map(|i| command("find", &format!("junk{i}")))
+            .collect();
+        commands.push(command("drop", "customers"));
+        commands.push(command("createIndexes", "orders"));
+        commands
+    }
+
+    fn render(line: LogLine<'_>) -> String {
+        match line {
+            LogLine::Command(MessageBody::Msg(msg)) => describe_msg(msg).unwrap().body,
+            LogLine::Command(_) => panic!("expected OP_MSG"),
+            LogLine::Suppressed { count, commands } => format!("suppressed {count}: {commands}"),
+        }
+    }
+
+    fn run_mode(mode: CommandLogMode) -> Vec<String> {
+        let mut logger = CommandLogger::new(mode);
+        let mut lines = Vec::new();
+        let now = Instant::now();
+        for body in junk_then_real_commands() {
+            logger.log_with(&body, now, &mut |line| lines.push(render(line)));
+        }
+        lines
+    }
+
+    #[test]
+    fn full_mode_logs_every_command_with_its_arguments() {
+        let lines = run_mode(CommandLogMode::Full);
+        assert_eq!(lines.len(), 10_002);
+        assert_eq!(
+            lines.get(10_000..),
+            Some(
+                &[
+                    r#"{"drop": "customers"}"#.to_string(),
+                    r#"{"createIndexes": "orders"}"#.to_string(),
+                ][..]
+            )
+        );
+    }
+
+    #[test]
+    fn off_mode_logs_nothing() {
+        assert!(run_mode(CommandLogMode::Off).is_empty());
+    }
+
+    #[test]
+    fn sampled_mode_rate_limits_individual_lines_but_accounts_for_every_command() {
+        let mut logger = CommandLogger::new(CommandLogMode::Sampled);
+        let mut lines = Vec::new();
+        let start = Instant::now();
+        for body in junk_then_real_commands() {
+            logger.log_with(&body, start, &mut |line| lines.push(render(line)));
+        }
+        // the burst is logged one by one, the rest waits for the summary
+        assert_eq!(lines.len(), LOG_BURST as usize);
+        // a second later: the summary comes first, then the new command
+        let later = start + Duration::from_secs(1);
+        logger.log_with(&command("count", "orders"), later, &mut |line| {
+            lines.push(render(line))
+        });
+        assert_eq!(
+            lines.get(LOG_BURST as usize..),
+            Some(
+                &[
+                    "suppressed 9982: find×9980, drop×1, createIndexes×1".to_string(),
+                    r#"{"count": "orders"}"#.to_string(),
+                ][..]
+            )
+        );
+        // the session end flushes whatever is left
+        for body in junk_then_real_commands() {
+            logger.log_with(&body, later, &mut |line| lines.push(render(line)));
+        }
+        logger
+            .budget
+            .flush(later, true, &mut |line| lines.push(render(line)));
+        assert!(lines.last().unwrap().starts_with("suppressed "));
     }
 }

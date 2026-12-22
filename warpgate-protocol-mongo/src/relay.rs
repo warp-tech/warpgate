@@ -10,6 +10,7 @@ use tokio::sync::Mutex;
 use tracing::{debug, warn};
 use wirebson::{Document, RawDocument};
 
+use crate::command_log::CommandLogger;
 use crate::error::MongoError;
 use crate::stream::{MongoReader, MongoStream, MongoWriter};
 
@@ -27,7 +28,13 @@ const REFUSED_CLIENT_LINGER: Duration = Duration::from_secs(1);
 /// must not stop reads in the other. A target only reads the next request
 /// once its current reply is written, so waiting for it to accept a request
 /// without reading that reply deadlocks both sides.
-pub async fn relay<C, T>(client: MongoStream<C>, target: MongoStream<T>) -> Result<(), MongoError>
+///
+/// Every client message goes through `logger` before it is forwarded.
+pub async fn relay<C, T>(
+    client: MongoStream<C>,
+    target: MongoStream<T>,
+    logger: CommandLogger,
+) -> Result<(), MongoError>
 where
     C: AsyncRead + AsyncWrite + Unpin,
     T: AsyncRead + AsyncWrite + Unpin,
@@ -38,7 +45,7 @@ where
     // reply that is being relayed.
     let client_writer = Mutex::new(client_writer);
     tokio::select! {
-        result = relay_requests(client_reader, &client_writer, target_writer) => result,
+        result = relay_requests(client_reader, &client_writer, target_writer, logger) => result,
         result = relay_replies(target_reader, &client_writer) => result,
     }
 }
@@ -47,6 +54,7 @@ async fn relay_requests<R, CW, W>(
     mut client: MongoReader<R>,
     client_writer: &Mutex<MongoWriter<CW>>,
     mut target: MongoWriter<W>,
+    mut logger: CommandLogger,
 ) -> Result<(), MongoError>
 where
     R: AsyncRead + Unpin,
@@ -66,7 +74,7 @@ where
             let _ = tokio::time::timeout(REFUSED_CLIENT_LINGER, client.discard()).await;
             return Err(MongoError::CompressedMessage);
         }
-        crate::command_log::log_client_message(&body);
+        logger.log(&body);
         target
             .send(&header, &without_compression_offer(body)?)
             .await?;
@@ -146,6 +154,7 @@ mod tests {
     use mongowire::messages::Opcode;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
     use tokio::task::JoinHandle;
+    use warpgate_common::CommandLogMode;
     use wirebson::{Array, Bson};
 
     use super::*;
@@ -185,6 +194,7 @@ mod tests {
         let task = tokio::spawn(relay(
             MongoStream::new(client_side),
             MongoStream::new(target_side),
+            CommandLogger::new(CommandLogMode::Off),
         ));
         (client, target, task)
     }

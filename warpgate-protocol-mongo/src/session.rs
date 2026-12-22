@@ -22,6 +22,7 @@ use warpgate_core::{
 use wirebson::{Bson, Document, RawBsonRef, RawDocument};
 
 use crate::client::MongoClient;
+use crate::command_log::CommandLogger;
 use crate::error::MongoError;
 use crate::relay::{
     COMPRESSION_ERROR_CODE, COMPRESSION_ERROR_MESSAGE, COMPRESSION_ERROR_NAME, relay,
@@ -508,11 +509,17 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
                 return Err(error);
             }
         };
+        let command_log = self.services.config.lock().await.store.mongo.command_log;
         info!("Relay started");
 
         // `self.server_handle` stays alive until the relay ends, which keeps
         // the session registered.
-        relay(self.stream, client.into_stream()).await
+        relay(
+            self.stream,
+            client.into_stream(),
+            CommandLogger::new(command_log),
+        )
+        .await
     }
 }
 

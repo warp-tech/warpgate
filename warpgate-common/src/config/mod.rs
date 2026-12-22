@@ -424,6 +424,28 @@ pub enum LogFormat {
     Json,
 }
 
+/// How much of a session's traffic a database-protocol listener writes to
+/// the log (and so to the admin log view and the database log table).
+#[derive(
+    Debug, Deserialize, Serialize, Clone, Copy, Default, PartialEq, Eq, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CommandLogMode {
+    /// One log line per command, like PostgreSQL's `Query` lines (default).
+    /// Every line is also a row in the database log table, so bulk traffic
+    /// (`--pipe` imports, benchmarks) grows the database and costs
+    /// throughput.
+    #[default]
+    Full,
+    /// Per session, a burst of 20 commands then 5 per second are logged
+    /// individually; the rest are only counted by command name in a periodic
+    /// summary line. Not suitable when every command must be audited.
+    Sampled,
+    /// Commands are not logged (session start/end and authentication still
+    /// are).
+    Off,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 pub struct SshConfig {
     #[serde(default = "_default_false")]
@@ -772,6 +794,12 @@ pub struct MongoConfig {
     /// credentials. Set to `false` to also accept plaintext clients.
     #[serde(default = "_default_true")]
     pub require_client_tls: bool,
+
+    /// Command audit logging: `full` (default) logs every command with its
+    /// arguments (secrets masked, long values truncated), `sampled` logs a
+    /// rate-limited sample plus per-command counts, `off` logs no commands.
+    #[serde(default)]
+    pub command_log: CommandLogMode,
 }
 
 impl Default for MongoConfig {
@@ -785,6 +813,7 @@ impl Default for MongoConfig {
             certificate: "".into(),
             key: "".into(),
             require_client_tls: true,
+            command_log: CommandLogMode::Full,
         }
     }
 }
