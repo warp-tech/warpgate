@@ -123,9 +123,9 @@
         KubernetesImpersonation.WarpgateUsernameAndSsoGroups}
         <InfoBox>
             Sets Impersonate-User to the Warpgate username and Impersonate-Group
-            to each SSO group that earned the user one of their roles, as of
-            their last SSO login. The target credential needs the impersonate
-            RBAC verb on users and groups.
+            to each of the user's mapped SSO groups that they had at their last
+            SSO login. The target credential needs the impersonate RBAC verb on
+            users and groups.
         </InfoBox>
     {/if}
 </Section>
