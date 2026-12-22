@@ -343,7 +343,7 @@
                                                 <option value="Password">
                                                     Password
                                                 </option>
-                                                {#if $serverInfo?.runningOnEc2}
+                                                {#if $serverInfo?.runningOnEc2 && target.options.kind !== 'Mongo'}
                                                     <option value="IamRole">
                                                         IAM Role
                                                     </option>
