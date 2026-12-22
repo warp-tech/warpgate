@@ -1,5 +1,7 @@
 use bytes::BytesMut;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use mongowire::MessageBody;
+use mongowire::messages::Header;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tracing::trace;
 
 use crate::error::MongoError;
@@ -33,44 +35,105 @@ where
     }
 
     /// Reads one wire message, buffering until a full frame is available.
+    /// Cancel-safe.
     /// `Ok(None)` means the peer closed the connection.
-    pub async fn recv(
-        &mut self,
-    ) -> Result<Option<(mongowire::messages::Header, mongowire::MessageBody)>, MongoError> {
-        loop {
-            if let Some(message) =
-                mongowire::framing::parse_message(&mut self.inbound_buffer, MAX_MESSAGE_SIZE)?
-            {
-                trace!(header=?message.0, "received");
-                return Ok(Some(message));
-            }
-            let read_bytes = self.stream.read_buf(&mut self.inbound_buffer).await?;
-            if read_bytes == 0 {
-                return Ok(None);
-            }
-        }
+    pub async fn recv(&mut self) -> Result<Option<(Header, MessageBody)>, MongoError> {
+        recv_message(&mut self.stream, &mut self.inbound_buffer).await
     }
 
     /// Queues one message for sending. The header is copied; framing fills in
     /// the final `message_length`. Checksum trailers are never appended — the
     /// handshake does not advertise checksum support.
-    pub fn push(
-        &mut self,
-        header: &mongowire::messages::Header,
-        body: &mongowire::MessageBody,
-    ) -> Result<(), MongoError> {
-        let mut header = *header;
-        mongowire::framing::encode_message(&mut header, body, false, &mut self.outbound_buffer)?;
-        Ok(())
+    pub fn push(&mut self, header: &Header, body: &MessageBody) -> Result<(), MongoError> {
+        push_message(&mut self.outbound_buffer, header, body)
     }
 
     pub async fn flush(&mut self) -> std::io::Result<()> {
-        trace!(outbound_buffer=?self.outbound_buffer, "sending");
-        self.stream.write_all(&self.outbound_buffer[..]).await?;
-        self.outbound_buffer.clear();
-        self.stream.flush().await?;
-        Ok(())
+        flush_buffer(&mut self.stream, &mut self.outbound_buffer).await
     }
+
+    /// Splits the stream so both directions can be driven at the same time.
+    /// Bytes already buffered in either direction are kept.
+    pub fn into_split(self) -> (MongoReader<ReadHalf<T>>, MongoWriter<WriteHalf<T>>) {
+        let (read_half, write_half) = tokio::io::split(self.stream);
+        (
+            MongoReader {
+                stream: read_half,
+                buffer: self.inbound_buffer,
+            },
+            MongoWriter {
+                stream: write_half,
+                buffer: self.outbound_buffer,
+            },
+        )
+    }
+}
+
+/// The receiving half of a [`MongoStream`].
+pub struct MongoReader<R> {
+    stream: R,
+    buffer: BytesMut,
+}
+
+impl<R: AsyncRead + Unpin> MongoReader<R> {
+    /// See [`MongoStream::recv`].
+    pub async fn recv(&mut self) -> Result<Option<(Header, MessageBody)>, MongoError> {
+        recv_message(&mut self.stream, &mut self.buffer).await
+    }
+}
+
+/// The sending half of a [`MongoStream`].
+pub struct MongoWriter<W> {
+    stream: W,
+    buffer: BytesMut,
+}
+
+impl<W: AsyncWrite + Unpin> MongoWriter<W> {
+    /// Sends one message. Not cancel-safe: dropping the future can leave a
+    /// partial frame on the wire.
+    pub async fn send(&mut self, header: &Header, body: &MessageBody) -> Result<(), MongoError> {
+        push_message(&mut self.buffer, header, body)?;
+        Ok(flush_buffer(&mut self.stream, &mut self.buffer).await?)
+    }
+}
+
+/// Cancel-safe: `read_buf` either appends to `buffer` or reads nothing, and
+/// `buffer` outlives this future.
+async fn recv_message<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    buffer: &mut BytesMut,
+) -> Result<Option<(Header, MessageBody)>, MongoError> {
+    loop {
+        if let Some(message) = mongowire::framing::parse_message(buffer, MAX_MESSAGE_SIZE)? {
+            trace!(header=?message.0, "received");
+            return Ok(Some(message));
+        }
+        let read_bytes = stream.read_buf(buffer).await?;
+        if read_bytes == 0 {
+            return Ok(None);
+        }
+    }
+}
+
+fn push_message(
+    buffer: &mut BytesMut,
+    header: &Header,
+    body: &MessageBody,
+) -> Result<(), MongoError> {
+    let mut header = *header;
+    mongowire::framing::encode_message(&mut header, body, false, buffer)?;
+    Ok(())
+}
+
+async fn flush_buffer<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    buffer: &mut BytesMut,
+) -> std::io::Result<()> {
+    trace!(outbound_buffer=?buffer, "sending");
+    stream.write_all(&buffer[..]).await?;
+    buffer.clear();
+    stream.flush().await?;
+    Ok(())
 }
 
 #[cfg(test)]

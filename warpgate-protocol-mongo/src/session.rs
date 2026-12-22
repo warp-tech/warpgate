@@ -23,6 +23,7 @@ use wirebson::{Bson, Document, RawBsonRef, RawDocument};
 
 use crate::client::MongoClient;
 use crate::error::MongoError;
+use crate::relay::relay;
 use crate::stream::{MAX_MESSAGE_SIZE, MongoStream};
 
 /// Which reply shape the outcome of a login has to travel in. Drivers either
@@ -469,8 +470,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
         mut self,
         admitted: AdmittedTarget<TargetMongoOptions>,
     ) -> Result<(), MongoError> {
-        let mut client = match MongoClient::connect(admitted, &*self.services.secret_backends).await
-        {
+        let client = match MongoClient::connect(admitted, &*self.services.secret_backends).await {
             Ok(client) => client,
             Err(error) => {
                 error!(%error, "Target connection failed");
@@ -500,27 +500,9 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
         };
         info!("Relay started");
 
-        loop {
-            tokio::select! {
-                c2s = self.stream.recv() => match c2s? {
-                    Some((header, body)) => {
-                        crate::command_log::log_client_message(&body);
-                        client.push(&header, &body)?;
-                        client.flush().await?;
-                    }
-                    None => break,
-                },
-                s2c = client.recv() => match s2c? {
-                    Some((header, body)) => {
-                        self.stream.push(&header, &body)?;
-                        self.stream.flush().await?;
-                    }
-                    None => break,
-                },
-            }
-        }
-
-        Ok(())
+        // `self.server_handle` stays alive until the relay ends, which keeps
+        // the session registered.
+        relay(self.stream, client.into_stream()).await
     }
 }
 

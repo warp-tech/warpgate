@@ -16,8 +16,11 @@ use wirebson::{Bson, Document};
 use crate::error::MongoError;
 use crate::stream::MongoStream;
 
+type TargetStream =
+    MongoStream<MaybeTlsStream<TcpStream, warpgate_tls::ClientTlsStream<TcpStream>>>;
+
 pub struct MongoClient {
-    stream: MongoStream<MaybeTlsStream<TcpStream, warpgate_tls::ClientTlsStream<TcpStream>>>,
+    stream: TargetStream,
     request_id: i32,
 }
 
@@ -60,16 +63,9 @@ impl MongoClient {
         Ok(client)
     }
 
-    pub fn push(&mut self, header: &Header, body: &MessageBody) -> Result<(), MongoError> {
-        self.stream.push(header, body)
-    }
-
-    pub async fn recv(&mut self) -> Result<Option<(Header, MessageBody)>, MongoError> {
-        self.stream.recv().await
-    }
-
-    pub async fn flush(&mut self) -> Result<(), MongoError> {
-        Ok(self.stream.flush().await?)
+    /// The authenticated connection, for relaying.
+    pub fn into_stream(self) -> TargetStream {
+        self.stream
     }
 
     /// Authenticates against the target with SCRAM-SHA-256 — the standard
