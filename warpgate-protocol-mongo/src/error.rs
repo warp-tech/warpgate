@@ -5,6 +5,8 @@ use warpgate_tls::{MaybeTlsStreamError, RustlsSetupError};
 pub enum MongoError {
     #[error("protocol error: {0}")]
     ProtocolError(String),
+    #[error("the client sent a compressed message")]
+    CompressedMessage,
     #[error("sudden disconnection")]
     Eof,
     #[error("invalid authentication payload: {0}")]

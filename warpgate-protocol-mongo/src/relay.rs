@@ -1,9 +1,25 @@
 //! Relays wire messages between an authenticated client and its target.
 
+use std::time::Duration;
+
+use mongowire::api::response::op_msg;
+use mongowire::messages::{Header, MsgFlags, OpCompressed, OpMsg};
+use mongowire::{MessageBody, OpQuery};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Mutex;
+use tracing::{debug, warn};
+use wirebson::{Document, RawDocument};
 
 use crate::error::MongoError;
 use crate::stream::{MongoReader, MongoStream, MongoWriter};
+
+pub const COMPRESSION_ERROR_CODE: i32 = 9003;
+pub const COMPRESSION_ERROR_NAME: &str = "WarpgateCompressionNotSupported";
+pub const COMPRESSION_ERROR_MESSAGE: &str = "Compressed messages are not supported by Warpgate: disable compression on the client (remove `compressors` from the connection string)";
+
+/// How long a refused client gets to read the error and hang up. Closing with
+/// unread input would reset the connection and could discard the error.
+const REFUSED_CLIENT_LINGER: Duration = Duration::from_secs(1);
 
 /// Relays messages until either side closes its connection.
 ///
@@ -18,51 +34,119 @@ where
 {
     let (client_reader, client_writer) = client.into_split();
     let (target_reader, target_writer) = target.into_split();
+    // Shared so that an error reply is never written into the middle of a
+    // reply that is being relayed.
+    let client_writer = Mutex::new(client_writer);
     tokio::select! {
-        result = relay_requests(client_reader, target_writer) => result,
-        result = relay_replies(target_reader, client_writer) => result,
+        result = relay_requests(client_reader, &client_writer, target_writer) => result,
+        result = relay_replies(target_reader, &client_writer) => result,
     }
 }
 
-async fn relay_requests<R, W>(
+async fn relay_requests<R, CW, W>(
     mut client: MongoReader<R>,
+    client_writer: &Mutex<MongoWriter<CW>>,
     mut target: MongoWriter<W>,
 ) -> Result<(), MongoError>
 where
     R: AsyncRead + Unpin,
+    CW: AsyncWrite + Unpin,
     W: AsyncWrite + Unpin,
 {
     while let Some((header, body)) = client.recv().await? {
+        if let MessageBody::Compressed(message) = &body {
+            warn_compressed(message);
+            let reply = compression_error_reply()?;
+            let reply_header = Header::new(0, header.request_id, reply.opcode());
+            client_writer
+                .lock()
+                .await
+                .send(&reply_header, &reply)
+                .await?;
+            let _ = tokio::time::timeout(REFUSED_CLIENT_LINGER, client.discard()).await;
+            return Err(MongoError::CompressedMessage);
+        }
         crate::command_log::log_client_message(&body);
-        target.send(&header, &body).await?;
+        target
+            .send(&header, &without_compression_offer(body)?)
+            .await?;
     }
     Ok(())
 }
 
+pub fn warn_compressed(message: &OpCompressed) {
+    warn!(
+        original_opcode = message.original_opcode.to_i32(),
+        compressor = message.compressor_id.name(),
+        "Refusing a compressed MongoDB message: its contents cannot be logged"
+    );
+}
+
+fn compression_error_reply() -> Result<MessageBody, MongoError> {
+    let mut doc = Document::new();
+    doc.add("ok", 0.0_f64);
+    doc.add("errmsg", COMPRESSION_ERROR_MESSAGE);
+    doc.add("code", COMPRESSION_ERROR_CODE);
+    doc.add("codeName", COMPRESSION_ERROR_NAME);
+    Ok(MessageBody::Msg(op_msg(MsgFlags::empty(), doc.encode()?)?))
+}
+
+/// Removes the client's `compression` offer from a `hello` sent after the
+/// login. The target would accept it, and a client that then compresses its
+/// commands, as agreed, would be refused.
+fn without_compression_offer(body: MessageBody) -> Result<MessageBody, MongoError> {
+    Ok(match body {
+        MessageBody::Msg(msg) => match strip_compression(msg.document())? {
+            // `new` also drops the checksum, which no longer matches.
+            Some(doc) => MessageBody::Msg(OpMsg::new(msg.flags, doc, msg.sections.sequences)?),
+            None => MessageBody::Msg(msg),
+        },
+        MessageBody::Query(query) => match strip_compression(&query.query)? {
+            Some(doc) => MessageBody::Query(OpQuery {
+                query: doc,
+                ..query
+            }),
+            None => MessageBody::Query(query),
+        },
+        other => other,
+    })
+}
+
+/// The command without its `compression` field, or `None` if there is nothing
+/// to remove.
+fn strip_compression(command: &RawDocument) -> Result<Option<RawDocument>, MongoError> {
+    if !matches!(command.command(), Ok("hello" | "isMaster" | "ismaster"))
+        || command.get("compression")?.is_none()
+    {
+        return Ok(None);
+    }
+    debug!("Removing the compression offer from a client hello");
+    let mut doc = command.shallow()?;
+    while doc.remove("compression").is_some() {}
+    Ok(Some(doc.encode()?))
+}
+
 async fn relay_replies<R, W>(
     mut target: MongoReader<R>,
-    mut client: MongoWriter<W>,
+    client: &Mutex<MongoWriter<W>>,
 ) -> Result<(), MongoError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     while let Some((header, body)) = target.recv().await? {
-        client.send(&header, &body).await?;
+        client.lock().await.send(&header, &body).await?;
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use mongowire::MessageBody;
-    use mongowire::api::response::op_msg;
-    use mongowire::messages::{Header, MsgFlags, Opcode};
+    use mongowire::compression::CompressorId;
+    use mongowire::messages::Opcode;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
     use tokio::task::JoinHandle;
-    use wirebson::{Bson, Document};
+    use wirebson::{Array, Bson};
 
     use super::*;
 
@@ -201,5 +285,109 @@ mod tests {
         })
         .await
         .expect("the relay stalled");
+    }
+
+    fn command_fields(body: &MessageBody) -> Document {
+        let doc = match body {
+            MessageBody::Msg(msg) => msg.document(),
+            MessageBody::Query(query) => &query.query,
+            _ => panic!("expected a command"),
+        };
+        doc.deep().unwrap()
+    }
+
+    fn compressors() -> Bson {
+        let mut offer = Array::new();
+        offer.push("zlib");
+        offer.push("snappy");
+        Bson::from(offer)
+    }
+
+    #[tokio::test]
+    async fn compressed_messages_are_refused_and_not_forwarded() {
+        let (client, mut target, task) = start();
+        let mut client = MongoStream::new(client);
+        let hidden = encoded(&message(vec![
+            ("insert", Bson::from("t")),
+            ("$db", Bson::from("appdb")),
+        ]));
+        let compressed =
+            OpCompressed::wrap(Opcode::Msg, hidden.into(), CompressorId::Noop).unwrap();
+        client
+            .push(
+                &Header::new(7, 0, Opcode::Compressed),
+                &MessageBody::Compressed(compressed),
+            )
+            .unwrap();
+        client.flush().await.unwrap();
+
+        let (header, reply) = client.recv().await.unwrap().unwrap();
+        assert_eq!(header.response_to, 7);
+        let reply = command_fields(&reply);
+        assert_eq!(reply.get("ok"), Some(&Bson::Double(0.0)));
+        assert_eq!(
+            reply.get("code"),
+            Some(&Bson::Int32(COMPRESSION_ERROR_CODE))
+        );
+
+        // The session ends, and nothing at all reached the target.
+        drop(client);
+        assert!(matches!(
+            task.await.unwrap(),
+            Err(MongoError::CompressedMessage)
+        ));
+        let mut received = Vec::new();
+        target.read_to_end(&mut received).await.unwrap();
+        assert!(received.is_empty());
+    }
+
+    #[tokio::test]
+    async fn hello_after_login_is_forwarded_without_compression() {
+        for command in ["hello", "isMaster", "ismaster"] {
+            let (client, target, _task) = start();
+            let mut client = MongoStream::new(client);
+            let mut target = MongoStream::new(target);
+            let hello = message(vec![
+                (command, Bson::from(1_i32)),
+                ("compression", compressors()),
+                ("helloOk", Bson::from(true)),
+                ("$db", Bson::from("admin")),
+            ]);
+            client
+                .push(&Header::new(3, 0, Opcode::Msg), &hello)
+                .unwrap();
+            client.flush().await.unwrap();
+            let (header, forwarded) = target.recv().await.unwrap().unwrap();
+            assert_eq!(header.request_id, 3);
+            let forwarded = command_fields(&forwarded);
+            assert_eq!(
+                forwarded.field_names().collect::<Vec<_>>(),
+                [command, "helloOk", "$db"]
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_hello_loses_its_compression_offer() {
+        let mut doc = Document::new();
+        doc.add("isMaster", 1_i32);
+        doc.add("compression", compressors());
+        let query = MessageBody::Query(OpQuery::handshake(doc.encode().unwrap()));
+        let stripped = without_compression_offer(query).unwrap();
+        assert_eq!(
+            command_fields(&stripped).field_names().collect::<Vec<_>>(),
+            ["isMaster"]
+        );
+    }
+
+    /// `compression` is an ordinary field name everywhere else.
+    #[test]
+    fn other_commands_keep_their_compression_field() {
+        let create = message(vec![
+            ("create", Bson::from("t")),
+            ("compression", Bson::from("zstd")),
+        ]);
+        let before = encoded(&create);
+        assert_eq!(encoded(&without_compression_offer(create).unwrap()), before);
     }
 }

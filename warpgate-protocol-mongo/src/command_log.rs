@@ -71,8 +71,8 @@ pub fn log_client_message(body: &MessageBody) {
                 "Mongo OP_QUERY"
             );
         }
-        MessageBody::Compressed(_) => info!("Mongo compressed message (not decoded for logging)"),
-        MessageBody::Reply(_) => {}
+        // Compressed messages are refused before they get here.
+        MessageBody::Compressed(_) | MessageBody::Reply(_) => {}
     }
 }
 

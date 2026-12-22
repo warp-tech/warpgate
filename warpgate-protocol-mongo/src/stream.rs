@@ -80,6 +80,15 @@ impl<R: AsyncRead + Unpin> MongoReader<R> {
     pub async fn recv(&mut self) -> Result<Option<(Header, MessageBody)>, MongoError> {
         recv_message(&mut self.stream, &mut self.buffer).await
     }
+
+    /// Reads and drops everything until the peer closes the connection.
+    pub async fn discard(&mut self) -> std::io::Result<()> {
+        self.buffer.clear();
+        while self.stream.read_buf(&mut self.buffer).await? != 0 {
+            self.buffer.clear();
+        }
+        Ok(())
+    }
 }
 
 /// The sending half of a [`MongoStream`].

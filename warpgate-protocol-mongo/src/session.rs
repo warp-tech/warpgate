@@ -23,7 +23,10 @@ use wirebson::{Bson, Document, RawBsonRef, RawDocument};
 
 use crate::client::MongoClient;
 use crate::error::MongoError;
-use crate::relay::relay;
+use crate::relay::{
+    COMPRESSION_ERROR_CODE, COMPRESSION_ERROR_MESSAGE, COMPRESSION_ERROR_NAME, relay,
+    warn_compressed,
+};
 use crate::stream::{MAX_MESSAGE_SIZE, MongoStream};
 
 /// Which reply shape the outcome of a login has to travel in. Drivers either
@@ -315,11 +318,18 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
                         "unexpected OP_REPLY from client".into(),
                     ));
                 }
-                MessageBody::Compressed(_) => {
-                    return Err(MongoError::ProtocolError(
-                        "compressed messages are not supported; disable compression on the client"
-                            .into(),
-                    ));
+                MessageBody::Compressed(message) => {
+                    warn_compressed(&message);
+                    self.send_error(
+                        header.request_id,
+                        AuthFailure::new(
+                            COMPRESSION_ERROR_CODE,
+                            COMPRESSION_ERROR_NAME,
+                            COMPRESSION_ERROR_MESSAGE,
+                        ),
+                    )
+                    .await?;
+                    return Err(MongoError::CompressedMessage);
                 }
             }
         }
