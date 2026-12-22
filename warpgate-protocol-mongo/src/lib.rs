@@ -2,6 +2,7 @@ mod client;
 mod command_log;
 mod common;
 mod error;
+mod read_preference;
 mod relay;
 mod session;
 mod session_handle;

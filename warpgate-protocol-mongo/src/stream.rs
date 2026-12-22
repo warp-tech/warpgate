@@ -45,7 +45,7 @@ where
     /// the final `message_length`. Checksum trailers are never appended — the
     /// handshake does not advertise checksum support.
     pub fn push(&mut self, header: &Header, body: &MessageBody) -> Result<(), MongoError> {
-        push_message(&mut self.outbound_buffer, header, body)
+        push_message(&mut self.outbound_buffer, header, body, false)
     }
 
     pub async fn flush(&mut self) -> std::io::Result<()> {
@@ -101,7 +101,18 @@ impl<W: AsyncWrite + Unpin> MongoWriter<W> {
     /// Sends one message. Not cancel-safe: dropping the future can leave a
     /// partial frame on the wire.
     pub async fn send(&mut self, header: &Header, body: &MessageBody) -> Result<(), MongoError> {
-        push_message(&mut self.buffer, header, body)?;
+        self.send_with(header, body, false).await
+    }
+
+    /// Like [`Self::send`]; with `checksum`, computes and appends the CRC-32C
+    /// trailer. `body` must not carry one already.
+    pub async fn send_with(
+        &mut self,
+        header: &Header,
+        body: &MessageBody,
+        checksum: bool,
+    ) -> Result<(), MongoError> {
+        push_message(&mut self.buffer, header, body, checksum)?;
         Ok(flush_buffer(&mut self.stream, &mut self.buffer).await?)
     }
 }
@@ -128,9 +139,10 @@ fn push_message(
     buffer: &mut BytesMut,
     header: &Header,
     body: &MessageBody,
+    checksum: bool,
 ) -> Result<(), MongoError> {
     let mut header = *header;
-    mongowire::framing::encode_message(&mut header, body, false, buffer)?;
+    mongowire::framing::encode_message(&mut header, body, checksum, buffer)?;
     Ok(())
 }
 

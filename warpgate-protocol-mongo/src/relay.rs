@@ -12,6 +12,7 @@ use wirebson::{Document, RawDocument};
 
 use crate::command_log::CommandLogger;
 use crate::error::MongoError;
+use crate::read_preference::with_read_preference;
 use crate::stream::{MongoReader, MongoStream, MongoWriter};
 
 pub const COMPRESSION_ERROR_CODE: i32 = 9003;
@@ -29,11 +30,14 @@ const REFUSED_CLIENT_LINGER: Duration = Duration::from_secs(1);
 /// once its current reply is written, so waiting for it to accept a request
 /// without reading that reply deadlocks both sides.
 ///
-/// Every client message goes through `logger` before it is forwarded.
+/// Every client message goes through `logger` as the client sent it, before
+/// anything is changed for the target. `add_read_preference` is for targets
+/// that are replica set members, see [`crate::read_preference`].
 pub async fn relay<C, T>(
     client: MongoStream<C>,
     target: MongoStream<T>,
     logger: CommandLogger,
+    add_read_preference: bool,
 ) -> Result<(), MongoError>
 where
     C: AsyncRead + AsyncWrite + Unpin,
@@ -45,7 +49,13 @@ where
     // reply that is being relayed.
     let client_writer = Mutex::new(client_writer);
     tokio::select! {
-        result = relay_requests(client_reader, &client_writer, target_writer, logger) => result,
+        result = relay_requests(
+            client_reader,
+            &client_writer,
+            target_writer,
+            logger,
+            add_read_preference,
+        ) => result,
         result = relay_replies(target_reader, &client_writer) => result,
     }
 }
@@ -55,13 +65,14 @@ async fn relay_requests<R, CW, W>(
     client_writer: &Mutex<MongoWriter<CW>>,
     mut target: MongoWriter<W>,
     mut logger: CommandLogger,
+    add_read_preference: bool,
 ) -> Result<(), MongoError>
 where
     R: AsyncRead + Unpin,
     CW: AsyncWrite + Unpin,
     W: AsyncWrite + Unpin,
 {
-    while let Some((header, body)) = client.recv().await? {
+    while let Some((header, mut body)) = client.recv().await? {
         if let MessageBody::Compressed(message) = &body {
             warn_compressed(message);
             let reply = compression_error_reply()?;
@@ -75,9 +86,12 @@ where
             return Err(MongoError::CompressedMessage);
         }
         logger.log(&body);
-        target
-            .send(&header, &without_compression_offer(body)?)
-            .await?;
+        let checksum = take_checksum(&mut body);
+        body = without_compression_offer(body)?;
+        if add_read_preference && let MessageBody::Msg(msg) = body {
+            body = MessageBody::Msg(with_read_preference(msg)?);
+        }
+        target.send_with(&header, &body, checksum).await?;
     }
     Ok(())
 }
@@ -99,13 +113,23 @@ fn compression_error_reply() -> Result<MessageBody, MongoError> {
     Ok(MessageBody::Msg(op_msg(MsgFlags::empty(), doc.encode()?)?))
 }
 
+/// Removes the checksum that the client computed, which is only good for the
+/// exact bytes it sent. Returns whether there was one, in which case the
+/// forwarded message has to get a new one.
+fn take_checksum(body: &mut MessageBody) -> bool {
+    let MessageBody::Msg(msg) = body else {
+        return false;
+    };
+    msg.flags.remove(MsgFlags::CHECKSUM_PRESENT);
+    msg.checksum.take().is_some()
+}
+
 /// Removes the client's `compression` offer from a `hello` sent after the
 /// login. The target would accept it, and a client that then compresses its
 /// commands, as agreed, would be refused.
 fn without_compression_offer(body: MessageBody) -> Result<MessageBody, MongoError> {
     Ok(match body {
         MessageBody::Msg(msg) => match strip_compression(msg.document())? {
-            // `new` also drops the checksum, which no longer matches.
             Some(doc) => MessageBody::Msg(OpMsg::new(msg.flags, doc, msg.sections.sequences)?),
             None => MessageBody::Msg(msg),
         },
@@ -151,7 +175,7 @@ where
 #[cfg(test)]
 mod tests {
     use mongowire::compression::CompressorId;
-    use mongowire::messages::Opcode;
+    use mongowire::messages::{DocumentSequence, Opcode};
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
     use tokio::task::JoinHandle;
     use warpgate_common::CommandLogMode;
@@ -189,12 +213,23 @@ mod tests {
         DuplexStream,
         JoinHandle<Result<(), MongoError>>,
     ) {
+        start_with(false)
+    }
+
+    fn start_with(
+        add_read_preference: bool,
+    ) -> (
+        DuplexStream,
+        DuplexStream,
+        JoinHandle<Result<(), MongoError>>,
+    ) {
         let (client, client_side) = duplex(PIPE_BYTES);
         let (target, target_side) = duplex(PIPE_BYTES);
         let task = tokio::spawn(relay(
             MongoStream::new(client_side),
             MongoStream::new(target_side),
             CommandLogger::new(CommandLogMode::Off),
+            add_read_preference,
         ));
         (client, target, task)
     }
@@ -388,6 +423,112 @@ mod tests {
             command_fields(&stripped).field_names().collect::<Vec<_>>(),
             ["isMaster"]
         );
+    }
+
+    /// Sends `body` through a relay; returns the frame the target receives.
+    async fn forwarded(body: &MessageBody, checksum: bool, replica_set: bool) -> Vec<u8> {
+        let (client, mut target, _task) = start_with(replica_set);
+        let mut client = MongoStream::new(client).into_split().1;
+        client
+            .send_with(&Header::new(9, 0, Opcode::Msg), body, checksum)
+            .await
+            .unwrap();
+        let mut frame = vec![0; 4];
+        target.read_exact(&mut frame).await.unwrap();
+        let length = i32::from_le_bytes(frame[..4].try_into().unwrap());
+        frame.resize(usize::try_from(length).unwrap(), 0);
+        target.read_exact(&mut frame[4..]).await.unwrap();
+        frame
+    }
+
+    fn frame(body: &MessageBody, checksum: bool) -> Vec<u8> {
+        let mut out = bytes::BytesMut::new();
+        let mut header = Header::new(9, 0, Opcode::Msg);
+        mongowire::framing::encode_message(&mut header, body, checksum, &mut out).unwrap();
+        out.to_vec()
+    }
+
+    /// CRC-32C, bit by bit: independent of the implementation in use.
+    fn crc32c(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(u32::MAX, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                (crc >> 1) ^ (0x82f6_3b78 * (crc & 1))
+            })
+        })
+    }
+
+    /// A command that is changed on the way arrives with a matching length
+    /// and, if the client used checksums, with a new valid one. This holds
+    /// for the document sequences that follow the command as well.
+    #[tokio::test]
+    async fn changed_messages_arrive_with_a_valid_length_and_checksum() {
+        assert_eq!(crc32c(b"123456789"), 0xe306_9283);
+
+        let mut read_preference = Document::new();
+        read_preference.add("mode", "primaryPreferred");
+        let hello = |extra: Vec<(&'static str, Bson)>| {
+            let mut fields = vec![("hello", Bson::from(1_i32))];
+            fields.extend(extra);
+            message(fields)
+        };
+        let find = vec![("find", Bson::from("t")), ("$db", Bson::from("appdb"))];
+        let mut find_with_preference = find.clone();
+        find_with_preference.push(("$readPreference", Bson::from(read_preference)));
+        let with_sequence = |fields: Vec<(&str, Bson)>| {
+            let MessageBody::Msg(msg) = message(fields) else {
+                unreachable!()
+            };
+            let mut item = Document::new();
+            item.add("n", 1_i32);
+            let sequence = DocumentSequence {
+                identifier: "items".into(),
+                documents: vec![item.encode().unwrap(); 3],
+            };
+            MessageBody::Msg(OpMsg::new(msg.flags, msg.sections.body, vec![sequence]).unwrap())
+        };
+
+        let cases = [
+            (
+                false,
+                hello(vec![("compression", compressors())]),
+                hello(vec![]),
+            ),
+            (
+                true,
+                message(find.clone()),
+                message(find_with_preference.clone()),
+            ),
+            (
+                true,
+                with_sequence(find),
+                with_sequence(find_with_preference),
+            ),
+        ];
+        for (replica_set, sent, expected) in cases {
+            for checksum in [false, true] {
+                let received = forwarded(&sent, checksum, replica_set).await;
+                assert_eq!(received, frame(&expected, checksum));
+                assert_eq!(received[16] & 1 == 1, checksum);
+                if checksum {
+                    let (covered, trailer) = received.split_at(received.len() - 4);
+                    assert_eq!(trailer, crc32c(covered).to_le_bytes());
+                }
+            }
+        }
+    }
+
+    /// Nothing changes for a standalone target, nor for a write.
+    #[tokio::test]
+    async fn other_messages_are_forwarded_byte_for_byte() {
+        for (command, replica_set) in [("find", false), ("aggregate", false), ("insert", true)] {
+            let body = message(vec![(command, Bson::from("t")), ("$db", Bson::from("d"))]);
+            for checksum in [false, true] {
+                assert_eq!(
+                    forwarded(&body, checksum, replica_set).await,
+                    frame(&body, checksum)
+                );
+            }
+        }
     }
 
     /// `compression` is an ordinary field name everywhere else.

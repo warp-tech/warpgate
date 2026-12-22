@@ -514,10 +514,12 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
 
         // `self.server_handle` stays alive until the relay ends, which keeps
         // the session registered.
+        let add_read_preference = client.is_replica_set_member();
         relay(
             self.stream,
             client.into_stream(),
             CommandLogger::new(command_log),
+            add_read_preference,
         )
         .await
     }

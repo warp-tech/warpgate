@@ -22,6 +22,7 @@ type TargetStream =
 pub struct MongoClient {
     stream: TargetStream,
     request_id: i32,
+    replica_set_member: bool,
 }
 
 impl MongoClient {
@@ -58,9 +59,16 @@ impl MongoClient {
         let mut client = Self {
             stream: MongoStream::new(maybe),
             request_id: 0,
+            replica_set_member: false,
         };
         client.authenticate(&target, secrets).await?;
         Ok(client)
+    }
+
+    /// Whether the target is a member of a replica set, as opposed to a
+    /// standalone server or a mongos.
+    pub const fn is_replica_set_member(&self) -> bool {
+        self.replica_set_member
     }
 
     /// The authenticated connection, for relaying.
@@ -103,7 +111,11 @@ impl MongoClient {
         let (_, reply) = self.round_trip(hello).await?;
         let doc = reply_doc(&reply)?;
         require_ok(&doc, "hello")?;
-        debug!("Target hello ok");
+        self.replica_set_member = doc.get("setName").is_some();
+        debug!(
+            replica_set_member = self.replica_set_member,
+            "Target hello ok"
+        );
 
         let mut scram = ScramClient::new(ScramMechanism::Sha256, &target.username, &password)?;
         let client_first = scram.client_first_message()?;
