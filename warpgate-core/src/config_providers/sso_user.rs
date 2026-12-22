@@ -1,3 +1,5 @@
+use std::collections::{BTreeSet, HashMap};
+
 use tracing::debug;
 use warpgate_common::WarpgateError;
 use warpgate_common::auth::{AuthCredential, SsoIdentity, SsoIdentityError};
@@ -38,56 +40,25 @@ pub async fn resolve_and_map_sso_user<C: ConfigProvider + Send + ?Sized>(
     };
 
     let mappings = provider_config.provider.role_mappings();
-    if let Some(remote_groups) = response.access_roles.clone() {
-        let managed_role_names = mappings
-            .as_ref()
-            .map(|m| m.values().flat_map(|v| v.roles()).collect::<Vec<_>>());
-
-        let mut active_role_names: Vec<String> = if let Some(ref mappings) = mappings {
-            let mut roles: Vec<String> = if remote_groups.is_empty() {
-                Vec::new()
-            } else {
-                mappings.get("*").map_or_default(RoleMapping::roles)
-            };
-            for group in &remote_groups {
-                if let Some(mapping) = mappings.get(group) {
-                    roles.extend(mapping.roles());
-                }
-            }
-            roles
-        } else {
-            remote_groups
-        };
-        active_role_names.sort();
-        active_role_names.dedup();
+    if let Some(remote_groups) = &response.access_roles {
+        let managed_role_names = managed_role_names(mappings.as_ref());
+        let granted = granted_roles(mappings.as_ref(), remote_groups);
 
         debug!(
-            "SSO role mappings for {username}: active={active_role_names:?}, managed={managed_role_names:?}"
+            "SSO role mappings for {username}: granted={granted:?}, managed={managed_role_names:?}"
         );
-        cp.apply_sso_role_mappings(&username, managed_role_names, active_role_names)
+        cp.apply_sso_role_mappings(&username, managed_role_names, granted)
             .await?;
     }
 
     if let Some(remote_admins) = response.admin_roles.clone() {
         let admin_map = provider_config.provider.admin_role_mappings();
-        let managed_admin_names: Option<Vec<String>> = admin_map
-            .as_ref()
-            .map(|m| m.values().flat_map(RoleMapping::roles).collect());
+        let managed_admin_names = managed_role_names(admin_map.as_ref());
 
-        let active_admin_names: Vec<String> = if let Some(ref mappings) = admin_map {
-            remote_admins
-                .iter()
-                .flat_map(|r| {
-                    mappings
-                        .get(r)
-                        .map(RoleMapping::roles)
-                        .into_iter()
-                        .flatten()
-                })
-                .collect()
-        } else {
-            remote_admins
-        };
+        let active_admin_names: Vec<String> = remote_admins
+            .iter()
+            .flat_map(|group| roles_for_group(admin_map.as_ref(), group))
+            .collect();
 
         debug!(
             "SSO admin role mappings for {username}: active={active_admin_names:?}, managed={managed_admin_names:?}"
@@ -97,4 +68,85 @@ pub async fn resolve_and_map_sso_user<C: ConfigProvider + Send + ?Sized>(
     }
 
     Ok(Some(username))
+}
+
+/// Roles that SSO role sync grants and revokes. `None` means all roles
+fn managed_role_names(mappings: Option<&HashMap<String, RoleMapping>>) -> Option<Vec<String>> {
+    mappings.map(|m| m.values().flat_map(RoleMapping::roles).collect())
+}
+
+/// Roles that a provider group maps to. Without mappings, a group maps to the
+/// role of the same name
+fn roles_for_group(mappings: Option<&HashMap<String, RoleMapping>>, group: &str) -> Vec<String> {
+    match mappings {
+        Some(mappings) => mappings.get(group).map_or_default(RoleMapping::roles),
+        None => vec![group.to_owned()],
+    }
+}
+
+/// Roles granted to a member of `remote_groups`, each with the groups that
+/// map to it
+fn granted_roles(
+    mappings: Option<&HashMap<String, RoleMapping>>,
+    remote_groups: &[String],
+) -> HashMap<String, BTreeSet<String>> {
+    let mut granted: HashMap<String, BTreeSet<String>> = HashMap::new();
+    // The wildcard means "member of any group". Its roles come without a
+    // group
+    if !remote_groups.is_empty()
+        && let Some(any_group) = mappings.and_then(|m| m.get("*"))
+    {
+        for role in any_group.roles() {
+            granted.entry(role).or_default();
+        }
+    }
+    for group in remote_groups {
+        for role in roles_for_group(mappings, group) {
+            let groups = granted.entry(role).or_default();
+            // A group called `*` matches the wildcard key. It is not a group
+            // to impersonate
+            if group != "*" {
+                groups.insert(group.clone());
+            }
+        }
+    }
+    granted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn groups(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn granted_roles_keep_the_groups_behind_them() {
+        let mappings: HashMap<String, RoleMapping> = serde_json::from_value(serde_json::json!({
+            "eng-dev": "wg-dev",
+            "eng-platform": ["wg-dev", "wg-prod"],
+            "eng-unused": "wg-unused",
+            "*": ["wg-everyone", "wg-dev"],
+        }))
+        .unwrap();
+        let reported = groups(&["eng-dev", "eng-platform", "unmapped"]);
+
+        let granted = granted_roles(Some(&mappings), &reported);
+        let of = |role: &str| granted[role].iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(granted.len(), 3);
+        assert_eq!(of("wg-dev"), ["eng-dev", "eng-platform"]);
+        assert_eq!(of("wg-prod"), ["eng-platform"]);
+        assert!(of("wg-everyone").is_empty());
+
+        assert!(granted_roles(Some(&mappings), &[]).is_empty());
+
+        let granted = granted_roles(Some(&mappings), &groups(&["*"]));
+        assert!(granted.values().all(BTreeSet::is_empty));
+
+        // Without mappings, a group maps to the role of the same name
+        let granted = granted_roles(None, &reported);
+        assert_eq!(granted.len(), 3);
+        assert_eq!(granted["unmapped"], BTreeSet::from(["unmapped".to_owned()]));
+    }
 }

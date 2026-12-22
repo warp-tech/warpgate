@@ -412,8 +412,7 @@ async fn bootstrap_database(
     .await?;
 
     #[allow(clippy::expect_used)]
-    let user = User::Entity::find()
-        .filter(User::Entity::username_eq_ci(BUILTIN_ADMIN_USERNAME))
+    let user = User::Entity::find_by_username(BUILTIN_ADMIN_USERNAME)
         .one(db)
         .await?
         .expect("Admin user should exist");

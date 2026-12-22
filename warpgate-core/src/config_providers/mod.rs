@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::ops::Deref;
 
@@ -67,11 +67,14 @@ pub trait ConfigProvider {
         sso_config: SsoProviderConfig,
     ) -> Result<Option<String>, WarpgateError>;
 
+    /// Grants the user the roles in `granted` and revokes the other roles in
+    /// `managed_role_names` (all roles when `None`). Each granted role is
+    /// recorded with the provider's groups that map to it
     async fn apply_sso_role_mappings(
         &self,
         username: &str,
         managed_role_names: Option<Vec<String>>,
-        active_role_names: Vec<String>,
+        granted: HashMap<String, BTreeSet<String>>,
     ) -> Result<(), WarpgateError>;
 
     /// Similar to `apply_sso_role_mappings` but operates on *admin* roles.
@@ -795,6 +798,7 @@ mod tests {
             granted_at: Set(None),
             expires_at: Set(None),
             revoked_at: Set(None),
+            sso_groups: Set(None),
         })
         .exec(&db)
         .await

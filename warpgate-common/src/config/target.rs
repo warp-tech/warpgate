@@ -627,6 +627,15 @@ pub enum KubernetesImpersonation {
     /// impersonation headers are dropped
     #[serde(rename = "warpgate_username")]
     WarpgateUsername,
+    /// `Impersonate-User` is set to the Warpgate username and one
+    /// `Impersonate-Group` to each of the user's active access roles
+    #[serde(rename = "warpgate_username_and_roles")]
+    WarpgateUsernameAndRoles,
+    /// `Impersonate-User` is set to the Warpgate username and one
+    /// `Impersonate-Group` to each identity provider group that granted the
+    /// user an active access role at their last SSO login
+    #[serde(rename = "warpgate_username_and_sso_groups")]
+    WarpgateUsernameAndSsoGroups,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Union, JsonSchema)]

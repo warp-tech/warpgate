@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.32.0-4-g5f8bf02a5-modified"
+    "version": "v0.32.0-18-g216126502-modified"
   },
   "servers": [
     {
@@ -6853,7 +6853,9 @@
         "enum": [
           "Off",
           "AllowAll",
-          "WarpgateUsername"
+          "WarpgateUsername",
+          "WarpgateUsernameAndRoles",
+          "WarpgateUsernameAndSsoGroups"
         ]
       },
       "KubernetesTargetAuth": {
@@ -10494,7 +10496,8 @@
           "name",
           "description",
           "is_expired",
-          "is_active"
+          "is_active",
+          "sso_groups"
         ],
         "properties": {
           "id": {
@@ -10527,6 +10530,13 @@
           "is_active": {
             "type": "boolean",
             "description": "Whether this assignment is currently active (not expired, not revoked)"
+          },
+          "sso_groups": {
+            "type": "array",
+            "description": "Mapped IdP group(s) seen in the last SSO login",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

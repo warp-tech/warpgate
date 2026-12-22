@@ -480,8 +480,7 @@ async fn authorize_k8s_target<C: ConfigProvider + Send>(
 /// Load a resolved SSO user by username.
 async fn user_for_username(services: &Services, username: &str) -> poem::Result<User> {
     let db = &services.db;
-    let model = warpgate_db_entities::User::Entity::find()
-        .filter(warpgate_db_entities::User::Entity::username_eq_ci(username))
+    let model = warpgate_db_entities::User::Entity::find_by_username(username)
         .one(db)
         .await
         .context("looking up user in database")?
