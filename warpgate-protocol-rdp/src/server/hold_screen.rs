@@ -1,6 +1,6 @@
-//! The interactive second-factor "holding screen": rendered to the RDP viewer after a
-//! valid password (NLA) when the credential policy still needs a TOTP or web approval.
-//! Collects that factor over the live RDP session before the target is dialed.
+//! Interactive authentication screens rendered to the RDP viewer before the target is
+//! connected: a password missing from ClientInfo, or a second factor (TOTP / web approval)
+//! required after the password has been accepted.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -190,6 +190,224 @@ pub(super) async fn run_banner_screen(
             },
         }
     }
+}
+
+/// Collect a password that a native viewer did not include in ClientInfo. This is a
+/// Warpgate-rendered prompt, not the target's logon screen: no target is connected and no
+/// recording exists until the normal authentication flow accepts the returned password.
+pub(super) async fn run_password_screen(
+    events: &mut UnboundedReceiver<ServerEvent>,
+    server_in_tx: &Sender<ServerInput>,
+    screen: &mut ui::Screen,
+) -> Result<Option<String>> {
+    let mut painter = HoldPainter::new(*screen);
+    let mut keyboard = PasswordKeyboard::default();
+    let mut password = String::new();
+    let mut ticker = tokio::time::interval(HOLD_RENDER_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            event = events.recv() => {
+                let Some(event) = event else {
+                    return Ok(None);
+                };
+                match event {
+                    ServerEvent::Input(DesktopInput::Key {
+                        keysym,
+                        scancode,
+                        down,
+                    }) => match keyboard.action(keysym, scancode, down) {
+                        Some(PasswordAction::Character(c))
+                            if password.chars().count() < MAX_PASSWORD_CHARS =>
+                        {
+                            password.push(c);
+                        }
+                        Some(PasswordAction::Backspace) => {
+                            password.pop();
+                        }
+                        Some(PasswordAction::Submit) if !password.is_empty() => {
+                            return Ok(Some(password));
+                        }
+                        Some(PasswordAction::Cancel) => return Ok(None),
+                        _ => {}
+                    },
+                    ServerEvent::Size { width, height }
+                    | ServerEvent::ResizeRequest { width, height } => {
+                        *screen = ui::Screen { width, height };
+                        painter.set_screen(*screen);
+                    }
+                    _ => {}
+                }
+            },
+            _ = ticker.tick() => {
+                painter
+                    .paint(server_in_tx, |screen, tick| {
+                        ui::render_authentication(
+                            screen,
+                            tick,
+                            &ui::AuthPrompt::Password {
+                                entered: password.clone(),
+                            },
+                        )
+                    })
+                    .await?;
+            },
+        }
+    }
+}
+
+const MAX_PASSWORD_CHARS: usize = 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+enum PasswordAction {
+    Character(char),
+    Backspace,
+    Submit,
+    Cancel,
+}
+
+#[derive(Default)]
+struct PasswordKeyboard {
+    left_shift: bool,
+    right_shift: bool,
+    caps_lock: bool,
+}
+
+impl PasswordKeyboard {
+    fn shift(&self) -> bool {
+        self.left_shift || self.right_shift
+    }
+
+    fn action(
+        &mut self,
+        keysym: Option<u32>,
+        scancode: Option<Scancode>,
+        down: bool,
+    ) -> Option<PasswordAction> {
+        if let Some(scancode) = scancode {
+            match scancode.code {
+                0x2a if !scancode.extended => {
+                    self.left_shift = down;
+                    return None;
+                }
+                0x36 if !scancode.extended => {
+                    self.right_shift = down;
+                    return None;
+                }
+                0x3a if !scancode.extended => {
+                    if down {
+                        self.caps_lock = !self.caps_lock;
+                    }
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        if !down {
+            return None;
+        }
+        if let Some(action) = keysym.and_then(key_password_action) {
+            return Some(action);
+        }
+        let scancode = scancode?;
+        match scancode.code {
+            0x0e if !scancode.extended => Some(PasswordAction::Backspace),
+            0x1c => Some(PasswordAction::Submit),
+            0x01 if !scancode.extended => Some(PasswordAction::Cancel),
+            _ => scancode_password_char(scancode, self.shift(), self.caps_lock)
+                .map(PasswordAction::Character),
+        }
+    }
+}
+
+fn key_password_action(keysym: u32) -> Option<PasswordAction> {
+    match keysym {
+        0x08 => Some(PasswordAction::Backspace),
+        0x0d | 0x0a => Some(PasswordAction::Submit),
+        0x1b => Some(PasswordAction::Cancel),
+        _ => char::from_u32(keysym)
+            .filter(|c| !c.is_control())
+            .map(PasswordAction::Character),
+    }
+}
+
+/// US set-1 fallback for viewers that do not send Unicode keyboard events. Unicode input
+/// takes precedence, so a viewer reporting its own layout is not forced through this map.
+fn scancode_password_char(scancode: Scancode, shift: bool, caps_lock: bool) -> Option<char> {
+    if scancode.extended {
+        return None;
+    }
+    let pair = match scancode.code {
+        0x02 => ('1', '!'),
+        0x03 => ('2', '@'),
+        0x04 => ('3', '#'),
+        0x05 => ('4', '$'),
+        0x06 => ('5', '%'),
+        0x07 => ('6', '^'),
+        0x08 => ('7', '&'),
+        0x09 => ('8', '*'),
+        0x0a => ('9', '('),
+        0x0b => ('0', ')'),
+        0x0c => ('-', '_'),
+        0x0d => ('=', '+'),
+        0x10 => ('q', 'Q'),
+        0x11 => ('w', 'W'),
+        0x12 => ('e', 'E'),
+        0x13 => ('r', 'R'),
+        0x14 => ('t', 'T'),
+        0x15 => ('y', 'Y'),
+        0x16 => ('u', 'U'),
+        0x17 => ('i', 'I'),
+        0x18 => ('o', 'O'),
+        0x19 => ('p', 'P'),
+        0x1a => ('[', '{'),
+        0x1b => (']', '}'),
+        0x1e => ('a', 'A'),
+        0x1f => ('s', 'S'),
+        0x20 => ('d', 'D'),
+        0x21 => ('f', 'F'),
+        0x22 => ('g', 'G'),
+        0x23 => ('h', 'H'),
+        0x24 => ('j', 'J'),
+        0x25 => ('k', 'K'),
+        0x26 => ('l', 'L'),
+        0x27 => (';', ':'),
+        0x28 => ('\'', '"'),
+        0x29 => ('`', '~'),
+        0x2b => ('\\', '|'),
+        0x2c => ('z', 'Z'),
+        0x2d => ('x', 'X'),
+        0x2e => ('c', 'C'),
+        0x2f => ('v', 'V'),
+        0x30 => ('b', 'B'),
+        0x31 => ('n', 'N'),
+        0x32 => ('m', 'M'),
+        0x33 => (',', '<'),
+        0x34 => ('.', '>'),
+        0x35 => ('/', '?'),
+        0x39 => (' ', ' '),
+        0x47 => ('7', '7'),
+        0x48 => ('8', '8'),
+        0x49 => ('9', '9'),
+        0x4a => ('-', '-'),
+        0x4b => ('4', '4'),
+        0x4c => ('5', '5'),
+        0x4d => ('6', '6'),
+        0x4e => ('+', '+'),
+        0x4f => ('1', '1'),
+        0x50 => ('2', '2'),
+        0x51 => ('3', '3'),
+        0x52 => ('0', '0'),
+        0x53 => ('.', '.'),
+        _ => return None,
+    };
+    let uppercase = if pair.0.is_ascii_alphabetic() {
+        shift != caps_lock
+    } else {
+        shift
+    };
+    Some(if uppercase { pair.1 } else { pair.0 })
 }
 
 /// Paints the full-screen hold-screen UI to the RDP viewer, owning the spinner tick and
@@ -555,5 +773,127 @@ mod otp_input_tests {
         assert!(matches!(key_otp_action(0x0a), Some(OtpAction::Submit)));
         assert!(key_otp_action(u32::from('A')).is_none());
         assert!(key_otp_action(u32::from(' ')).is_none());
+    }
+}
+
+#[cfg(test)]
+mod password_input_tests {
+    use tokio::sync::mpsc::{channel, unbounded_channel};
+
+    use super::*;
+
+    fn scan(code: u8) -> Option<Scancode> {
+        Some(Scancode {
+            code,
+            extended: false,
+        })
+    }
+
+    fn key(keysym: Option<u32>, scancode: Option<Scancode>, down: bool) -> ServerEvent {
+        ServerEvent::Input(DesktopInput::Key {
+            keysym,
+            scancode,
+            down,
+        })
+    }
+
+    #[test]
+    fn scancodes_track_shift_caps_lock_and_keypad() {
+        let mut keyboard = PasswordKeyboard::default();
+        assert_eq!(
+            keyboard.action(None, scan(0x1e), true),
+            Some(PasswordAction::Character('a'))
+        );
+        assert_eq!(keyboard.action(None, scan(0x2a), true), None);
+        assert_eq!(
+            keyboard.action(None, scan(0x1e), true),
+            Some(PasswordAction::Character('A'))
+        );
+        assert_eq!(
+            keyboard.action(None, scan(0x02), true),
+            Some(PasswordAction::Character('!'))
+        );
+        assert_eq!(keyboard.action(None, scan(0x2a), false), None);
+        assert_eq!(keyboard.action(None, scan(0x3a), true), None);
+        assert_eq!(
+            keyboard.action(None, scan(0x1e), true),
+            Some(PasswordAction::Character('A'))
+        );
+        assert_eq!(keyboard.action(None, scan(0x3a), false), None);
+        assert_eq!(keyboard.action(None, scan(0x3a), true), None);
+        assert_eq!(
+            keyboard.action(None, scan(0x52), true),
+            Some(PasswordAction::Character('0'))
+        );
+    }
+
+    #[test]
+    fn releasing_one_shift_keeps_the_other_shift_active() {
+        let mut keyboard = PasswordKeyboard::default();
+        assert_eq!(keyboard.action(None, scan(0x2a), true), None);
+        assert_eq!(keyboard.action(None, scan(0x36), true), None);
+        assert_eq!(keyboard.action(None, scan(0x2a), false), None);
+        assert_eq!(
+            keyboard.action(None, scan(0x1e), true),
+            Some(PasswordAction::Character('A'))
+        );
+        assert_eq!(keyboard.action(None, scan(0x36), false), None);
+        assert_eq!(
+            keyboard.action(None, scan(0x1e), true),
+            Some(PasswordAction::Character('a'))
+        );
+    }
+
+    #[test]
+    fn unicode_input_preserves_the_viewers_layout() {
+        let mut keyboard = PasswordKeyboard::default();
+        assert_eq!(
+            keyboard.action(Some(u32::from('é')), None, true),
+            Some(PasswordAction::Character('é'))
+        );
+        assert_eq!(
+            keyboard.action(Some(0x08), None, true),
+            Some(PasswordAction::Backspace)
+        );
+        assert_eq!(
+            keyboard.action(Some(0x0d), None, true),
+            Some(PasswordAction::Submit)
+        );
+        assert_eq!(
+            keyboard.action(Some(0x1b), None, true),
+            Some(PasswordAction::Cancel)
+        );
+        assert_eq!(keyboard.action(Some(u32::from('x')), None, false), None);
+    }
+
+    #[tokio::test]
+    async fn the_password_prompt_returns_the_entered_password() {
+        let (tx, mut events) = unbounded_channel();
+        let (viewer_tx, _viewer_rx) = channel(16);
+        let mut screen = ui::Screen::default();
+        tx.send(key(Some(u32::from('s')), None, true)).unwrap();
+        tx.send(key(Some(u32::from('é')), None, true)).unwrap();
+        tx.send(key(Some(0x08), None, true)).unwrap();
+        tx.send(key(Some(u32::from('x')), None, true)).unwrap();
+        tx.send(key(Some(0x0d), None, true)).unwrap();
+
+        let password = run_password_screen(&mut events, &viewer_tx, &mut screen)
+            .await
+            .unwrap();
+        assert_eq!(password.as_deref(), Some("sx"));
+    }
+
+    #[tokio::test]
+    async fn escape_cancels_the_password_prompt() {
+        let (tx, mut events) = unbounded_channel();
+        let (viewer_tx, _viewer_rx) = channel(16);
+        let mut screen = ui::Screen::default();
+        tx.send(key(Some(0x1b), None, true)).unwrap();
+        assert_eq!(
+            run_password_screen(&mut events, &viewer_tx, &mut screen)
+                .await
+                .unwrap(),
+            None
+        );
     }
 }

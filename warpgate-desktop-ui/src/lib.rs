@@ -75,6 +75,9 @@ pub enum AuthPrompt {
     Otp {
         entered: String,
     },
+    Password {
+        entered: String,
+    },
 }
 
 pub fn render_authentication(screen: Screen, tick: u64, prompt: &AuthPrompt) -> Vec<u8> {
@@ -106,6 +109,21 @@ pub fn render_authentication(screen: Screen, tick: u64, prompt: &AuthPrompt) -> 
                 slots: OTP_DIGITS,
             }),
         ),
+        AuthPrompt::Password { entered } => {
+            // A fixed-width, masked field neither renders the password nor leaks its length
+            // beyond the width of the field itself.
+            let slots = usize::from(screen.width.saturating_sub(20) / 38).clamp(1, 16);
+            let masked = "*".repeat(entered.chars().count().min(slots));
+            render(
+                screen,
+                tick,
+                "Warpgate password:\nPress Enter to submit",
+                Some(CharBoxes {
+                    text: &masked,
+                    slots,
+                }),
+            )
+        }
     }
 }
 
