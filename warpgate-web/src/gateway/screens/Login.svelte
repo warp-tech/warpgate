@@ -60,6 +60,12 @@
     import { onControlPlane } from 'common/controlPlane'
     import { stringifyError } from 'common/errors'
     import { navigateToExternalUrl, routeQueryParams } from 'common/helpers'
+    import {
+        destinationFor,
+        homeFor,
+        isFrontDoor,
+        PORTAL_HOME,
+    } from 'common/landing'
     import Loadable from 'common/Loadable.svelte'
     import {
         ApiAuthState,
@@ -160,15 +166,19 @@
     // subdomain) finishes on the control plane, so the session cookie is set
     // where the admin UI and portal will look for it.
     function success() {
+        const info = get(serverInfo)
         const next = nextURL ? sanitizeRedirect(nextURL) : undefined
-        const target = onControlPlane(
-            get(serverInfo),
-            new URL(next ?? '/@warpgate#/', location.origin),
-        )
-        if (next || new URL(target).origin !== location.origin) {
-            location.assign(target)
-        } else {
+        const destination = next ? destinationFor(next, info) : undefined
+        const path = destination ?? homeFor(info)
+        const target = onControlPlane(info, new URL(path, location.origin))
+        if (
+            path === PORTAL_HOME &&
+            new URL(target).origin === location.origin
+        ) {
+            // Already in the portal: no reload needed.
             replace('/')
+        } else {
+            location.assign(target)
         }
     }
 
@@ -242,7 +252,13 @@
     async function startSSO(provider: SsoProviderDescription) {
         busy = true
         try {
-            const p = await api.startSso({ name: provider.name, next: nextURL })
+            // Without a `next` the provider brings the user back here, and
+            // success() picks the landing page for who they turn out to be.
+            const next =
+                nextURL && !isFrontDoor(nextURL, get(serverInfo))
+                    ? nextURL
+                    : undefined
+            const p = await api.startSso({ name: provider.name, next })
             navigateToExternalUrl(p.url)
         } catch (err) {
             error = await stringifyError(err)

@@ -4,6 +4,7 @@
      * Admin shell.
      */
     import Brand from 'common/Brand.svelte'
+    import { canAccessAdmin, PORTAL_HOME } from 'common/landing'
     import Loadable from 'common/Loadable.svelte'
     import RequestsButton from 'common/RequestsButton.svelte'
     import ThemeSwitcher from 'common/ThemeSwitcher.svelte'
@@ -20,7 +21,7 @@
     import Callout from 'ui/Callout.svelte'
     import AnalyticsConsentModal from './AnalyticsConsentModal.svelte'
     import { crumbsFor } from './crumbs'
-    import { ADMIN_PERMISSIONS, adminPermissions } from './lib/store'
+    import { adminPermissions } from './lib/store'
 
     let showAnalyticsModal = $state(false)
     $effect(() => {
@@ -38,16 +39,17 @@
     // is not something this redesign changes.
     async function init() {
         await reloadServerInfo()
-        const permissions = get(serverInfo)?.adminPermissions
-        if (
-            !get(serverInfo)?.username ||
-            !permissions ||
-            !ADMIN_PERMISSIONS.some(p => permissions[p.key])
-        ) {
+        if (!get(serverInfo)?.username) {
             const next = location.pathname + location.hash
             location.assign(
                 `/@warpgate#/login?next=${encodeURIComponent(next)}`,
             )
+            await new Promise(() => undefined)
+        }
+        // Signed in but not an administrator: asking them to sign in again
+        // would only lead back here. `replace`, so Back does not either.
+        if (!canAccessAdmin(get(serverInfo))) {
+            location.replace(PORTAL_HOME)
             await new Promise(() => undefined)
         }
         if (get(serverInfo)?.needsMfaSetup) {
