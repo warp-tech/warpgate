@@ -8,7 +8,6 @@ publish = false
 [dependencies]
 
 anyhow.workspace = true
-argon2.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 # Time zones for access policies: chrono-tz carries the IANA database in the binary, so
@@ -19,17 +18,13 @@ data-encoding.workspace = true
 enum_dispatch.workspace = true
 futures.workspace = true
 governor.workspace = true
-humantime-serde = { version = "1.1", default-features = false }
 ipnet.workspace = true
-ldap3.workspace = true
 packet = { version = "0.1", default-features = false }
 percent-encoding = { version = "2.1", default-features = false, features = ["alloc"] }
 png = "0.18"
 poem.workspace = true
 poem-openapi.workspace = true
 rand.workspace = true
-rand_chacha.workspace = true
-rand_core.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 russh.workspace = true
 rustls.workspace = true
@@ -40,7 +35,6 @@ thiserror.workspace = true
 time = { workspace = true, features = ["formatting", "local-offset"] }
 tokio.workspace = true
 tokio-util.workspace = true
-totp-rs = { version = "5.0", features = ["otpauth"], default-features = false }
 tracing.workspace = true
 tracing-core = { version = "0.1", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false }
@@ -60,7 +54,6 @@ warpgate-resources = { path = "../warpgate-resources" }
 warpgate-secrets-vault = { path = "../warpgate-secrets-vault" }
 warpgate-sso = { path = "../warpgate-sso", default-features = false }
 warpgate-tls = { path = "../warpgate-tls" }
-webpki = { version = "0.22", default-features = false }
 zune-jpeg.workspace = true
 # Wipes a domain password typed for one connection when it is dropped (domain_account).
 zeroize = "1.5"

@@ -7,7 +7,6 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
-async-trait.workspace = true
 bytes.workspace = true
 flate2 = { version = "1", features = ["rust_backend"], default-features = false }
 futures.workspace = true
@@ -17,19 +16,15 @@ rsa = { version = "0.10", default-features = false, features = [
     "std",
     "encoding",
 ] }
-rustls.workspace = true
 sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 thiserror.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
 tracing.workspace = true
 url.workspace = true
-uuid.workspace = true
 warpgate-aws = { path = "../warpgate-aws", default-features = false }
 warpgate-common = { path = "../warpgate-common", default-features = false }
 warpgate-common-http = { path = "../warpgate-common-http", default-features = false }
 warpgate-core = { path = "../warpgate-core", default-features = false }
 warpgate-database-protocols = { path = "../warpgate-database-protocols", default-features = false }
 warpgate-tls = { path = "../warpgate-tls", default-features = false }
-webpki = { version = "0.22", default-features = false }

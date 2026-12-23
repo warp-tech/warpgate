@@ -7,8 +7,6 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
-async-trait.workspace = true
-bytes.workspace = true
 clap = { version = "4.0", features = [
     "derive",
     "env",
@@ -17,11 +15,9 @@ clap = { version = "4.0", features = [
     "usage",
 ], default-features = false }
 console = { version = "0.16", default-features = false }
-data-encoding.workspace = true
 dialoguer.workspace = true
 dotenv = "0.15.0"
 dunce = "1.0"
-enum_dispatch.workspace = true
 futures.workspace = true
 humantime = { version = "2.1", default-features = false }
 notify = { version = "8.0", default-features = false, features = [
@@ -31,7 +27,6 @@ rand.workspace = true
 rcgen.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 rustls.workspace = true
-schemars.workspace = true
 sea-orm.workspace = true
 serde.workspace = true
 serde_ignored = "0.1"
@@ -50,8 +45,6 @@ tracing-subscriber = { version = "0.3", features = [
     "local-time",
 ], default-features = false }
 uuid = { version = "1.23", default-features = false }
-warpgate-admin = { path = "../warpgate-admin" }
-warpgate-ca = { path = "../warpgate-ca" }
 warpgate-common = { path = "../warpgate-common" }
 warpgate-core = { path = "../warpgate-core" }
 warpgate-db-entities = { path = "../warpgate-db-entities" }

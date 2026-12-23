@@ -7,7 +7,6 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
-async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true
 humantime = { version = "2.1", default-features = false }
@@ -21,15 +20,11 @@ rsasl = { version = "2.3", default-features = false, features = [
     "std",
     "provider",
 ] }
-rustls.workspace = true
-rustls-native-certs = { version = "0.8", default-features = false }
 socket2 = { version = "0.6", features = ["all"], default-features = false }
 thiserror.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
 tracing.workspace = true
 url.workspace = true
-uuid.workspace = true
 warpgate-aws = { path = "../warpgate-aws", default-features = false }
 warpgate-common = { path = "../warpgate-common", default-features = false }
 warpgate-common-http = { path = "../warpgate-common-http", default-features = false }

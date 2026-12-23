@@ -7,7 +7,6 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
-async-trait.workspace = true
 base64 = { version = "0.23", default-features = false }
 bytes.workspace = true
 flate2 = { version = "1", features = ["rust_backend"], default-features = false }
@@ -17,17 +16,14 @@ futures.workspace = true
 # stop, which refused_streams_are_still_resent catches.
 h2 = { version = "0.4", default-features = false }
 http.workspace = true
-md5 = { version = "0.8", default-features = false }
 percent-encoding = { version = "2.1", default-features = false }
 poem.workspace = true
-poem-openapi.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 reqwest-websocket.workspace = true
 rustls.workspace = true
 sea-orm.workspace = true
 serde = { version = "1.0", features = ["derive"], default-features = false }
 serde_json.workspace = true
-thiserror.workspace = true
 time = { workspace = true, features = ["serde-well-known"] }
 tokio.workspace = true
 tokio-rustls = { version = "0.26", default-features = false }

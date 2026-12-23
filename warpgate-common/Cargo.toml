@@ -32,14 +32,11 @@ poem-openapi.workspace = true
 ppp.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
-rand_core.workspace = true
 rcgen.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 reqwest-websocket.workspace = true
 russh.workspace = true
 rustls.workspace = true
-rustls-native-certs = { version = "0.8", default-features = false }
-rustls-pki-types.workspace = true
 schemars.workspace = true
 sea-orm = { workspace = true, features = ["with-json"] }
 serde.workspace = true
@@ -50,20 +47,16 @@ strum = { version = "0.28", features = ["derive"] }
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
 tokio-stream.workspace = true
 tokio-tungstenite.workspace = true
 totp-rs = { version = "5.0", features = ["otpauth"], default-features = false }
 tracing.workspace = true
-tracing-core = { version = "0.1", default-features = false }
 url.workspace = true
 uuid.workspace = true
 warpgate-ca = { path = "../warpgate-ca" }
 warpgate-ldap = { path = "../warpgate-ldap" }
 warpgate-sso = { path = "../warpgate-sso" }
 warpgate-tls = { path = "../warpgate-tls" }
-webpki = { version = "0.22", default-features = false }
-x509-parser = { version = "0.18.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["resource", "user"] }
