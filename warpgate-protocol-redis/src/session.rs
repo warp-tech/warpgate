@@ -10,7 +10,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 use tokio::time;
 use tokio_util::codec::Framed;
-use tracing::{debug, error, info, info_span, warn};
+use tracing::{Instrument, debug, error, info, info_span, warn};
 use url::Url;
 use warpgate_common::auth::AuthSelector;
 use warpgate_common::{Protocol, Secret, TargetRedisOptions, UserSessionId};
@@ -32,6 +32,12 @@ pub struct RedisSession<S: AsyncRead + AsyncWrite + Send + Unpin> {
     /// Set when the client authenticated via `HELLO` rather than plain `AUTH`,
     /// so the success reply can echo the RESP3 handshake it expects.
     hello_version: Option<RespVersion>,
+    /// `SETNAME` from the client's `HELLO`, replayed to the target.
+    hello_setname: Option<String>,
+    /// The authentication reply is held back until the target connection is
+    /// up, so a failure to reach the target is reported on `AUTH`/`HELLO`
+    /// itself instead of on the client's next command.
+    auth_ok: Option<AuthOkPermit>,
     server_handle: Arc<Mutex<WarpgateServerHandle>>,
     id: UserSessionId,
     services: Services,
@@ -50,15 +56,10 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> DbAuthTransport for RedisSession<
         Ok(self.pending_password.take())
     }
 
-    async fn send_auth_ok(&mut self, _permit: AuthOkPermit) -> Result<(), RedisError> {
-        let reply = match self.hello_version.clone() {
-            Some(version) => hello_reply_frame(version),
-            None => BytesFrame::SimpleString {
-                data: Bytes::from_static(b"OK"),
-                attributes: None,
-            },
-        };
-        self.framed.send(reply).await?;
+    /// Deferred: the reply is sent by [`RedisSession::run_authorized_inner`]
+    /// once the target connection succeeded.
+    async fn send_auth_ok(&mut self, permit: AuthOkPermit) -> Result<(), RedisError> {
+        self.auth_ok = Some(permit);
         Ok(())
     }
 
@@ -96,6 +97,8 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> RedisSession<S> {
             username: None,
             pending_password: None,
             hello_version: None,
+            hello_setname: None,
+            auth_ok: None,
             server_handle,
             id,
             services,
@@ -136,10 +139,16 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> RedisSession<S> {
                 return Ok(());
             };
 
-            if let BytesFrame::Hello { version, auth, .. } = &frame {
+            if let BytesFrame::Hello {
+                version,
+                auth,
+                setname,
+            } = &frame
+            {
                 match auth {
                     Some((username, password)) => {
                         self.hello_version = Some(version.clone());
+                        self.hello_setname = setname.as_ref().map(|s| s.to_string());
                         let selector = username.to_string();
                         let password = Secret::from(password.to_string());
                         return self.authenticate(selector, password).await;
@@ -164,8 +173,9 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> RedisSession<S> {
 
             if command.eq_ignore_ascii_case(b"HELLO") {
                 match parse_hello(&args) {
-                    Ok(Some((username, password, version))) => {
+                    Ok(Some((username, password, version, setname))) => {
                         self.hello_version = Some(version);
+                        self.hello_setname = setname;
                         return self.authenticate(username, password).await;
                     }
                     Ok(None) => {
@@ -242,7 +252,15 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> RedisSession<S> {
             .register_approved_target_session(approved)
             .await?;
 
-        self.run_authorized_inner(admitted).await
+        // The session span is opened before the client authenticates, so the
+        // user and target are carried by a child span: every line logged from
+        // here on (stdout, admin log view, database log table) names them.
+        let span = info_span!(
+            "Redis",
+            session_username = %admitted.user_info().username,
+            target = %admitted.target().name,
+        );
+        self.run_authorized_inner(admitted).instrument(span).await
     }
 
     async fn run_authorized_inner(
@@ -250,7 +268,13 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> RedisSession<S> {
         admitted: AdmittedTarget<TargetRedisOptions>,
     ) -> Result<(), RedisError> {
         let options = admitted.specific_target().options().clone();
-        let mut client = match RedisClient::connect(&options, &*self.services.secret_backends).await
+        let mut client = match RedisClient::connect(
+            &options,
+            &*self.services.secret_backends,
+            self.hello_version.clone(),
+            self.hello_setname.as_deref(),
+        )
+        .await
         {
             Err(error) => {
                 self.send_error("ERR Warpgate target connection failed")
@@ -259,6 +283,18 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> RedisSession<S> {
             }
             x => x,
         }?;
+
+        if self.auth_ok.take().is_some() {
+            let reply = match (client.take_hello_reply(), self.hello_version.clone()) {
+                (Some(reply), _) => reply,
+                (None, Some(version)) => hello_reply_frame(version),
+                (None, None) => BytesFrame::SimpleString {
+                    data: Bytes::from_static(b"OK"),
+                    attributes: None,
+                },
+            };
+            self.framed.send(reply).await?;
+        }
 
         let idle_timeout = match parse_idle_timeout(options.idle_timeout.as_deref()) {
             IdlePolicy::Disabled => None,
@@ -358,7 +394,9 @@ fn frame_as_command(frame: &BytesFrame) -> Option<Vec<Bytes>> {
 /// Parses `HELLO [protover [AUTH username password] [SETNAME name]]` sent as
 /// a normal command array. `Ok(None)` means no inline `AUTH` clause was
 /// given - the caller should ask the client to retry with one.
-fn parse_hello(args: &[Bytes]) -> Result<Option<(String, Secret<String>, RespVersion)>, String> {
+type HelloAuth = (String, Secret<String>, RespVersion, Option<String>);
+
+fn parse_hello(args: &[Bytes]) -> Result<Option<HelloAuth>, String> {
     let version = match args.get(1).map(Bytes::as_ref) {
         None => return Ok(None),
         Some(b"2") => RespVersion::RESP2,
@@ -367,6 +405,7 @@ fn parse_hello(args: &[Bytes]) -> Result<Option<(String, Secret<String>, RespVer
     };
 
     let mut auth = None;
+    let mut setname = None;
     let mut i = 2;
     while let Some(keyword) = args.get(i) {
         if keyword.eq_ignore_ascii_case(b"AUTH") {
@@ -379,16 +418,17 @@ fn parse_hello(args: &[Bytes]) -> Result<Option<(String, Secret<String>, RespVer
             auth = Some((username, password));
             i += 3;
         } else if keyword.eq_ignore_ascii_case(b"SETNAME") {
-            if args.get(i + 1).is_none() {
+            let Some(name) = args.get(i + 1) else {
                 return Err("ERR syntax error in HELLO".to_string());
-            }
+            };
+            setname = Some(String::from_utf8_lossy(name).into_owned());
             i += 2;
         } else {
             return Err("ERR syntax error in HELLO".to_string());
         }
     }
 
-    Ok(auth.map(|(username, password)| (username, password, version)))
+    Ok(auth.map(|(username, password)| (username, password, version, setname)))
 }
 
 fn str_frame(s: &str) -> BytesFrame {
@@ -398,6 +438,8 @@ fn str_frame(s: &str) -> BytesFrame {
     }
 }
 
+/// Stand-in `HELLO` reply for a target that doesn't support `HELLO` (older
+/// than Redis 6). Targets that do answer it have their own reply forwarded.
 fn hello_reply_frame(version: RespVersion) -> BytesFrame {
     let proto: i64 = match version {
         RespVersion::RESP2 => 2,
