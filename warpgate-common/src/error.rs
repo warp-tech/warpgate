@@ -63,6 +63,10 @@ pub enum WarpgateError {
     UserSessionAlreadyAttributed,
     #[error("user session is no longer open")]
     UserSessionEnded,
+    #[error(
+        "an administrator terminated your session on this target; sign out and sign in again to reconnect"
+    )]
+    TargetSessionTerminated,
     #[error(transparent)]
     Anyhow(#[from] anyhow::Error),
     #[error(transparent)]
@@ -148,6 +152,7 @@ impl UserFacingReason for WarpgateError {
             | Self::AccessPolicyDenied(_)
             | Self::UserSessionAlreadyAttributed
             | Self::UserSessionEnded
+            | Self::TargetSessionTerminated
             | Self::NoAdminAccess
             | Self::NoAdminPermission(_)
             | Self::TargetUserOutranksAdmin
@@ -253,9 +258,9 @@ impl ResponseError for WarpgateError {
                 poem::http::StatusCode::FORBIDDEN
             }
             Self::SessionLimitReached => poem::http::StatusCode::TOO_MANY_REQUESTS,
-            Self::SessionNotApproved | Self::AccessPolicyDenied(_) => {
-                poem::http::StatusCode::FORBIDDEN
-            }
+            Self::SessionNotApproved
+            | Self::AccessPolicyDenied(_)
+            | Self::TargetSessionTerminated => poem::http::StatusCode::FORBIDDEN,
             Self::ClusterPeerUnreachable(_) => poem::http::StatusCode::BAD_GATEWAY,
             _ => poem::http::StatusCode::INTERNAL_SERVER_ERROR,
         }

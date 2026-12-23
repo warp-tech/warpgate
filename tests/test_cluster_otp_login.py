@@ -8,6 +8,7 @@ import requests
 
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager
+from .test_cluster_failover import _db
 from .test_http_common import echo_server_port  # noqa: F401
 from .util import proxy_protocol_relay, wait_port
 
@@ -118,11 +119,16 @@ class Test:
         )
         assert response.status_code // 100 != 2
 
+        # A sign-in in progress is not a session on a target, so it is not
+        # listed. Its row is read from the database.
         with admin_client(url_a) as api:
-            sessions = api.get_sessions().items
-            assert len(sessions) == 1
-            if proxy_protocol:
-                assert sessions[0].remote_address.startswith("203.0.113.10:")
+            assert not api.get_sessions().items
+
+        with _db(node_a.config_path) as db:
+            rows = db.execute("SELECT remote_address FROM user_sessions").fetchall()
+        assert len(rows) == 1
+        if proxy_protocol:
+            assert rows[0][0].startswith("203.0.113.10:")
 
         # OTP step on node B: forwarded to A, so it must succeed.
         response = session.post(

@@ -119,7 +119,7 @@
 
     async function closeAllSessions() {
         await api.closeAllSessions()
-        toast.success('All sessions closed')
+        toast.success('All sessions terminated')
         await reloadCount()
     }
 
@@ -292,7 +292,8 @@
 >
     <p>
         This disconnects every active session immediately. Recordings already
-        written are kept.
+        written are kept. People signed in to the web interface, you included,
+        stay signed in and lose only their access to HTTP targets.
     </p>
 </ConfirmDialog>
 

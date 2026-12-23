@@ -72,6 +72,11 @@ impl Services {
     pub async fn close_sessions(&self, scope: SessionsFilter) -> Result<(), WarpgateError> {
         scope.revoke(&self.db).await?;
         self.close_everywhere(&scope).await;
+        // No session is torn down to announce this itself.
+        if matches!(scope, SessionsFilter::TargetAccess { .. }) {
+            self.cluster
+                .notify_global(ClusterNotification::SessionsChanged);
+        }
         Ok(())
     }
 

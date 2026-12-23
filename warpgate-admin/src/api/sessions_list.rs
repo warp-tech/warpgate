@@ -1,6 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use poem::session::Session;
 use poem::web::Data;
 use poem::web::websocket::WebSocket;
 use poem::{IntoResponse, handler};
@@ -10,12 +9,14 @@ use poem_openapi::{ApiResponse, OpenApi};
 use sea_orm::prelude::Expr;
 use sea_orm::sea_query::{ExprTrait, Func, SelectStatement};
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Select,
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect, Select,
 };
 use time::OffsetDateTime;
 use warpgate_common::auth::ApprovalKind;
-use warpgate_common::{AdminPermission, TargetSessionId, UserSessionId, WarpgateError};
+use warpgate_common::{
+    AdminPermission, NodeId, Protocol, TargetSessionId, UserSessionId, WarpgateError,
+};
 use warpgate_common_http::AuthenticatedRequestContext;
 use warpgate_core::cluster::{ClusterNotification, refresh_notification_stream};
 use warpgate_core::{
@@ -23,6 +24,7 @@ use warpgate_core::{
     TargetSessionSnapshot, UserSessionSnapshot,
 };
 use warpgate_db_entities::Recording::{self, RecordingKind};
+use warpgate_db_entities::SessionApprovalRequest::ApprovalRequestStatus;
 use warpgate_db_entities::{Node, SessionApprovalRequest, Target, TargetSession, UserSession};
 
 use super::AdminContext;
@@ -107,20 +109,72 @@ impl Api {
     async fn api_close_all_sessions(
         &self,
         admin: AdminContext,
-        session: &Session,
     ) -> poem::Result<CloseAllSessionsResponse> {
         admin.require(AdminPermission::SessionsTerminate)?;
 
-        admin
-            .services()
-            .close_sessions(SessionsFilter::All)
+        let open = UserSession::Entity::find()
+            .filter(UserSession::Column::Ended.is_null())
+            .all(&admin.services().db)
             .await
-            .map_err(poem::error::InternalServerError)?;
+            .map_err(WarpgateError::from)?;
 
-        session.purge();
+        // Web sign-ins keep their login and only lose their target access, the
+        // caller's own included. Everything else is a connection and ends.
+        let (sign_ins, connections): (Vec<_>, Vec<_>) = open
+            .into_iter()
+            .partition(|session| is_web_sign_in(&session.protocol, session.node_id));
+
+        for scope in [
+            SessionsFilter::Sessions {
+                ids: connections.into_iter().map(|session| session.id).collect(),
+            },
+            SessionsFilter::TargetAccess {
+                ids: sign_ins.into_iter().map(|session| session.id).collect(),
+            },
+        ] {
+            admin
+                .services()
+                .close_sessions(scope)
+                .await
+                .map_err(poem::error::InternalServerError)?;
+        }
 
         Ok(CloseAllSessionsResponse::Ok)
     }
+}
+
+/// Whether a user session is someone signed in to the web interface, not a
+/// connection: HTTP, and backed by a browser cookie rather than owned by a node
+/// (a header ticket's session is).
+pub(super) fn is_web_sign_in(protocol: &str, node_id: Option<NodeId>) -> bool {
+    node_id.is_none() && protocol == Protocol::Http.to_string()
+}
+
+/// The user sessions that are sessions on targets, which is what is listed and
+/// terminated. A web sign-in is a user session too, but counts only once it has
+/// reached a target or is waiting for approval to. With `active_only` that
+/// access, or that wait, must still be open.
+pub(super) fn listed_as_session(active_only: bool) -> Condition {
+    let mut accessed = sea_orm::sea_query::Query::select();
+    accessed
+        .column(TargetSession::Column::UserSessionId)
+        .from(TargetSession::Entity);
+
+    let mut asked = sea_orm::sea_query::Query::select();
+    asked
+        .column(SessionApprovalRequest::Column::SessionId)
+        .from(SessionApprovalRequest::Entity)
+        .and_where(SessionApprovalRequest::Column::Kind.eq(ApprovalKind::Admin));
+
+    if active_only {
+        accessed.and_where(TargetSession::Column::Ended.is_null());
+        asked.and_where(SessionApprovalRequest::Column::Status.eq(ApprovalRequestStatus::Pending));
+    }
+
+    Condition::any()
+        .add(UserSession::Column::Protocol.ne(Protocol::Http.to_string()))
+        .add(UserSession::Column::Id.in_subquery(accessed.to_owned()))
+        .add(UserSession::Column::Id.in_subquery(asked.to_owned()))
 }
 
 /// The session list's query: newest first, narrowed by the list's filters.
@@ -132,6 +186,7 @@ fn sessions_query(
 ) -> Select<UserSession::Entity> {
     // sort by both as a sorting tiebreaker
     let mut q = UserSession::Entity::find()
+        .filter(listed_as_session(active_only))
         .order_by_desc(UserSession::Column::Started)
         .order_by_desc(UserSession::Column::Id);
 
@@ -381,8 +436,12 @@ pub(super) async fn user_session_snapshots(
     };
 
     let mut approvals_by_session: HashMap<_, Vec<_>> = HashMap::new();
+    let mut waiting = HashSet::new();
     for approval in approvals {
         let parent_id = approval.session_id;
+        if approval.status == ApprovalRequestStatus::Pending {
+            waiting.insert(parent_id);
+        }
         let target = approval.target.clone();
         let mut snapshot: SessionApprovalRequestSnapshot = approval.into();
         if let Some(target) = approval_targets.get(&target) {
@@ -411,6 +470,19 @@ pub(super) async fn user_session_snapshots(
             let mut snapshot: UserSessionSnapshot = parent.into();
             snapshot.node_hostname = snapshot.node_id.and_then(|id| node_names.get(&id).cloned());
             snapshot.target_sessions = targets_by_parent.remove(&snapshot.id).unwrap_or_default();
+            // A web sign-in outlives its target sessions. As a session it is
+            // over once all of those are.
+            if snapshot.ended.is_none()
+                && is_web_sign_in(&snapshot.protocol, snapshot.node_id)
+                && !waiting.contains(&snapshot.id)
+            {
+                snapshot.ended = snapshot
+                    .target_sessions
+                    .iter()
+                    .map(|target| target.ended)
+                    .collect::<Option<Vec<_>>>()
+                    .and_then(|ends| ends.into_iter().max());
+            }
             snapshot.admin_approvals = approvals_by_session
                 .remove(&snapshot.id)
                 .unwrap_or_default();
@@ -736,5 +808,54 @@ mod tests {
         assert_eq!(found(&db, Some(true)).await, [recorded.id]);
         assert_eq!(found(&db, Some(false)).await, others);
         assert_eq!(found(&db, None).await, everyone);
+    }
+
+    #[tokio::test]
+    async fn a_web_sign_in_is_a_session_only_while_it_has_target_access() {
+        let db = database().await;
+        let connection = user_session(&db).await;
+        let mut sign_in: UserSession::ActiveModel = user_session(&db).await.into();
+        sign_in.protocol = Set(Protocol::Http.to_string());
+        let sign_in = sign_in.update(&db).await.unwrap();
+
+        let listed = async |active_only: bool| {
+            sessions_query(active_only, false, None, None)
+                .all(&db)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|session| session.id)
+                .collect::<HashSet<_>>()
+        };
+
+        // Signed in, no target reached.
+        assert_eq!(listed(false).await, HashSet::from([connection.id]));
+
+        target_session(&db, sign_in.id, None).await;
+        assert_eq!(
+            listed(true).await,
+            HashSet::from([connection.id, sign_in.id])
+        );
+
+        warpgate_core::user_sessions::end_target_access(&db, sign_in.id)
+            .await
+            .unwrap();
+        // Still signed in, but no longer a live session.
+        let row = UserSession::Entity::find_by_id(sign_in.id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.ended, None);
+        assert_eq!(listed(true).await, HashSet::from([connection.id]));
+        assert_eq!(
+            listed(false).await,
+            HashSet::from([connection.id, sign_in.id])
+        );
+        let snapshot = user_session_snapshots(&db, vec![row], &Recordings::Hidden)
+            .await
+            .unwrap()
+            .remove(0);
+        assert!(snapshot.ended.is_some());
     }
 }

@@ -127,6 +127,11 @@ pub async fn open_or_lookup(
         return Ok(TargetSessionOpenOutcome::Created(row));
     }
 
+    // Ended while its user session is still open: an administrator terminated it.
+    if row.ended.is_some() {
+        return Err(WarpgateError::TargetSessionTerminated);
+    }
+
     Ok(TargetSessionOpenOutcome::AlreadyExists(row))
 }
 
@@ -142,6 +147,28 @@ pub async fn is_open(
         .one(db)
         .await?
         .is_some())
+}
+
+/// Whether an administrator terminated this target session while the user
+/// session it belongs to is still open. It cannot be reopened in that session.
+pub async fn is_terminated(
+    db: &DatabaseConnection,
+    user_session_id: UserSessionId,
+    target_id: TargetId,
+) -> Result<bool, WarpgateError> {
+    let ended = Entity::find()
+        .filter(Column::UserSessionId.eq(user_session_id))
+        .filter(Column::TargetId.eq(target_id))
+        .filter(Column::Ended.is_not_null())
+        .one(db)
+        .await?;
+    if ended.is_none() {
+        return Ok(false);
+    }
+    Ok(super::UserSession::Entity::find_by_id(user_session_id)
+        .one(db)
+        .await?
+        .is_some_and(|parent| parent.ended.is_none()))
 }
 
 pub async fn open_user_sessions_admitted_by_tickets<C: ConnectionTrait>(

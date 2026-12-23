@@ -40,6 +40,7 @@
      * shows less.
      */
     import { api, type LogEntry, type UserSessionSnapshot } from 'admin/lib/api'
+    import { isWebSignIn } from 'common/protocols'
     import { stringifyError } from 'common/errors'
     import { onMount } from 'svelte'
     import { link, push } from 'svelte-spa-router'
@@ -367,6 +368,10 @@
             <strong class="wg-mono">{targetOf(t) ?? 'a target'}</strong>
             over {t.protocol} from {t.remoteAddress}. The connection drops
             immediately; any recording written so far is kept.
+            {#if isWebSignIn(t)}
+                They stay signed in to Warpgate, and can reach the target again
+                after signing out and back in.
+            {/if}
         </p>
     {/if}
 </ConfirmDialog>

@@ -4,6 +4,7 @@ use warpgate_core::SessionHandle;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionHandleCommand {
     Close,
+    DisconnectTargets,
 }
 
 pub struct HttpSessionHandle {
@@ -20,5 +21,9 @@ impl HttpSessionHandle {
 impl SessionHandle for HttpSessionHandle {
     fn close(&mut self) {
         let _ = self.sender.send(SessionHandleCommand::Close);
+    }
+
+    fn disconnect_targets(&mut self) {
+        let _ = self.sender.send(SessionHandleCommand::DisconnectTargets);
     }
 }

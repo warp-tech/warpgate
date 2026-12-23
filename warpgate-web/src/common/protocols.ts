@@ -326,6 +326,19 @@ export const PROTOCOL_PROPERTIES: Record<string, ProtocolProperties> = {
     RDP: { sessionsCanBeClosed: true, sessionsAreRecorded: true },
 }
 
+/**
+ * A user session that is someone's sign-in to the web interface, not a
+ * connection. It reaches HTTP targets through the same login, so terminating it
+ * ends that access and leaves the user signed in. An HTTP session with a node is
+ * a header ticket's, which is a connection like any other.
+ */
+export function isWebSignIn(session: {
+    protocol: string
+    nodeId?: string | null
+}): boolean {
+    return session.protocol === 'HTTP' && !session.nodeId
+}
+
 export type ProtocolID =
     | 'http'
     | 'ssh'

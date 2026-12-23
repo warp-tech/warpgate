@@ -108,6 +108,30 @@ pub async fn mark_ended_in_transaction(
         .exec(transaction)
         .await?;
 
+    end_children(transaction, parent).await
+}
+
+/// Ends the target sessions of a user session and leaves the user session open:
+/// for a web sign-in, whose target access can be terminated without signing the
+/// user out. The caller logs the result after the commit
+pub async fn end_target_sessions_in_transaction(
+    transaction: &DatabaseTransaction,
+    id: UserSessionId,
+) -> Result<EndedTargetSessions, WarpgateError> {
+    let Some(parent) = lock_for_update(transaction, id).await? else {
+        return Ok(EndedTargetSessions::none(id));
+    };
+    if parent.ended.is_some() {
+        return Ok(EndedTargetSessions::none(id));
+    }
+    end_children(transaction, parent).await
+}
+
+async fn end_children(
+    transaction: &DatabaseTransaction,
+    parent: Model,
+) -> Result<EndedTargetSessions, WarpgateError> {
+    let id = parent.id;
     let children = TargetSession::Entity::find()
         .filter(TargetSession::Column::UserSessionId.eq(id))
         .filter(TargetSession::Column::Ended.is_null())

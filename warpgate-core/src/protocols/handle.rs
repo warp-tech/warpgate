@@ -19,6 +19,10 @@ use crate::{ApprovedTarget, CachedParameter, State, TargetAuthorization, UserSes
 
 pub trait SessionHandle {
     fn close(&mut self);
+
+    /// Aborts what is being served to targets through this session without
+    /// ending it. Only a web sign-in can outlive its target sessions.
+    fn disconnect_targets(&mut self) {}
 }
 
 // Deliberately not Clone: `Drop` tears the session down, so a second copy
@@ -253,6 +257,11 @@ impl WarpgateServerHandle {
         let target = authorization.target();
         if TargetSession::is_open(&self.db, self.user_session_id, target.id).await? {
             return Ok(false);
+        }
+        // Refused here so that nobody is asked to approve a connection that
+        // cannot open.
+        if TargetSession::is_terminated(&self.db, self.user_session_id, target.id).await? {
+            return Err(WarpgateError::TargetSessionTerminated);
         }
         Ok(!matches!(
             crate::approvals::requirement_for(&self.db, authorization).await?,

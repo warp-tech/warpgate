@@ -39,7 +39,7 @@
     import UserBadge from 'admin/log-viewer/UserBadge.svelte'
     import { stringifyError } from 'common/errors'
     import OnboardingHint from 'common/OnboardingHint.svelte'
-    import { PROTOCOL_PROPERTIES } from 'common/protocols'
+    import { isWebSignIn, PROTOCOL_PROPERTIES } from 'common/protocols'
     import {
         canOpen,
         isReplayable,
@@ -87,7 +87,7 @@
             return
         }
         await api.closeSession(session)
-        toast.success('Session closed')
+        toast.success('Session terminated')
         await load()
     }
 
@@ -109,6 +109,16 @@
     const canClose = $derived.by(() => {
         const s = session
         if (!s || s.ended) {
+            return false
+        }
+        // A web sign-in with no target access open has nothing to terminate.
+        if (
+            isWebSignIn(s) &&
+            !s.targetSessions.some(t => !t.ended) &&
+            !s.adminApprovals.some(
+                a => a.status === ApprovalRequestStatus.Pending,
+            )
+        ) {
             return false
         }
         return !!PROTOCOL_PROPERTIES[s.protocol]?.sessionsCanBeClosed
@@ -187,7 +197,11 @@
     <div class="head">
         <div class="head-main">
             <div class="head-title">
-                <h1>{session.protocol} session</h1>
+                <h1>
+                    {isWebSignIn(session) && !session.targetSessions.length
+                        ? 'Web sign-in'
+                        : `${session.protocol} session`}
+                </h1>
                 {#if session.ended}
                     <StatusMarker kind="ended" label="Ended" />
                 {:else}
@@ -477,7 +491,7 @@
     {#if canClose}
         <div class="action-bar">
             <Button variant="destructive" onclick={() => (closeOpen = true)}>
-                Close session now
+                Terminate session
             </Button>
         </div>
     {/if}
@@ -485,14 +499,22 @@
 
 <ConfirmDialog
     bind:open={closeOpen}
-    title="Close this session?"
-    confirmLabel="Close session"
+    title="Terminate this session?"
+    confirmLabel="Terminate session"
     onconfirm={closeSession}
 >
-    <p>
-        This disconnects the user immediately. Recordings already written are
-        kept.
-    </p>
+    {#if session && isWebSignIn(session)}
+        <p>
+            This ends the user's access to the targets in this session
+            immediately. They stay signed in to Warpgate, and can reach these
+            targets again after signing out and back in.
+        </p>
+    {:else}
+        <p>
+            This disconnects the user immediately. Recordings already written
+            are kept.
+        </p>
+    {/if}
 </ConfirmDialog>
 
 <style>

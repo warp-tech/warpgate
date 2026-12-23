@@ -5,7 +5,9 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySe
 use tracing::error;
 use uuid::Uuid;
 use warpgate_common::{UserId, UserSessionId, WarpgateError};
-use warpgate_db_entities::UserSession::{EndedTargetSessions, mark_ended_in_transaction};
+use warpgate_db_entities::UserSession::{
+    EndedTargetSessions, end_target_sessions_in_transaction, mark_ended_in_transaction,
+};
 use warpgate_db_entities::{
     HttpSession, SessionApprovalRequest, TargetSession, UserSession, begin_write,
 };
@@ -54,6 +56,19 @@ pub async fn mark_ended_including_target_sessions(
 ) -> Result<(), WarpgateError> {
     let transaction = begin_write(db).await?;
     let ended = mark_ended_in_transaction(&transaction, id).await?;
+    transaction.commit().await?;
+    settle(ended, db).await;
+    Ok(())
+}
+
+/// Ends a user session's target sessions and keeps the user session, and with it
+/// a web sign-in, open.
+pub async fn end_target_access(
+    db: &DatabaseConnection,
+    id: UserSessionId,
+) -> Result<(), WarpgateError> {
+    let transaction = begin_write(db).await?;
+    let ended = end_target_sessions_in_transaction(&transaction, id).await?;
     transaction.commit().await?;
     settle(ended, db).await;
     Ok(())

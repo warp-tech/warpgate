@@ -206,7 +206,11 @@ impl State {
         for (id, state) in user_states {
             let state = state.lock().await;
             if scope.includes(id, state.user_info.as_ref().map(|user| user.id)) {
-                state.handle.close();
+                if matches!(scope, SessionsFilter::TargetAccess { .. }) {
+                    state.handle.disconnect_targets();
+                } else {
+                    state.handle.close();
+                }
             }
         }
     }
@@ -294,6 +298,13 @@ impl SharedSessionHandle {
             Err(error) => error!(%error, "Could not lock session close handle"),
         }
     }
+
+    pub fn disconnect_targets(&self) {
+        match self.inner.lock() {
+            Ok(mut handle) => handle.disconnect_targets(),
+            Err(error) => error!(%error, "Could not lock session close handle"),
+        }
+    }
 }
 
 pub struct UserSessionState {
@@ -315,15 +326,23 @@ pub struct UserSessionState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionsFilter {
-    Sessions { ids: Vec<UserSessionId> },
-    User { user_id: UserId },
+    Sessions {
+        ids: Vec<UserSessionId>,
+    },
+    User {
+        user_id: UserId,
+    },
     All,
+    /// The target sessions of these web sign-ins, which stay signed in.
+    TargetAccess {
+        ids: Vec<UserSessionId>,
+    },
 }
 
 impl SessionsFilter {
     fn includes(&self, id: UserSessionId, user_id: Option<UserId>) -> bool {
         match self {
-            Self::Sessions { ids } => ids.contains(&id),
+            Self::Sessions { ids } | Self::TargetAccess { ids } => ids.contains(&id),
             Self::User { user_id: target } => user_id == Some(*target),
             Self::All => true,
         }
@@ -331,7 +350,7 @@ impl SessionsFilter {
 
     fn condition(&self) -> Condition {
         match self {
-            Self::Sessions { ids } => {
+            Self::Sessions { ids } | Self::TargetAccess { ids } => {
                 Condition::all().add(UserSession::Column::Id.is_in(ids.iter().copied()))
             }
             Self::User { user_id } => {
@@ -342,6 +361,12 @@ impl SessionsFilter {
     }
 
     pub async fn revoke(&self, db: &DatabaseConnection) -> Result<(), WarpgateError> {
+        if let Self::TargetAccess { ids } = self {
+            for id in ids {
+                crate::user_sessions::end_target_access(db, *id).await?;
+            }
+            return Ok(());
+        }
         crate::user_sessions::revoke_open_matching(db, self.condition()).await?;
         Ok(())
     }

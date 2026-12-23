@@ -320,6 +320,13 @@ impl SessionStore {
                         info!(%id, "Removed HTTP session");
                         this.lock().await.remove_session_by_id(id);
                     }
+                    SessionHandleCommand::DisconnectTargets => {
+                        // The login stays; only what is in flight is aborted.
+                        if let Some(entry) = this.lock().await.sessions.get(&id) {
+                            let _ = entry.close_sender.send(());
+                        }
+                        info!(%id, "Disconnected the HTTP session from its targets");
+                    }
                 }
             }
         });
