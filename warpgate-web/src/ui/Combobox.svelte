@@ -397,7 +397,7 @@
         gap: var(--wg-space-xs);
         height: var(--wg-control-height);
         padding-right: var(--wg-space-sm);
-        background: var(--wg-surface-sunken);
+        background: var(--wg-field-bg);
         border: var(--wg-border-width) solid var(--wg-border-strong);
         border-radius: var(--wg-radius-control);
         transition:

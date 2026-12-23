@@ -441,6 +441,7 @@
         overflow-x: auto;
         border: var(--wg-border-width) solid var(--wg-border);
         border-radius: var(--wg-radius-panel);
+        background: var(--wg-sheet-bg);
     }
 
     .wg-table {
@@ -461,9 +462,10 @@
         white-space: nowrap;
         padding: 0 var(--wg-space-md);
         height: var(--wg-row-height);
-        background: var(--wg-surface-container);
+        background: var(--wg-table-head);
         border-bottom: var(--wg-border-width) solid var(--wg-border);
         font: var(--wg-text-label-md);
+        font-weight: 600;
         color: var(--wg-text-muted);
     }
 

@@ -251,6 +251,9 @@
             asyncComponent: () =>
                 import('./config/secret-backends/SecretBackends.svelte'),
         }),
+        '*': wrap({
+            asyncComponent: () => import('common/NotFound.svelte'),
+        }),
     }
 
     const path = $derived(router.location)

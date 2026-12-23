@@ -107,6 +107,33 @@
      * Semantic aliases — what components actually reference
      * --------------------------------------------------------------- */
 
+    /*
+     * Ink: the navy of the navigation and the Overview's live board, the same
+     * in both themes. An element with `.wg-ink` takes the palette below.
+     */
+    --wg-ink: #141c3d;
+    /* The solid fill of the current page in the navigation, on ink. */
+    --wg-ink-current: #3148d6;
+
+    /*
+     * One colour a protocol, like the cables on a patch panel. The order is
+     * the order they are drawn in, checked for colour-vision separation; a
+     * protocol is always named beside its colour.
+     */
+    --wg-proto-ssh: #9b7bff;
+    --wg-proto-rdp: #1fa9c9;
+    --wg-proto-mysql: #e0781f;
+    --wg-proto-postgres: #4f8fea;
+    --wg-proto-http: #45a845;
+    --wg-proto-kubernetes: #e0609f;
+    --wg-proto-vnc: #9c9f1a;
+    /* Drawn on a solid protocol colour. */
+    --wg-proto-on: #0f141b;
+
+    --wg-field-bg: var(--wg-surface-sunken);
+    --wg-sheet-bg: transparent;
+    --wg-table-head: var(--wg-surface-container);
+
     /* Recessed tier: terminals, keystroke logs, payload dumps, code blocks */
     --wg-surface-sunken: var(--wg-surface-container-lowest);
 
@@ -212,7 +239,7 @@
 
     --wg-radius-control: var(--wg-radius-md); /* buttons, inputs, filter bars */
     --wg-radius-badge: var(--wg-radius); /* badges, tags, metadata chips */
-    --wg-radius-panel: var(--wg-radius); /* panels, flyouts, cards, modals */
+    --wg-radius-panel: 0.625rem; /* panels, flyouts, cards, modals */
     --wg-radius-table: 0; /* tables, rows, sunken code boxes */
 
     /* ---------------------------------------------------------------
@@ -266,35 +293,34 @@
 }
 
 /*
- * Light — derived from the dark palette's M3 tonal ramps by re-rendering each
- * role at the L* its light-scheme tone specifies (see IMPLEMENTATION-NOTES.md
- * D3). Marked provisional. The derived containers land on the frontmatter's
- * own *-fixed values (#d6e3ff, #ffddb5, #86f9b8), which is the check that the
- * derivation follows the same ramps.
+ * Light — a tinted canvas with white panels on it, so that what is content
+ * stands above what is page, and cobalt for actions. Accents other than the
+ * primary keep the tones derived from the dark palette's ramps. The two
+ * blocks below must stay identical.
  */
 @media (prefers-color-scheme: light) {
     :root:not([data-wg-theme="dark"]) {
         color-scheme: light;
 
         --wg-surface-container-lowest: #ffffff;
-        --wg-surface: #f6f8fc;
-        --wg-surface-dim: #ebeff5;
-        --wg-surface-container-low: #f0f3f8;
-        --wg-surface-container: #e9eef5;
-        --wg-surface-container-high: #e2e8f0;
-        --wg-surface-container-highest: #dbe2eb;
-        --wg-surface-bright: #f6f8fc;
-        --wg-surface-variant: #dbe2eb;
+        --wg-surface: #e9edf7;
+        --wg-surface-dim: #e1e6f3;
+        --wg-surface-container-low: #f4f6fc;
+        --wg-surface-container: #ffffff;
+        --wg-surface-container-high: #eef1fb;
+        --wg-surface-container-highest: #e2e7f6;
+        --wg-surface-bright: #ffffff;
+        --wg-surface-variant: #e2e7f6;
 
-        --wg-on-surface: #141a22;
-        --wg-on-surface-variant: #414857;
-        --wg-outline: #6f7686;
-        --wg-outline-variant: #c4cad6;
+        --wg-on-surface: #121a36;
+        --wg-on-surface-variant: #414a6b;
+        --wg-outline: #6d7596;
+        --wg-outline-variant: #d3d9ea;
 
-        --wg-primary: #2b5fd9;
+        --wg-primary: #3148d6;
         --wg-on-primary: #ffffff;
-        --wg-primary-container: #dbe5ff;
-        --wg-on-primary-container: #062a6b;
+        --wg-primary-container: #dfe4ff;
+        --wg-on-primary-container: #0a1666;
 
         --wg-secondary: #8a5700;
         --wg-on-secondary: #ffffff;
@@ -320,16 +346,29 @@
         --wg-inverse-on-surface: #ecf1f7;
         --wg-inverse-primary: #a9c7ff;
 
-        --wg-primary-tint: rgb(43 95 217 / 0.1);
-        --wg-primary-tint-strong: rgb(43 95 217 / 0.16);
+        --wg-primary-tint: rgb(49 72 214 / 0.1);
+        --wg-primary-tint-strong: rgb(49 72 214 / 0.16);
         --wg-secondary-tint: rgb(138 87 0 / 0.1);
         --wg-tertiary-tint: rgb(11 122 72 / 0.1);
         --wg-error-tint: rgb(175 52 60 / 0.1);
         --wg-info-tint: rgb(11 116 137 / 0.1);
 
         --wg-surface-sunken: var(--wg-surface-container-low);
-        --wg-text-subtle: #5b6270;
-        --wg-shadow-overlay: 0 4px 16px rgb(0 0 0 / 0.15);
+        --wg-text-subtle: #59617f;
+        --wg-shadow-overlay: 0 8px 28px rgb(20 28 61 / 0.18);
+        --wg-field-bg: #ffffff;
+        --wg-sheet-bg: #ffffff;
+        --wg-table-head: #f2f4fc;
+        --wg-row-stripe: transparent;
+        --wg-row-hover: #edf0fd;
+        --wg-proto-ssh: #6a45d9;
+        --wg-proto-rdp: #0a86a8;
+        --wg-proto-mysql: #c25a00;
+        --wg-proto-postgres: #2f6fd0;
+        --wg-proto-http: #2f8a2f;
+        --wg-proto-kubernetes: #c0347a;
+        --wg-proto-vnc: #7a7f00;
+        --wg-proto-on: #ffffff;
     }
 }
 
@@ -337,24 +376,24 @@
     color-scheme: light;
 
     --wg-surface-container-lowest: #ffffff;
-    --wg-surface: #f6f8fc;
-    --wg-surface-dim: #ebeff5;
-    --wg-surface-container-low: #f0f3f8;
-    --wg-surface-container: #e9eef5;
-    --wg-surface-container-high: #e2e8f0;
-    --wg-surface-container-highest: #dbe2eb;
-    --wg-surface-bright: #f6f8fc;
-    --wg-surface-variant: #dbe2eb;
+    --wg-surface: #e9edf7;
+    --wg-surface-dim: #e1e6f3;
+    --wg-surface-container-low: #f4f6fc;
+    --wg-surface-container: #ffffff;
+    --wg-surface-container-high: #eef1fb;
+    --wg-surface-container-highest: #e2e7f6;
+    --wg-surface-bright: #ffffff;
+    --wg-surface-variant: #e2e7f6;
 
-    --wg-on-surface: #141a22;
-    --wg-on-surface-variant: #414857;
-    --wg-outline: #6f7686;
-    --wg-outline-variant: #c4cad6;
+    --wg-on-surface: #121a36;
+    --wg-on-surface-variant: #414a6b;
+    --wg-outline: #6d7596;
+    --wg-outline-variant: #d3d9ea;
 
-    --wg-primary: #2b5fd9;
+    --wg-primary: #3148d6;
     --wg-on-primary: #ffffff;
-    --wg-primary-container: #dbe5ff;
-    --wg-on-primary-container: #062a6b;
+    --wg-primary-container: #dfe4ff;
+    --wg-on-primary-container: #0a1666;
 
     --wg-secondary: #8a5700;
     --wg-on-secondary: #ffffff;
@@ -378,21 +417,117 @@
     --wg-inverse-on-surface: #ecf1f7;
     --wg-inverse-primary: #a9c7ff;
 
-    --wg-primary-tint: rgb(43 95 217 / 0.1);
-    --wg-primary-tint-strong: rgb(43 95 217 / 0.16);
+    --wg-primary-tint: rgb(49 72 214 / 0.1);
+    --wg-primary-tint-strong: rgb(49 72 214 / 0.16);
     --wg-secondary-tint: rgb(138 87 0 / 0.1);
     --wg-tertiary-tint: rgb(11 122 72 / 0.1);
     --wg-error-tint: rgb(175 52 60 / 0.1);
     --wg-info-tint: rgb(11 116 137 / 0.1);
 
     --wg-surface-sunken: var(--wg-surface-container-low);
-    --wg-text-subtle: #5b6270;
-    --wg-shadow-overlay: 0 4px 16px rgb(0 0 0 / 0.15);
+    --wg-text-subtle: #59617f;
+    --wg-shadow-overlay: 0 8px 28px rgb(20 28 61 / 0.18);
+    --wg-field-bg: #ffffff;
+    --wg-sheet-bg: #ffffff;
+    --wg-table-head: #f2f4fc;
+    --wg-row-stripe: transparent;
+    --wg-row-hover: #edf0fd;
+    --wg-proto-ssh: #6a45d9;
+    --wg-proto-rdp: #0a86a8;
+    --wg-proto-mysql: #c25a00;
+    --wg-proto-postgres: #2f6fd0;
+    --wg-proto-http: #2f8a2f;
+    --wg-proto-kubernetes: #c0347a;
+    --wg-proto-vnc: #7a7f00;
+    --wg-proto-on: #ffffff;
 }
 
 /* An explicit dark choice must beat a light OS preference. */
 :root[data-wg-theme="dark"] {
     color-scheme: dark;
+}
+
+/*
+ * A surface that stays ink in the light theme too. Everything a component
+ * reads is declared again here: an alias resolved on :root would otherwise be
+ * inherited with the light value already in it.
+ */
+.wg-ink {
+    color-scheme: dark;
+
+    --wg-surface: var(--wg-ink);
+    --wg-surface-dim: var(--wg-ink);
+    --wg-surface-container-lowest: #0e1430;
+    --wg-surface-container-low: #182145;
+    --wg-surface-container: #1d2750;
+    --wg-surface-container-high: #273264;
+    --wg-surface-container-highest: #313d75;
+    --wg-surface-bright: #313d75;
+    --wg-surface-variant: #313d75;
+
+    --wg-on-surface: #eef1fc;
+    --wg-on-surface-variant: #c4cae6;
+    --wg-outline: #8d95c0;
+    --wg-outline-variant: #2f3968;
+
+    --wg-primary: #9db4ff;
+    --wg-on-primary: #0b1545;
+    --wg-primary-container: #313d75;
+    --wg-on-primary-container: #dfe4ff;
+    --wg-secondary-container: #5c3f00;
+    --wg-on-secondary-container: #ffddb5;
+    --wg-tertiary-container: #005231;
+    --wg-on-tertiary-container: #86f9b8;
+    --wg-error-container: #93000a;
+    --wg-on-error-container: #ffdad6;
+    --wg-primary-tint: rgb(157 180 255 / 0.16);
+    --wg-primary-tint-strong: rgb(157 180 255 / 0.24);
+    --wg-secondary: #ffbc57;
+    --wg-on-secondary: #452b00;
+    --wg-secondary-tint: rgb(255 188 87 / 0.14);
+    --wg-tertiary: #5fe0a0;
+    --wg-on-tertiary: #003920;
+    --wg-tertiary-tint: rgb(95 224 160 / 0.14);
+    --wg-info: #5ad1e6;
+    --wg-on-info: #00363f;
+    --wg-info-tint: rgb(90 209 230 / 0.14);
+    --wg-error: #ff8a8a;
+    --wg-on-error: #4a0003;
+    --wg-error-tint: rgb(255 138 138 / 0.14);
+
+    --wg-text: var(--wg-on-surface);
+    --wg-text-muted: var(--wg-on-surface-variant);
+    --wg-text-subtle: #9aa3c8;
+    --wg-border: var(--wg-outline-variant);
+    --wg-border-strong: var(--wg-outline);
+    --wg-surface-sunken: var(--wg-surface-container-lowest);
+    --wg-field-bg: var(--wg-surface-sunken);
+    --wg-sheet-bg: transparent;
+    --wg-table-head: var(--wg-surface-container);
+    --wg-row-hover: var(--wg-surface-container-high);
+    --wg-row-selected: var(--wg-primary-tint);
+    --wg-row-stripe: var(--wg-surface-container-low);
+
+    --wg-state-live: var(--wg-secondary);
+    --wg-state-online: var(--wg-tertiary);
+    --wg-state-blocked: var(--wg-error);
+    --wg-state-ended: var(--wg-outline);
+    --wg-state-failed: var(--wg-error);
+    --wg-state-pending: var(--wg-secondary);
+
+    --wg-focus-ring-color: var(--wg-primary);
+    --wg-focus-ring: var(--wg-focus-ring-width) solid var(--wg-focus-ring-color);
+
+    --wg-proto-ssh: #9b7bff;
+    --wg-proto-rdp: #1fa9c9;
+    --wg-proto-mysql: #e0781f;
+    --wg-proto-postgres: #4f8fea;
+    --wg-proto-http: #45a845;
+    --wg-proto-kubernetes: #e0609f;
+    --wg-proto-vnc: #9c9f1a;
+    --wg-proto-on: #0f141b;
+
+    color: var(--wg-text);
 }
 
 /*
@@ -450,6 +585,11 @@ body {
     background: var(--wg-surface);
     color: var(--wg-text);
     font: var(--wg-text-body-md);
+}
+
+h1,
+h2 {
+    letter-spacing: -0.015em;
 }
 
 /* :where() keeps this below every component rule, so a link styled as a

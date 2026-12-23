@@ -140,7 +140,7 @@
         display: flex;
         align-items: center;
         height: var(--wg-control-height);
-        background: var(--wg-surface-sunken);
+        background: var(--wg-field-bg);
         border: var(--wg-border-width) solid var(--wg-border-strong);
         border-radius: var(--wg-radius-control);
         transition: border-color var(--wg-duration-fast) var(--wg-easing);

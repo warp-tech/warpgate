@@ -89,7 +89,11 @@
     } from 'common/ItemList.svelte'
     import ListOverflowMenu from 'common/ListOverflowMenu.svelte'
     import OnboardingHint from 'common/OnboardingHint.svelte'
-    import { TARGET_KIND_ICONS, TARGET_KIND_LABELS } from 'common/targetKinds'
+    import {
+        kindColor,
+        TARGET_KIND_ICONS,
+        TARGET_KIND_LABELS,
+    } from 'common/targetKinds'
     import {
         api,
         TargetClickAction,
@@ -639,13 +643,13 @@
 
         {#snippet item(target)}
             {@const detail = detailFor(target)}
-            <li class="card" aria-busy={openingTarget?.id === target.id}>
+            <li
+                class="card"
+                style:--kind={kindColor(target.kind ?? TargetKind.Ssh)}
+                aria-busy={openingTarget?.id === target.id}
+            >
                 <div class="card-head">
-                    <span
-                        class="card-icon"
-                        data-kind={target.kind}
-                        aria-hidden="true"
-                    >
+                    <span class="card-icon" aria-hidden="true">
                         <svg
                             viewBox="0 0 16 16"
                             width="18"
@@ -893,6 +897,7 @@
         background: var(--wg-surface-container);
         border: var(--wg-border-width) solid var(--wg-border);
         border-radius: var(--wg-radius-panel);
+        border-top: 3px solid var(--kind);
         transition:
             background var(--wg-duration-fast) var(--wg-easing),
             border-color var(--wg-duration-fast) var(--wg-easing);
@@ -901,16 +906,17 @@
     /* The card is not a control; its link and buttons are. The border (and a
      * faint lift of the fill) says which card the pointer or the focus is in. */
     .card:hover {
-        background: var(--wg-surface-container-high);
-        border-color: var(--wg-border-strong);
+        border-color: var(--kind);
     }
 
     .card:focus-within {
         border-color: var(--wg-primary);
+        border-top-color: var(--kind);
     }
 
     .card[aria-busy="true"] {
         border-color: var(--wg-secondary);
+        border-top-color: var(--kind);
     }
 
     .card-head {
@@ -920,48 +926,18 @@
         min-width: 0;
     }
 
-    /*
-     * The kind icon sits on a tint of its family's accent, so a grid of mixed
-     * targets sorts by eye: shells and clusters blue, desktops cyan, web
-     * green, databases amber. The label beside it still says the kind.
-     */
+    /* The kind icon is a solid block of the protocol's colour, so a grid of
+     * mixed targets sorts by eye. The label beside it still says the kind. */
     .card-icon {
-        --kind: var(--wg-primary);
-        --kind-tint: var(--wg-primary-tint);
-
         display: inline-flex;
         align-items: center;
         justify-content: center;
         flex: none;
-        width: 2.25rem;
-        height: 2.25rem;
-        border: var(--wg-border-width) solid transparent;
-        border-radius: var(--wg-radius-md);
-        background: var(--kind-tint);
-        color: var(--kind);
-        transition: border-color var(--wg-duration-fast) var(--wg-easing);
-    }
-
-    .card-icon[data-kind="Rdp"],
-    .card-icon[data-kind="Vnc"] {
-        --kind: var(--wg-info);
-        --kind-tint: var(--wg-info-tint);
-    }
-
-    .card-icon[data-kind="Http"] {
-        --kind: var(--wg-tertiary);
-        --kind-tint: var(--wg-tertiary-tint);
-    }
-
-    .card-icon[data-kind="MySql"],
-    .card-icon[data-kind="Postgres"] {
-        --kind: var(--wg-secondary);
-        --kind-tint: var(--wg-secondary-tint);
-    }
-
-    .card:hover .card-icon,
-    .card:focus-within .card-icon {
-        border-color: var(--kind);
+        width: 2.5rem;
+        height: 2.5rem;
+        border-radius: var(--wg-radius-lg);
+        background: var(--kind);
+        color: var(--wg-proto-on);
     }
 
     .card-title {

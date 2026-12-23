@@ -665,6 +665,7 @@
         overflow-x: auto;
         border: var(--wg-border-width) solid var(--wg-border);
         border-radius: var(--wg-radius-panel);
+        background: var(--wg-sheet-bg);
     }
 
     table {

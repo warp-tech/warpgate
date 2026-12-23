@@ -45,6 +45,42 @@ const PROTOCOL_KINDS: Record<string, TargetKind> = {
     rdp: TargetKind.Rdp,
 }
 
+const KIND_COLOR_NAMES: Record<TargetKind, string> = {
+    [TargetKind.Ssh]: 'ssh',
+    [TargetKind.Http]: 'http',
+    [TargetKind.MySql]: 'mysql',
+    [TargetKind.Postgres]: 'postgres',
+    [TargetKind.Kubernetes]: 'kubernetes',
+    [TargetKind.Vnc]: 'vnc',
+    [TargetKind.Rdp]: 'rdp',
+}
+
+/** Every kind, in the order its colours were checked and lanes are drawn. */
+export const TARGET_KIND_ORDER: TargetKind[] = [
+    TargetKind.Ssh,
+    TargetKind.Rdp,
+    TargetKind.MySql,
+    TargetKind.Postgres,
+    TargetKind.Http,
+    TargetKind.Kubernetes,
+    TargetKind.Vnc,
+]
+
+export function kindColor(kind: TargetKind): string {
+    return `var(--wg-proto-${KIND_COLOR_NAMES[kind]})`
+}
+
+/** The kind a protocol name stands for; `undefined` for one not known. */
+export function protocolKind(protocol: string): TargetKind | undefined {
+    return PROTOCOL_KINDS[protocol.trim().toLowerCase()]
+}
+
+/** The protocol's cable colour, or a neutral one for a protocol not known. */
+export function protocolColor(protocol: string): string {
+    const kind = protocolKind(protocol)
+    return kind ? kindColor(kind) : 'var(--wg-outline)'
+}
+
 /** A protocol as people write it: "MYSQL" and "mysql" read as "MySQL". */
 export function protocolName(protocol: string): string {
     const kind = PROTOCOL_KINDS[protocol.trim().toLowerCase()]

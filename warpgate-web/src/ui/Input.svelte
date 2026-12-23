@@ -218,7 +218,7 @@
         gap: var(--wg-space-sm);
         height: var(--wg-control-height);
         padding: 0 var(--wg-space-sm);
-        background: var(--wg-surface-sunken);
+        background: var(--wg-field-bg);
         /* border-strong: this boundary tells the operator where to type */
         border: var(--wg-border-width) solid var(--wg-border-strong);
         border-radius: var(--wg-radius-control);

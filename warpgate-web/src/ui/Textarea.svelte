@@ -148,7 +148,7 @@
 
     .wg-textarea-shell {
         display: flex;
-        background: var(--wg-surface-sunken);
+        background: var(--wg-field-bg);
         /* border-strong: this boundary tells the operator where to type */
         border: var(--wg-border-width) solid var(--wg-border-strong);
         border-radius: var(--wg-radius-control);

@@ -383,6 +383,17 @@
     .sectioned-form-content {
         grid-area: content;
         min-width: 0;
+        /* The form is a sheet on the page; in the dark theme, the page. */
+        padding: var(--wg-space-xl);
+        border: var(--wg-border-width) solid var(--wg-border);
+        border-radius: var(--wg-radius-panel);
+        background: var(--wg-sheet-bg);
+    }
+
+    @media (max-width: 640px) {
+        .sectioned-form-content {
+            padding: var(--wg-space-lg);
+        }
     }
 
     /* ── list: beside the form, once there is room for both ────────────── */

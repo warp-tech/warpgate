@@ -29,7 +29,8 @@
     }
 
     function colorizeByTheme() {
-        if (get(currentThemeFile) === 'light') {
+        // Ink surfaces take the pale letters in either theme.
+        if (get(currentThemeFile) === 'light' && !element?.closest('.wg-ink')) {
             colorize(49, 57, 72, -1, 1, 3)
         } else {
             colorize(203, 212, 235, -3, -2, -1)
@@ -82,6 +83,13 @@
         object-position: left center;
     }
 
+    // An uploaded logo may be drawn for a pale background.
+    :global(.wg-ink) .custom-logo {
+        padding: 3px 6px;
+        border-radius: 4px;
+        background: rgb(255 255 255 / 0.94);
+    }
+
     .custom-logo.compact {
         max-width: 24px;
     }
@@ -90,5 +98,14 @@
         display: block;
         width: 24px;
         height: 24px;
+    }
+
+    // The mark is drawn dark, so on ink it sits on a pale plate.
+    :global(.wg-ink) .mark {
+        width: 28px;
+        height: 28px;
+        padding: 3px;
+        border-radius: 6px;
+        background: rgb(255 255 255 / 0.94);
     }
 </style>

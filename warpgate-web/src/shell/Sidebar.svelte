@@ -46,7 +46,7 @@
 </script>
 
 <nav
-    class="wg-sidebar"
+    class="wg-sidebar wg-ink"
     class:wg-sidebar-collapsed={collapsed}
     aria-label="Main"
 >
@@ -167,8 +167,7 @@
         height: 100vh;
         position: sticky;
         top: 0;
-        background: var(--wg-surface-container);
-        border-right: var(--wg-border-width) solid var(--wg-border);
+        background: var(--wg-surface);
         transition: width var(--wg-duration-normal) var(--wg-easing);
         overflow: hidden;
     }
@@ -255,13 +254,12 @@
         outline-offset: calc(-1 * var(--wg-focus-ring-width));
     }
 
+    /* A solid fill: it reads in the collapsed rail too, where the label is
+     * gone and a faint wash on ink would not. */
     .wg-nav-active,
     .wg-nav-active:hover {
-        background: var(--wg-primary-tint);
-        color: var(--wg-primary);
-        /* A left edge rather than a fill alone: the active item stays
-         * identifiable in the collapsed rail, where the label is gone. */
-        box-shadow: inset 2px 0 0 var(--wg-primary);
+        background: var(--wg-ink-current);
+        color: #fff;
     }
 
     /*

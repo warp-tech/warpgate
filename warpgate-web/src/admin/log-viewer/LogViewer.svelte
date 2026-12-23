@@ -1180,6 +1180,9 @@
         max-width: 100%;
         overflow-x: auto;
         position: relative;
+        border: var(--wg-border-width) solid var(--wg-border);
+        border-radius: var(--wg-radius-panel);
+        background: var(--wg-sheet-bg);
     }
 
     .log-scroll {
@@ -1198,6 +1201,7 @@
         grid-template-columns: min-content min-content min-content minmax(0, 1fr);
         column-gap: 1rem;
         min-width: 100%;
+        padding: 0 var(--wg-space-md);
 
         &.session-context {
             grid-template-columns: min-content minmax(0, 1fr);
@@ -1215,7 +1219,7 @@
         position: sticky;
         top: 0;
         z-index: 1;
-        background: var(--wg-surface);
+        background: var(--wg-table-head);
         font-family: var(--wg-font-mono);
         font-size: 0.75rem;
         font-weight: 600;

@@ -154,6 +154,9 @@
                 doNotShowAuthRequests: true,
             },
         }),
+        '*': wrap({
+            asyncComponent: () => import('common/NotFound.svelte'),
+        }),
     }
 
     const initPromise = init()
@@ -186,6 +189,8 @@
 
     const path = $derived(router.location)
     const onTargets = $derived(path === '/' || path === '')
+    // Sign in has the window to itself, and brings its own brand.
+    const onLogin = $derived(path === '/login')
     const onTicketRequests = $derived(path.startsWith('/ticket-requests'))
     // The portal's own destinations are for a signed-in user past MFA setup;
     // before that, every route but the one they are on bounces back.
@@ -205,7 +210,7 @@
                 <Spinner delay={1000} label="Opening your session" />
             </div>
         {:else}
-            <header class="topbar">
+            <header class="topbar wg-ink" class:topbar-hidden={onLogin}>
                 <div class="topbar-inner">
                     <a
                         class="logo"
@@ -259,8 +264,14 @@
                 </div>
             </header>
 
-            <div class="portal" class:portal-wide={onTargets}>
-                {#if !doNotShowAuthRequests && !$serverInfo?.needsMfaSetup}
+            <div
+                class="portal"
+                class:portal-wide={onTargets}
+                class:portal-bare={onLogin}
+            >
+                {#if !onLogin &&
+                    !doNotShowAuthRequests &&
+                    !$serverInfo?.needsMfaSetup}
                     <div class="requests">
                         <RequestsButton />
                     </div>
@@ -317,8 +328,7 @@
         position: sticky;
         top: 0;
         z-index: 20;
-        background: var(--wg-surface-container-low);
-        border-bottom: var(--wg-border-width) solid var(--wg-border);
+        background: var(--wg-surface);
     }
 
     .topbar-inner {
@@ -341,6 +351,10 @@
 
     .portal-wide {
         max-width: var(--portal-wide);
+    }
+
+    .topbar-hidden {
+        display: none;
     }
 
     .logo {
@@ -385,11 +399,11 @@
         color: var(--wg-text);
     }
 
-    /* Where you are: full ink and a primary rule under the label, not colour
-     * alone. */
-    .nav-link-active {
-        color: var(--wg-text);
-        box-shadow: inset 0 -2px 0 var(--wg-primary);
+    /* Where you are: the same solid fill the admin rail uses. */
+    .nav-link-active,
+    .nav-link-active:hover {
+        background: var(--wg-ink-current);
+        color: #fff;
     }
 
     .header-actions {
@@ -445,6 +459,12 @@
             width: var(--wg-control-height-compact);
             padding: 0;
         }
+    }
+
+    /* After the padding rules above, the narrow window's included. */
+    .portal.portal-bare {
+        max-width: none;
+        padding: 0;
     }
 
     .redirecting {
