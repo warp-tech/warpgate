@@ -179,6 +179,21 @@
         }
     }
 
+    let signOutOpen = $state(false)
+
+    async function signOut() {
+        const u = user
+        if (!u) {
+            return
+        }
+        try {
+            await api.signOutUser(u)
+            toast.success(`${u.username} signed out`)
+        } catch (err) {
+            error = await stringifyError(err)
+        }
+    }
+
     async function remove() {
         const u = user
         if (!u) {
@@ -531,6 +546,22 @@
             <h2 id="danger-zone-heading">Danger zone</h2>
             <div class="danger-row">
                 <div>
+                    <p class="danger-title">Sign out everywhere</p>
+                    <p class="danger-hint">
+                        Ends this user's web sign-ins and every open session.
+                        They can sign in again.
+                    </p>
+                </div>
+                <Button
+                    variant="destructive"
+                    disabled={!$adminPermissions.sessionsTerminate}
+                    onclick={() => (signOutOpen = true)}
+                >
+                    Sign out
+                </Button>
+            </div>
+            <div class="danger-row">
+                <div>
                     <p class="danger-title">Delete this user</p>
                     <p class="danger-hint">
                         Removes the account, its credentials and its role
@@ -611,6 +642,18 @@
                 <Button variant="primary" click={saveExpiry}>Save</Button>
             {/snippet}
         </Modal>
+
+        <ConfirmDialog
+            bind:open={signOutOpen}
+            title="Sign out {u.username}?"
+            confirmLabel="Sign out"
+            onconfirm={signOut}
+        >
+            <p>
+                This ends their web sign-ins and disconnects every open session
+                immediately.
+            </p>
+        </ConfirmDialog>
 
         <ConfirmDialog
             bind:open={deleteOpen}
@@ -786,6 +829,12 @@
         justify-content: space-between;
         gap: var(--wg-space-lg);
         flex-wrap: wrap;
+    }
+
+    .danger-row + .danger-row {
+        margin-top: var(--wg-space-lg);
+        padding-top: var(--wg-space-lg);
+        border-top: var(--wg-border-width) solid var(--wg-border);
     }
 
     .danger-title {

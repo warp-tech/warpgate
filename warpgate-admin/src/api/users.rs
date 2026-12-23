@@ -200,6 +200,14 @@ enum DeleteUserResponse {
 }
 
 #[derive(ApiResponse)]
+enum SignOutUserResponse {
+    #[oai(status = 201)]
+    Ok,
+    #[oai(status = 404)]
+    NotFound,
+}
+
+#[derive(ApiResponse)]
 #[allow(clippy::large_enum_variant)]
 enum UnlinkUserFromLdapResponse {
     #[oai(status = 200)]
@@ -416,6 +424,35 @@ impl DetailApi {
         user.delete(db).await?;
 
         Ok(DeleteUserResponse::Deleted)
+    }
+
+    /// Ends every session of the user, their web sign-ins included. Terminating
+    /// a session ends access to targets only and leaves them signed in.
+    #[oai(
+        path = "/users/:id/sign-out",
+        method = "post",
+        operation_id = "sign_out_user",
+        transform = "guard_user_mutation"
+    )]
+    async fn api_sign_out_user(
+        &self,
+        admin: AdminContext,
+        id: Path<UserId>,
+    ) -> Result<SignOutUserResponse, WarpgateError> {
+        admin.require(AdminPermission::SessionsTerminate)?;
+
+        let db = &admin.services().db;
+
+        let Some(user) = User::Entity::find_by_id(id.0).one(db).await? else {
+            return Ok(SignOutUserResponse::NotFound);
+        };
+
+        admin
+            .services()
+            .close_sessions(SessionsFilter::User { user_id: user.id })
+            .await?;
+
+        Ok(SignOutUserResponse::Ok)
     }
 
     #[oai(

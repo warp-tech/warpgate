@@ -249,6 +249,17 @@ pub async fn cleanup_db(
     let expired_session_ids: Vec<TargetSessionId> = TargetSession::Entity::find()
         .filter(Expr::col(TargetSession::Column::Ended).is_not_null())
         .filter(Expr::col(TargetSession::Column::Ended).lt(recording_cutoff))
+        // One ended under a user session that is still open was terminated by
+        // an administrator: the row is what keeps it from being reopened.
+        .filter(
+            TargetSession::Column::UserSessionId.not_in_subquery(
+                sea_orm::sea_query::Query::select()
+                    .column(UserSession::Column::Id)
+                    .from(UserSession::Entity)
+                    .and_where(Expr::col(UserSession::Column::Ended).is_null())
+                    .to_owned(),
+            ),
+        )
         .all(db)
         .await?
         .into_iter()

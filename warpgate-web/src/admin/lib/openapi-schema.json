@@ -2629,6 +2629,41 @@
         "operationId": "get_user_ldap_link"
       }
     },
+    "/users/{id}/sign-out": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "description": "Ends every session of the user, their web sign-ins included. Terminating\na session ends access to targets only and leaves them signed in.",
+        "operationId": "sign_out_user"
+      }
+    },
     "/users/{id}/ldap-link/unlink": {
       "post": {
         "parameters": [

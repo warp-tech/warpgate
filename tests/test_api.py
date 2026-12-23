@@ -589,6 +589,12 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="sign_out_user",
+        permission="sessions_terminate",
+        call=lambda api, r: api.sign_out_user_with_http_info(r["user_id"]),
+        expected_statuses={201},
+    ),
+    AdminApiTestCase(
         id="unlink_user_from_ldap",
         permission="users_edit",
         call=lambda api, r: api.unlink_user_from_ldap_with_http_info(r["user_id"]),
