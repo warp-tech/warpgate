@@ -18,7 +18,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use futures::future::BoxFuture;
 pub use server::bind_server;
-use tokio::sync::mpsc::{channel, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, channel, unbounded_channel};
 use tracing::{Instrument, error, info_span};
 use warpgate_common::{ListenEndpoint, Protocol, SecretResolver, TargetRdpOptions};
 use warpgate_core::{
@@ -28,6 +28,7 @@ use warpgate_core::{
 use warpgate_tls::TlsCertificateAndPrivateKey;
 
 use crate::client::LogonWatcher;
+use crate::clipboard::relay::RelayMessage;
 
 pub const PROTOCOL_NAME: Protocol = Protocol::Rdp;
 
@@ -79,12 +80,41 @@ pub fn connect(
     size: (u16, u16),
     secrets: Arc<dyn SecretResolver>,
 ) -> DesktopClientHandles {
+    connect_inner(admitted, size, secrets, false).0
+}
+
+/// Native RDP adds a private binary clipboard channel without widening DesktopEvent/Input.
+pub(crate) fn connect_native(
+    admitted: AdmittedTarget<TargetRdpOptions>,
+    size: (u16, u16),
+    secrets: Arc<dyn SecretResolver>,
+) -> (
+    DesktopClientHandles,
+    UnboundedSender<RelayMessage>,
+    UnboundedReceiver<RelayMessage>,
+) {
+    connect_inner(admitted, size, secrets, true)
+}
+
+#[allow(clippy::type_complexity)]
+fn connect_inner(
+    admitted: AdmittedTarget<TargetRdpOptions>,
+    size: (u16, u16),
+    secrets: Arc<dyn SecretResolver>,
+    native_clipboard: bool,
+) -> (
+    DesktopClientHandles,
+    UnboundedSender<RelayMessage>,
+    UnboundedReceiver<RelayMessage>,
+) {
     let target_session_id = admitted.id();
     let (user_info, target) = admitted.into_approved().into_parts();
     let (target, options) = target.into_parts();
     let (event_tx, event_rx) = channel::<DesktopEvent>(1024);
     let (input_tx, input_rx) = channel::<DesktopInput>(DESKTOP_INPUT_CHANNEL_CAPACITY);
     let (abort_tx, abort_rx) = unbounded_channel::<()>();
+    let (clipboard_tx, clipboard_rx) = unbounded_channel::<RelayMessage>();
+    let (target_clipboard_tx, target_clipboard_rx) = unbounded_channel::<RelayMessage>();
 
     // Autologon passes the credentials over CredSSP, so the session is logged on by the
     // time it is active; only an interactive-logon target starts at its sign-in screen.
@@ -105,17 +135,32 @@ pub fn connect(
     let span = info_span!("RDP-client", host = %options.host, port = options.port);
     tokio::spawn(
         async move {
-            if let Err(error) = client::run(
-                options,
-                size,
-                event_tx.clone(),
-                input_rx,
-                abort_rx,
-                logon,
-                secrets,
-            )
-            .await
-            {
+            let result = if native_clipboard {
+                client::run_native(
+                    options,
+                    size,
+                    event_tx.clone(),
+                    input_rx,
+                    abort_rx,
+                    logon,
+                    secrets,
+                    target_clipboard_tx,
+                    clipboard_rx,
+                )
+                .await
+            } else {
+                client::run(
+                    options,
+                    size,
+                    event_tx.clone(),
+                    input_rx,
+                    abort_rx,
+                    logon,
+                    secrets,
+                )
+                .await
+            };
+            if let Err(error) = result {
                 let error = Arc::new(error);
                 let _ = event_tx.send(DesktopEvent::Error(error.clone())).await;
                 error!("RDP client failed: {:#}", anyhow::Error::from(error));
@@ -127,10 +172,14 @@ pub fn connect(
         .instrument(span),
     );
 
-    DesktopClientHandles {
-        event_rx,
-        input_tx,
-        abort_tx,
-        logon_state: sign_in,
-    }
+    (
+        DesktopClientHandles {
+            event_rx,
+            input_tx,
+            abort_tx,
+            logon_state: sign_in,
+        },
+        clipboard_tx,
+        target_clipboard_rx,
+    )
 }
