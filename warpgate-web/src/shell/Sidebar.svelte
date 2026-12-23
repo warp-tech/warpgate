@@ -14,6 +14,7 @@
      */
     import Tooltip from 'ui/Tooltip.svelte'
     import { activeItemId, type NavSection } from './navItems'
+    import { storeSidebarCollapsed } from './sidebarState'
 
     interface Props {
         sections: NavSection[]
@@ -31,17 +32,12 @@
         brand,
     }: Props = $props()
 
-    const COLLAPSE_KEY = 'warpgateSidebarCollapsed'
-
-    // Reading in an effect rather than at init keeps this safe in any context
-    // where storage throws (private windows, blocked site data).
-    $effect(() => {
-        try {
-            localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0')
-        } catch {
-            // Persistence is a convenience; the rail still works without it.
-        }
-    })
+    // Saved on the click only, so that a narrow window starting on the rail
+    // does not overwrite what was chosen on a wide one.
+    function toggle() {
+        collapsed = !collapsed
+        storeSidebarCollapsed(collapsed)
+    }
 
     const active = $derived(activeItemId(sections, path))
 </script>
@@ -139,7 +135,7 @@
         class="wg-sidebar-toggle"
         aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         aria-expanded={!collapsed}
-        onclick={() => (collapsed = !collapsed)}
+        onclick={toggle}
     >
         <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
             <path

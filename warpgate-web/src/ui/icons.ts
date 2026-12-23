@@ -26,6 +26,13 @@ export const ICONS = {
     /** Two chasing arrows: configuration synced from a repository. */
     sync: 'M13 6a5.2 5.2 0 00-9.5-.7M3.2 2.5v3h3M3 10a5.2 5.2 0 009.5.7M12.8 13.5v-3h-3',
 
+    /** A closed padlock: sign-in protection. */
+    lock: 'M3.5 7h9v7h-9zM5.5 7V5a2.5 2.5 0 015 0v2M8 9.8v1.4',
+    /** An identity card: what an administrator may do. */
+    badge: 'M2 3.5h12v9H2zM5.5 8.2a1.4 1.4 0 100-2.8 1.4 1.4 0 000 2.8zM3.8 10.8c.3-1 .9-1.4 1.7-1.4s1.4.4 1.7 1.4M9.5 6.5H12M9.5 9H12',
+    /** A ticked list: rules that apply. */
+    checklist: 'M2 4l1 1 2-2M2 11l1 1 2-2M7.5 4H14M7.5 11H14',
+
     // ---- access ----
     /** A shield with a check: who may connect (Access Control). */
     access: 'M8 2l5 2v4c0 3-2 5.5-5 6-3-.5-5-3-5-6V4l5-2zM5.8 8.2l1.6 1.6 3-3',

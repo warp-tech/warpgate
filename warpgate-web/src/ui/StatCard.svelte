@@ -31,6 +31,9 @@
         class?: string
         /** Trailing element: a badge, a sparkline, a status marker. */
         detail?: Snippet
+        /** Where the figure is broken down. Makes the caption a link that
+         * covers the card. */
+        href?: string
     }
 
     let {
@@ -40,6 +43,7 @@
         tone = 'neutral',
         class: className = '',
         detail,
+        href,
     }: Props = $props()
 </script>
 
@@ -49,7 +53,13 @@
         ? 'var(--wg-text)'
         : `var(${TONES[tone].token})`}
 >
-    <figcaption>{label}</figcaption>
+    <figcaption>
+        {#if href}
+            <a {href}>{label}</a>
+        {:else}
+            {label}
+        {/if}
+    </figcaption>
     <div class="wg-stat-row">
         <span class="wg-stat-value">{value}</span>
         {#if note}
@@ -73,12 +83,38 @@
         border: var(--wg-border-width) solid var(--wg-border);
         border-radius: var(--wg-radius-panel);
         min-width: 0;
+        position: relative;
+    }
+
+    a {
+        color: inherit;
+        text-decoration: none;
+    }
+
+    /* The whole card is the target; the link's name stays the caption. */
+    a::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: var(--wg-radius-panel);
+    }
+
+    a:focus-visible {
+        outline: none;
+    }
+
+    a:focus-visible::after {
+        outline: var(--wg-focus-ring);
+        outline-offset: var(--wg-focus-ring-offset);
+    }
+
+    .wg-stat:has(a):hover {
+        background: var(--wg-surface-container-high);
+        border-color: var(--wg-border-strong);
     }
 
     figcaption {
         font: var(--wg-text-label-sm);
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
         color: var(--wg-text-muted);
     }
 

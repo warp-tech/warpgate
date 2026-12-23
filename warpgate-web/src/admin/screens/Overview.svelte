@@ -58,6 +58,9 @@
 
     const REFRESH_MS = 15_000
     const RECENT_LIMIT = 8
+    /** Enough to count who is connected, and more than the cards show. */
+    const LIVE_LIMIT = 100
+    const LIVE_CARDS = 12
 
     let loading = $state(true)
     let error: string | undefined = $state()
@@ -85,7 +88,7 @@
             await Promise.all([
                 canSessions
                     ? api
-                          .getSessions({ activeOnly: true, limit: 12 })
+                          .getSessions({ activeOnly: true, limit: LIVE_LIMIT })
                           .then(r => {
                               live = r.items
                               liveTotal = r.total
@@ -183,7 +186,8 @@
                 label="Live sessions"
                 value={liveTotal}
                 tone={liveTotal > 0 ? 'info' : 'neutral'}
-                note={liveTotal === 1 ? 'connection open' : 'connections open'}
+                note={liveTotal === 1 ? 'session open' : 'sessions open'}
+                href="#/status/sessions"
             />
             <StatCard
                 label="Active users"
@@ -195,11 +199,13 @@
             <StatCard
                 label="Failed logins (1h)"
                 value={failedLastHour}
+                href="#/status/login-protection"
                 tone={failedLastHour > 0 ? 'warning' : 'neutral'}
             />
             <StatCard
                 label="Blocked IPs"
                 value={blockedIps}
+                href="#/status/login-protection"
                 tone={blockedIps > 0 ? 'danger' : 'neutral'}
                 note={blockedIps > 0 ? 'actively refused' : 'none'}
             />
@@ -215,19 +221,18 @@
                         <Badge tone="primary">{liveTotal}</Badge>
                     {/if}
                 </h2>
-                <a href="/status/sessions" use:link>All sessions &rarr;</a>
+                <a href="/status/sessions" use:link>All sessions</a>
             </div>
 
             {#if live.length}
                 <ul class="live-grid">
-                    {#each live as session (session.id)}
+                    {#each live.slice(0, LIVE_CARDS) as session (session.id)}
                         <li class="live-card">
                             <div class="live-top">
                                 <Badge mono>{session.protocol}</Badge>
                                 <StatusMarker kind="live" label="Live" bare />
                             </div>
 
-                            <p class="live-label">Target</p>
                             <p class="live-target wg-mono">
                                 {targetOf(session) ?? 'Not yet selected'}
                             </p>
@@ -251,7 +256,7 @@
                                     onclick={() =>
                                         push(`/status/sessions/${session.id}`)}
                                 >
-                                    Watch
+                                    Details
                                 </Button>
                                 {#if $adminPermissions.sessionsTerminate}
                                     <Button
@@ -266,9 +271,9 @@
                         </li>
                     {/each}
                 </ul>
-                {#if liveTotal > live.length}
+                {#if liveTotal > LIVE_CARDS}
                     <p class="more muted">
-                        Showing {live.length} of {liveTotal}.
+                        Showing {LIVE_CARDS} of {liveTotal}.
                         <a href="/status/sessions" use:link>See the rest</a>.
                     </p>
                 {/if}
@@ -285,7 +290,7 @@
             <section>
                 <div class="section-head">
                     <h2>Recent sessions</h2>
-                    <a href="/status/sessions" use:link>View all &rarr;</a>
+                    <a href="/status/sessions" use:link>View all</a>
                 </div>
                 {#if recent.length}
                     <ul class="rows">
@@ -322,7 +327,7 @@
             <section>
                 <div class="section-head">
                     <h2>Recent audit events</h2>
-                    <a href="/log" use:link>Full log &rarr;</a>
+                    <a href="/log" use:link>Full log</a>
                 </div>
                 {#if events.length}
                     <ul class="rows">
@@ -431,13 +436,13 @@
 
     .columns {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
         gap: var(--wg-space-xl);
     }
 
     .live-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+        grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr));
         gap: var(--wg-space-md);
         list-style: none;
         margin: 0;
@@ -461,14 +466,6 @@
         justify-content: space-between;
         gap: var(--wg-space-sm);
         margin-bottom: var(--wg-space-xs);
-    }
-
-    .live-label {
-        margin: 0;
-        font: var(--wg-text-label-sm);
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        color: var(--wg-text-subtle);
     }
 
     .live-target {

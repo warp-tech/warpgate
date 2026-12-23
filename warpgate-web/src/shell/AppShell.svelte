@@ -19,6 +19,7 @@
     import { loadPaletteEntities } from './entities'
     import { NAV_SECTIONS, permittedSections } from './navItems'
     import Sidebar from './Sidebar.svelte'
+    import { storedSidebarCollapsed } from './sidebarState'
     import TopBar from './TopBar.svelte'
 
     interface Props {
@@ -43,7 +44,7 @@
         children,
     }: Props = $props()
 
-    let collapsed = $state(false)
+    let collapsed = $state(storedSidebarCollapsed())
     let paletteOpen = $state(false)
     let entities: PaletteEntity[] = $state([])
     let entitiesLoading = $state(false)
