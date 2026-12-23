@@ -25,32 +25,6 @@ impl<E> EventSender<E> {
     }
 }
 
-impl<'h, E: Clone + 'h> EventSender<E> {
-    pub async fn send_all(&'h self, event: E) -> Result<(), SendError<E>> {
-        let (has_subscriptions, senders) = {
-            let subscriptions = self.cleanup_subscriptions().await;
-            (
-                !subscriptions.is_empty(),
-                subscriptions
-                    .iter()
-                    .rev()
-                    .filter(|(filter, _)| filter(&event))
-                    .map(|(_, sender)| sender.clone())
-                    .collect::<Vec<_>>(),
-            )
-        };
-
-        if has_subscriptions {
-            for sender in senders {
-                let _ = sender.send(event.clone()).await;
-            }
-            Ok(())
-        } else {
-            Err(SendError(event))
-        }
-    }
-}
-
 impl<'h, E: 'h> EventSender<E> {
     pub async fn send_once(&'h self, event: E) -> Result<(), SendError<E>> {
         let sender = {

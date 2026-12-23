@@ -1,7 +1,3 @@
-use std::time::Duration;
-
-use tracing::debug;
-
 /// Parse the AWS region from an EKS cluster API URL.
 ///
 /// EKS URLs follow one of two patterns:
@@ -48,40 +44,6 @@ pub fn parse_rds_region(host: &str) -> Option<String> {
         }
     }
     None
-}
-
-/// Get the region from EC2 Instance Metadata Service (IMDS).
-pub async fn get_imds_region() -> Option<String> {
-    #[allow(clippy::disallowed_methods)] // IMDS is plain HTTP on a link-local address
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .ok()?;
-
-    // Get IMDSv2 token
-    let token = client
-        .put("http://169.254.169.254/latest/api/token")
-        .header("X-aws-ec2-metadata-token-ttl-seconds", "21600")
-        .send()
-        .await
-        .ok()?
-        .text()
-        .await
-        .ok()?;
-
-    // Get region
-    let region = client
-        .get("http://169.254.169.254/latest/meta-data/placement/region")
-        .header("X-aws-ec2-metadata-token", &token)
-        .send()
-        .await
-        .ok()?
-        .text()
-        .await
-        .ok()?;
-
-    debug!(region, "Detected AWS region from IMDS");
-    Some(region)
 }
 
 #[cfg(test)]

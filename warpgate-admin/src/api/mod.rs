@@ -46,8 +46,6 @@ mod tickets_detail;
 mod tickets_list;
 pub mod users;
 
-pub use warpgate_common::api::AnySecurityScheme;
-
 pub fn get() -> impl OpenApi {
     // The arrangement of brackets here is simply due to
     // the limited number of `impl OpenApi for (T1, T2, ...)` overloads

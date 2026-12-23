@@ -3,10 +3,6 @@ use std::time::Duration;
 
 use crate::{ListenEndpoint, Secret};
 
-pub const fn _default_true() -> bool {
-    true
-}
-
 pub const fn _default_false() -> bool {
     false
 }

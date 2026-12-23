@@ -80,13 +80,6 @@ pub struct Model {
     pub updated_at: OffsetDateTime,
 }
 
-impl Model {
-    /// Enabled, and not past its expiry, at `now`.
-    pub fn is_active_at(&self, now: OffsetDateTime) -> bool {
-        self.enabled && self.expires_at.is_none_or(|expires| expires > now)
-    }
-}
-
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
     #[sea_orm(

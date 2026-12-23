@@ -253,10 +253,6 @@ impl MaybeSecretRef {
         }
     }
 
-    pub const fn is_inline(&self) -> bool {
-        matches!(self, Self::Inline(_))
-    }
-
     pub const fn as_inline(&self) -> Option<&StoredSecret> {
         match self {
             Self::Inline(v) => Some(v),

@@ -15,12 +15,7 @@ pub fn generate_key() -> OtpSecretKey {
     Secret::new(get_crypto_rng().random::<[u8; 32]>().into())
 }
 
-pub fn generate_setup_url(key: &OtpSecretKey, label: &str) -> Secret<String> {
-    let totp = get_totp(key, Some(label));
-    Secret::new(totp.get_url())
-}
-
-fn get_totp(key: &OtpSecretKey, label: Option<&str>) -> TOTP {
+fn get_totp(key: &OtpSecretKey) -> TOTP {
     TOTP {
         algorithm: Algorithm::SHA1,
         digits: OTP_DIGITS,
@@ -28,7 +23,7 @@ fn get_totp(key: &OtpSecretKey, label: Option<&str>) -> TOTP {
         step: 30,
         secret: key.expose_secret().clone(),
         issuer: Some("Warpgate".to_string()),
-        account_name: label.unwrap_or("").to_string(),
+        account_name: String::new(),
     }
 }
 
@@ -38,5 +33,5 @@ pub fn verify_totp(code: &str, key: &OtpSecretKey) -> bool {
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    get_totp(key, None).check(code, time)
+    get_totp(key).check(code, time)
 }

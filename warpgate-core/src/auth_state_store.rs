@@ -188,16 +188,6 @@ impl AuthStateStore {
         self.store.contains_key(id)
     }
 
-    /// Returns cloned `Arc` handles to every stored [`AuthState`].
-    ///
-    /// This only clones the handles and never locks the inner states, so the
-    /// store lock is held for the shortest possible time. Callers can then
-    /// inspect each state (which requires locking it) *after* releasing the
-    /// store lock, avoiding lock convoys on the store under concurrent logins.
-    pub fn snapshot_states(&self) -> Vec<Arc<Mutex<AuthState>>> {
-        self.store.values().map(|auth| auth.0.clone()).collect()
-    }
-
     pub fn get(&self, id: &UserSessionId) -> Option<Arc<Mutex<AuthState>>> {
         self.store.get(id).map(|x| x.0.clone())
     }

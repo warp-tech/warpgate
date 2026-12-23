@@ -108,14 +108,6 @@ impl SpecificTarget<TargetOptions> {
         }
     }
 
-    /// [`SpecificTarget::with_options`] for a target not narrowed to a protocol.
-    #[must_use]
-    pub fn with_any_options(mut self, change: impl FnOnce(&mut TargetOptions)) -> Self {
-        change(&mut self.target.options);
-        self.options = self.target.options.clone();
-        self
-    }
-
     pub fn narrow<O: TargetOptionsVariant>(self) -> Result<SpecificTarget<O>, WarpgateError> {
         SpecificTarget::try_new(self.target)
     }
