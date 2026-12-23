@@ -3,7 +3,6 @@
     import 'ui/layout.css'
     import {
         faComputer,
-        faEllipsisVertical,
         faTicket,
     } from '@fortawesome/free-solid-svg-icons'
     import {

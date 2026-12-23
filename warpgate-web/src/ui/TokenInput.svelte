@@ -51,7 +51,6 @@
 
     let draft = $state('')
     let error: string | null = $state(null)
-    let input: HTMLInputElement | undefined = $state()
 
     const SPLIT = /[,;\n\t]+/
 
@@ -161,7 +160,6 @@
             </span>
         {/each}
         <input
-            bind:this={input}
             bind:value={draft}
             {id}
             {disabled}

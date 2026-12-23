@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { faChevronRight, faCircle } from '@fortawesome/free-solid-svg-icons'
     import GroupColorIcon from './GroupColorIcon.svelte'
     import type { ResolvedGroup } from './groups'
     import type { GroupState } from './ItemList.svelte'

@@ -1,11 +1,3 @@
-import type { IconDefinition } from '@fortawesome/free-brands-svg-icons'
-import {
-    faArrowRightArrowLeft,
-    faDesktop,
-    faList,
-    faSquare,
-    faTerminal,
-} from '@fortawesome/free-solid-svg-icons'
 import {
     RecordingKind,
     type RecordingSnapshot,
@@ -153,34 +145,6 @@ export function recordingTypeLabel(recording: DescribedRecording): string {
     }
 
     return 'Unknown session type'
-}
-
-export function recordingTypeIcon(recording: DescribedRecording): IconDefinition {
-    const metadata = parseRecordingMetadata(recording)
-    switch (metadata?.type) {
-        case 'kubernetes-api':
-            return faList
-        case 'kubernetes-exec':
-            return faTerminal
-        case 'kubernetes-attach':
-            return faTerminal
-        case 'ssh-shell':
-            return faTerminal
-        case 'ssh-exec':
-            return faTerminal
-        case 'ssh-direct-tcpip':
-            return faArrowRightArrowLeft
-        case 'ssh-direct-socket':
-            return faArrowRightArrowLeft
-        case 'ssh-forwarded-tcpip':
-            return faArrowRightArrowLeft
-        case 'ssh-forwarded-socket':
-            return faArrowRightArrowLeft
-        case 'desktop':
-            return faDesktop
-    }
-
-    return faSquare
 }
 
 /** What opening a recording does with it. */

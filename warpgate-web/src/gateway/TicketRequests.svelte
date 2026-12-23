@@ -1,6 +1,6 @@
 <script lang="ts">
     import 'ui/layout.css'
-    import { faEyeSlash, faTicket } from '@fortawesome/free-solid-svg-icons'
+    import { faTicket } from '@fortawesome/free-solid-svg-icons'
     import ConnectionInstructions from 'common/ConnectionInstructions.svelte'
     import {
         formatDurationAsHumantime,

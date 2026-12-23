@@ -49,49 +49,6 @@ export function downloadBlob(content: string, filename: string): void {
     URL.revokeObjectURL(url)
 }
 
-type ClassValue =
-    | string
-    | number
-    | boolean
-    | null
-    | undefined
-    | ClassValue[]
-    | Record<string, unknown>
-
-export function toClassName(value: ClassValue): string {
-    let result = ''
-
-    if (typeof value === 'string' || typeof value === 'number') {
-        result += value
-    } else if (typeof value === 'object' && value !== null) {
-        if (Array.isArray(value)) {
-            result = value.map(toClassName).filter(Boolean).join(' ')
-        } else {
-            for (const key in value) {
-                if (value[key]) {
-                    if (result) {
-                        result += ' '
-                    }
-                    result += key
-                }
-            }
-        }
-    }
-
-    return result
-}
-
-export const classnames = (...args: ClassValue[]): string =>
-    args.map(toClassName).filter(Boolean).join(' ')
-
-export function uuid(): string {
-    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-        const r = Math.trunc(Math.random() * 16)
-        const v = c === 'x' ? r : (r & 0x3) | 0x8
-        return v.toString(16)
-    })
-}
-
 export function logoUrl(etag: string): string {
     return `/@warpgate/api/logo?v=${encodeURIComponent(etag)}`
 }

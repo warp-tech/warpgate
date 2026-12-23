@@ -59,7 +59,6 @@
 
     let query = $state('')
     let activeIndex = $state(0)
-    let input: HTMLInputElement | undefined = $state()
     let listEl: HTMLElement | undefined = $state()
 
     let pendingDangerous: PaletteAction | null = $state(null)
@@ -279,7 +278,6 @@
                 />
             </svg>
             <input
-                bind:this={input}
                 bind:value={query}
                 data-autofocus
                 type="text"

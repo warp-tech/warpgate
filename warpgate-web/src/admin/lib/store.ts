@@ -153,7 +153,6 @@ export const ADMIN_PERMISSIONS = [
 
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number]
 export type AdminPermissionKey = AdminPermission['key']
-export type AdminPermissionCategory = AdminPermission['category']
 
 export function emptyPermissions(): AdminPermissions {
     return ADMIN_PERMISSIONS.reduce(

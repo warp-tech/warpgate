@@ -1,8 +1,4 @@
 <script lang="ts">
-    import {
-        faDownload,
-        faRotateRight,
-    } from '@fortawesome/free-solid-svg-icons'
     import { createVirtualizer } from '@tanstack/svelte-virtual'
     import { api, type GetLogsRequest, type LogEntry } from 'admin/lib/api'
     import { stringifyError } from 'common/errors'

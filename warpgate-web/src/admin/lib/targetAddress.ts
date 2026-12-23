@@ -13,26 +13,3 @@ export const DEFAULT_PORTS: { [K in PortKind]: number } = {
     Rdp: 3389,
     Vnc: 5900,
 }
-
-function hostPort({ kind, host, port }: OptionsOf<PortKind>): string {
-    if (port === DEFAULT_PORTS[kind]) {
-        return host
-    }
-    return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
-}
-
-const ADDRESS: { [K in TargetKindName]: (_: OptionsOf<K>) => string } = {
-    Ssh: hostPort,
-    Http: o => o.url,
-    MySql: hostPort,
-    Postgres: hostPort,
-    Kubernetes: o => o.clusterUrl,
-    Rdp: hostPort,
-    Vnc: hostPort,
-}
-
-export function targetAddress(options: TargetOptions): string {
-    // TS can't correlate the indexed function with the narrowed argument.
-    const format = ADDRESS[options.kind] as (_: TargetOptions) => string
-    return format(options)
-}
