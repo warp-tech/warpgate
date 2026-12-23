@@ -952,6 +952,7 @@
         "tls": {
           "$ref": "#/$defs/Tls",
           "default": {
+            "crypto_level": "normal",
             "mode": "preferred",
             "verify": true
           }

@@ -10,7 +10,7 @@ use tracing::info;
 use warpgate_common::{
     RedisIamAuthService, RedisTargetAuth, SecretResolver, TargetRedisOptions, WarpgateError,
 };
-use warpgate_tls::{ClientTlsStream, MaybeTlsStream, TlsMode, configure_tls_connector};
+use warpgate_tls::{ClientTlsStream, MaybeTlsStream, TlsMode};
 
 use crate::error::RedisError;
 
@@ -29,12 +29,7 @@ impl RedisClient {
         let mut stream = MaybeTlsStream::<TcpStream, ClientTlsStream<TcpStream>>::new(tcp);
 
         if target.tls.mode != TlsMode::Disabled {
-            let accept_invalid_certs = !target.tls.verify;
-            let accept_invalid_hostname = false; // CA + hostname verification
-            let client_config = Arc::new(
-                configure_tls_connector(accept_invalid_certs, accept_invalid_hostname, None)
-                    .await?,
-            );
+            let client_config = Arc::new(target.tls.client_config()?);
             let domain = target
                 .host
                 .clone()

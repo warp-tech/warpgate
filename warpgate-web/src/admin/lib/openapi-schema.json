@@ -8100,7 +8100,8 @@
           "Postgres",
           "Kubernetes",
           "Vnc",
-          "Rdp"
+          "Rdp",
+          "Redis"
         ]
       },
       "Provider": {
@@ -10691,7 +10692,7 @@
           },
           "sso_groups": {
             "type": "array",
-            "description": "Mapped IdP group(s) seen in the last SSO login",
+            "description": "Mapped IdP group(s) seen in the last SSO login that activated this role assignment",
             "items": {
               "type": "string"
             }

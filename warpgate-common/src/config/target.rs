@@ -802,7 +802,8 @@ impl TargetOptions {
             Self::Http(TargetHTTPOptions { tls, .. })
             | Self::Kubernetes(TargetKubernetesOptions { tls, .. })
             | Self::MySql(TargetMySqlOptions { tls, .. })
-            | Self::Postgres(TargetPostgresOptions { tls, .. }) => Some(tls),
+            | Self::Postgres(TargetPostgresOptions { tls, .. })
+            | Self::Redis(TargetRedisOptions { tls, .. }) => Some(tls),
             Self::Ssh(_) | Self::Rdp(_) | Self::Vnc(_) => None,
         }
     }
@@ -836,7 +837,7 @@ impl TargetOptions {
                     options.tls_security = RdpTlsSecurity::Tls12;
                 }
             }
-            Self::Vnc(_) => {}
+            Self::Vnc(_) | Self::Redis(_) => {}
         }
         self
     }
@@ -1275,6 +1276,7 @@ mod tests {
             Protocol::Postgres => options("postgres", json!({"host": "h"})),
             Protocol::Vnc => options("vnc", json!({"host": "h"})),
             Protocol::Rdp => options("rdp", json!({"host": "h"})),
+            Protocol::Redis => options("redis", json!({"host": "h"})),
         }
     }
 
