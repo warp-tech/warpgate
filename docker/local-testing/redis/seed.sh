@@ -66,6 +66,9 @@ else
     TARGET_ID=$(api_post "targets" "{
       \"name\": \"$TARGET_NAME\",
       \"description\": \"Redis test target (docker redis-target:6379)\",
+      \"ticket_requests_disabled\": false,
+      \"ticket_require_approval\": false,
+      \"require_approval\": false,
       \"options\": {
         \"kind\": \"Redis\",
         \"host\": \"redis-target\",
@@ -89,6 +92,9 @@ else
     AUTH_TARGET_ID=$(api_post "targets" "{
       \"name\": \"$AUTH_TARGET_NAME\",
       \"description\": \"Redis test target requiring backend auth (docker redis-target-auth:6379)\",
+      \"ticket_requests_disabled\": false,
+      \"ticket_require_approval\": false,
+      \"require_approval\": false,
       \"options\": {
         \"kind\": \"Redis\",
         \"host\": \"redis-target-auth\",

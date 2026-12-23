@@ -937,6 +937,7 @@
         },
         "idle_timeout": {
           "default": null,
+          "description": "How long a session may go without traffic in either direction before\nWarpgate closes it (default `10m`, `0` disables it). A client that is\nquietly waiting, such as a `SUBSCRIBE` with no messages or a\n`BLPOP key 0`, counts as idle and is disconnected too: raise or disable\nthe timeout for targets used that way.",
           "type": [
             "string",
             "null"

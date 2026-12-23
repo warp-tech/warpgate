@@ -779,10 +779,13 @@
                                         title="Human-readable duration (e.g., '30m', '1h', '2h30m'). Default: 10m"
                                     >
                                     <small class="form-text text-muted">
-                                        How long an authenticated session can
-                                        remain idle before requiring
-                                        re-authentication. Examples: 30m, 1h,
-                                        2h30m. Leave empty for default (10m).
+                                        How long a session can go without any
+                                        traffic before it is closed. Examples:
+                                        30m, 1h, 2h30m, or 0 to disable. Leave
+                                        empty for default (10m). Clients that
+                                        wait quietly (SUBSCRIBE with no
+                                        messages, BLPOP key 0) count as idle:
+                                        raise or disable it for them.
                                     </small>
                                 </FormGroup>
                             </Section>

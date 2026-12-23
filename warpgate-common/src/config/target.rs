@@ -510,6 +510,11 @@ pub struct TargetRedisOptions {
     #[serde(default)]
     pub database: Option<u8>,
 
+    /// How long a session may go without traffic in either direction before
+    /// Warpgate closes it (default `10m`, `0` disables it). A client that is
+    /// quietly waiting, such as a `SUBSCRIBE` with no messages or a
+    /// `BLPOP key 0`, counts as idle and is disconnected too: raise or disable
+    /// the timeout for targets used that way.
     #[serde(default)]
     pub idle_timeout: Option<String>,
 
