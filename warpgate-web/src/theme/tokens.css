@@ -191,12 +191,12 @@
      * --------------------------------------------------------------- */
 
     --wg-font-sans:
-        "IBM Plex Sans", system-ui, -apple-system, "Segoe UI",
+        "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI",
         Roboto, "Helvetica Neue", Arial, "Noto Sans", "Liberation Sans",
         sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol",
         "Noto Color Emoji";
     --wg-font-mono:
-        "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
+        "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
         "Liberation Mono", monospace;
 
     --wg-text-headline-lg: 600 2rem / 2.375rem var(--wg-font-sans);

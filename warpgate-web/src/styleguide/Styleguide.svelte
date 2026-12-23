@@ -372,9 +372,9 @@
     <section>
         <h2>Mono candidates at 13px</h2>
         <p class="sg-note">
-            The question is letterform harmony with IBM Plex Sans in a real
-            table row, not bundle size. Caskaydia Cove already ships for
-            xterm.js; IBM Plex Mono costs about 14 KB more.
+            The question is letterform harmony with Plus Jakarta Sans in a real
+            table row. Caskaydia Cove already ships for xterm.js; JetBrains
+            Mono is the interface's mono.
         </p>
         <table class="sg-table">
             <thead>
@@ -387,7 +387,7 @@
             </thead>
             <tbody>
                 <tr>
-                    <td class="sg-face-label">IBM Plex Mono</td>
+                    <td class="sg-face-label">JetBrains Mono</td>
                     <td>Marta Kowalski</td>
                     <td style="font-family: var(--wg-font-mono)">
                         prod-bastion-01.eu-west-1:22
@@ -414,7 +414,7 @@
         </p>
         <div class="sg-mono-compare">
             <div>
-                <code class="sg-token">IBM Plex Mono</code>
+                <code class="sg-token">JetBrains Mono</code>
                 <div style="font: var(--wg-text-code-md)">
                     0O1lI 8B 5S 2Z 6G &amp; 0123456789
                 </div>
