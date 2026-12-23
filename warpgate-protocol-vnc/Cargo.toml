@@ -12,6 +12,7 @@ bytes.workspace = true
 ecb = { version = "0.2", default-features = false, features = ["block-padding"] }
 futures.workspace = true
 getrandom = "0.4"
+md-5 = { version = "0.11", default-features = false }
 num-bigint = { version = "0.5", default-features = false }
 tokio.workspace = true
 tracing.workspace = true

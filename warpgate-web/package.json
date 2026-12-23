@@ -33,6 +33,7 @@
         "@xterm/addon-fit": "^0.11",
         "@xterm/addon-unicode11": "^0.9",
         "@xterm/xterm": "^6.0",
+        "base32-encode": "^1.2.0",
         "copy-text-to-clipboard": "^3.2.2",
         "date-fns": "^4.4.0",
         "dequal": "^2.0.3",
