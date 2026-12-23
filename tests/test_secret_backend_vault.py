@@ -17,7 +17,6 @@ import requests
 from .api_client import admin_client, sdk
 from .conftest import VNC_BACKEND_SIZE, ProcessManager, VaultInstance
 from .util import (
-    _wait_timeout,
     alloc_port,
     mysql_client_opts,
     mysql_client_ssl_opt,

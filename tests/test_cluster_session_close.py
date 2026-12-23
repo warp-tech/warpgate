@@ -1,7 +1,7 @@
 import time
 from uuid import uuid4
 
-from .api_client import admin_client, sdk
+from .api_client import admin_client
 from .conftest import ProcessManager
 from .test_ssh_proto import common_args, setup_user_and_target
 from .util import read_until, wait_port

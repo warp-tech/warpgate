@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import requests
 
-from .api_client import admin_client, sdk
+from .api_client import admin_client
 from .conftest import ProcessManager, WarpgateProcess
 from .test_api import _create_user_api_token, _create_user_with_role
 from .test_ticket_requests import _default_params

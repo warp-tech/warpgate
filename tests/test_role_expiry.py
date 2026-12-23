@@ -15,8 +15,6 @@ import time
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-import pytest
-
 from .api_client import admin_client, sdk
 from .conftest import WarpgateProcess
 
