@@ -5,6 +5,8 @@ use bytes::Bytes;
 use tokio::sync::oneshot;
 use warpgate_core::DesktopInput;
 
+use crate::clipboard::relay::RelayMessage;
+
 /// Warpgate's verdict on a viewer's credentials, returned through the
 /// [`Event::AuthRequest`] reply channel.
 pub enum AuthVerdict {
@@ -40,6 +42,8 @@ pub enum Input {
     CursorDefault,
     CursorHidden,
     Clipboard(String),
+    ClipboardRelay(RelayMessage),
+    ReplayClipboardOffer,
     Shutdown,
 }
 
@@ -72,5 +76,8 @@ pub enum Event {
         width: u16,
         height: u16,
     },
+    ClipboardRelay(RelayMessage),
+    /// Viewer-originated text kept for the existing recording format, never forwarded twice.
+    ClipboardText(String),
     Input(DesktopInput),
 }

@@ -12,6 +12,7 @@ use warpgate_core::{AdmittedTarget, DesktopClientHandles, DesktopEvent, DesktopS
 
 use super::BackendBridge;
 use super::protocol::Input as ServerInput;
+use crate::clipboard::relay::RelayMessage;
 
 /// Bridge target-side desktop events to the viewer-facing RDP server. Every framebuffer
 /// update is a delta rectangle, so none may be dropped — a lost tile leaves that region
@@ -92,6 +93,21 @@ async fn frame_bridge(
     }
 }
 
+async fn clipboard_bridge(
+    mut relay_rx: tokio::sync::mpsc::UnboundedReceiver<RelayMessage>,
+    server_in: Sender<ServerInput>,
+) {
+    while let Some(message) = relay_rx.recv().await {
+        if server_in
+            .send(ServerInput::ClipboardRelay(message))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
 /// Connect to the target and start bridging its framebuffer, once auth is complete.
 pub(super) async fn connect_backend(
     services: &Services,
@@ -105,12 +121,16 @@ pub(super) async fn connect_backend(
         .await
         .map(Arc::new);
 
-    let DesktopClientHandles {
-        event_rx,
-        input_tx,
-        abort_tx,
-        logon_state,
-    } = crate::connect(
+    let (
+        DesktopClientHandles {
+            event_rx,
+            input_tx,
+            abort_tx,
+            logon_state,
+        },
+        clipboard_tx,
+        clipboard_rx,
+    ) = crate::connect_native(
         admitted,
         (screen.width, screen.height),
         services.secret_backends.clone(),
@@ -121,10 +141,17 @@ pub(super) async fn connect_backend(
     let frame_bridge = tokio::spawn(
         frame_bridge(event_rx, server_in_tx.clone(), recorder.clone()).in_current_span(),
     );
+    let clipboard_bridge =
+        tokio::spawn(clipboard_bridge(clipboard_rx, server_in_tx.clone()).in_current_span());
+    // A viewer may have copied several items while authentication and approval ran. Only
+    // the newest survives in ViewerClipboard; replay it now that forwarding is authorized.
+    server_in_tx.send(ServerInput::ReplayClipboardOffer).await?;
     Ok(BackendBridge {
         input_tx,
+        clipboard_tx,
         abort_tx,
         frame_bridge,
+        clipboard_bridge,
         recorder,
         dialed_at: Some(screen),
     })

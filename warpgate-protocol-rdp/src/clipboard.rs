@@ -1,5 +1,7 @@
 // https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpeclip/
 
+pub(crate) mod relay;
+
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -113,6 +115,7 @@ pub struct Clipboard<S> {
 impl<S: ClipboardSink + Clone> Clipboard<S> {
     /// A clipboard that may advertise from the moment it exists — the cliprdr *server* role,
     /// which opens the channel itself and is free to announce formats at any time.
+    #[allow(dead_code)]
     pub(crate) fn new(sink: S) -> Self {
         Self::with_readiness(sink, true)
     }
@@ -134,6 +137,7 @@ impl<S: ClipboardSink + Clone> Clipboard<S> {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) const fn sink(&self) -> &S {
         &self.sink
     }
