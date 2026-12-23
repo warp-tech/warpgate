@@ -16,6 +16,7 @@
     import Badge from 'ui/Badge.svelte'
     import 'ui/layout.css'
     import { link } from 'svelte-spa-router'
+    import Icon from 'ui/Icon.svelte'
 
     const kinds: {
         name: string
@@ -89,7 +90,7 @@
                         </span>
                         <small>{kind.description}</small>
                     </span>
-                    <span class="go" aria-hidden="true">→</span>
+                    <span class="go"><Icon name="chevron" /></span>
                 </a>
             </li>
         {/each}

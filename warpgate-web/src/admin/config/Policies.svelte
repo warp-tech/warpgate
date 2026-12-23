@@ -65,7 +65,7 @@
 
 <div class="wg-page-head">
     <div>
-        <h1>Policies</h1>
+        <h1>Sign-in policy</h1>
         <p class="wg-page-lede">
             What new users must present to authenticate, per protocol.
         </p>

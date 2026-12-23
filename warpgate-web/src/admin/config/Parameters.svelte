@@ -278,7 +278,7 @@
 
 <div class="parameters">
     <div class="wg-page-head">
-        <h1>global parameters</h1>
+        <h1>Global parameters</h1>
     </div>
 
     <PermissionGate

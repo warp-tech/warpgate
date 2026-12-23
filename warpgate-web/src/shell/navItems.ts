@@ -172,7 +172,7 @@ export const NAV_SECTIONS: NavSection[] = [
             },
             {
                 id: 'policies',
-                label: 'Policies',
+                label: 'Sign-in policy',
                 href: '#/config/policies',
                 match: '/config/policies',
                 icon: ICONS.checklist,

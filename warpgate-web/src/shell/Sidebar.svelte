@@ -22,7 +22,9 @@
         path: string
         collapsed?: boolean
         /** Rendered above the nav — the brand lives here, untouched. */
-        brand?: import('svelte').Snippet
+        brand?: import('svelte').Snippet<[boolean]>
+        /** Shown over the page on a narrow window: full width, no rail. */
+        drawer?: boolean
     }
 
     let {
@@ -30,6 +32,7 @@
         path,
         collapsed = $bindable(false),
         brand,
+        drawer = false,
     }: Props = $props()
 
     // Saved on the click only, so that a narrow window starting on the rail
@@ -49,7 +52,7 @@
 >
     {#if brand}
         <div class="wg-sidebar-brand">
-            {@render brand()}
+            {@render brand(collapsed)}
         </div>
     {/if}
 
@@ -130,27 +133,29 @@
         {/each}
     </div>
 
-    <button
-        type="button"
-        class="wg-sidebar-toggle"
-        aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        aria-expanded={!collapsed}
-        onclick={toggle}
-    >
-        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <path
-                d={collapsed ? 'M6 4l4 4-4 4' : 'M10 4L6 8l4 4'}
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-            />
-        </svg>
-        <span class="wg-nav-label">
-            {collapsed ? 'Expand' : 'Collapse'}
-        </span>
-    </button>
+    {#if !drawer}
+        <button
+            type="button"
+            class="wg-sidebar-toggle"
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!collapsed}
+            onclick={toggle}
+        >
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <path
+                    d={collapsed ? 'M6 4l4 4-4 4' : 'M10 4L6 8l4 4'}
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                />
+            </svg>
+            <span class="wg-nav-label">
+                {collapsed ? 'Expand' : 'Collapse'}
+            </span>
+        </button>
+    {/if}
 </nav>
 
 <style>

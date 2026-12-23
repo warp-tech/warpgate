@@ -20,9 +20,9 @@
      *   expired     past the retention period
      *   none        nothing was recorded
      *
-     * Inside a table row, the link keeps its keys and double-clicks to itself:
-     * the row opens the session on Enter and on a double-click, and would
-     * otherwise take both.
+     * Inside a table row, the link keeps its keys to itself: the row opens the
+     * session on Enter and would otherwise take it. The row leaves clicks on
+     * links alone.
      */
     import { RecordingKind, RecordingState } from 'admin/lib/api'
     import {
@@ -136,7 +136,6 @@
             aria-label={name}
             title={hint}
             onkeydown={keepToItself}
-            ondblclick={keepToItself}
         >
             {#if live}
                 <span class="live-dot" aria-hidden="true"></span>

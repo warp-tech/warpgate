@@ -94,12 +94,9 @@
 </div>
 
 <p class="intro">
-    Who may connect to which target, as which remote account, and when. Grant
-    Access gives a user an account on a target, directly or through an access
-    group; that is the whole permission. Policies limit when connections can
-    start and ask for approval outside working hours. Second factors and
-    session limits still apply on top. Admin roles, which govern this console,
-    are separate.
+    Who may connect to which target, as which account, and when. A grant,
+    direct or through an access group, is the whole permission; policies only
+    narrow it.
 </p>
 
 {#if pending}

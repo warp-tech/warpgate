@@ -47,11 +47,12 @@
             <p class="wg-page-lede">Permissions for administrators.</p>
         </div>
         <Button
+            icon="plus"
             variant="primary"
             size="compact"
             onclick={() => push('/config/admin-roles/create')}
         >
-            Create
+            Add an admin role
         </Button>
     </div>
 

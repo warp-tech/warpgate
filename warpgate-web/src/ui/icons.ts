@@ -59,6 +59,7 @@ export const ICONS = {
     check: 'M3 8.5l3.5 3.5L13 5',
     close: 'M4 4l8 8M12 4l-8 8',
     /** An open tray: nothing here yet. */
+    chevron: 'M6 4l4 4-4 4',
     inbox: 'M2 9l2-6h8l2 6v4H2zM2 9h3.5l1 1.5h3l1-1.5H14',
 } as const
 

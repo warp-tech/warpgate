@@ -63,7 +63,7 @@
     const portText = $derived(String(port))
 </script>
 
-<div class="section">
+<div class="section wg-field-stack">
     <div class="pair">
         <div class="grow">
             <Input label="Host" required mono bind:value={host} />

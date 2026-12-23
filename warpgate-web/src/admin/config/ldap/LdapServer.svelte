@@ -10,6 +10,7 @@
     import Loadable from 'common/Loadable.svelte'
     import { push } from 'svelte-spa-router'
     import Button from 'ui/Button.svelte'
+    import 'ui/layout.css'
     import ConfirmDialog from 'ui/ConfirmDialog.svelte'
     import Input from 'ui/Input.svelte'
     import { defaultLdapPortForTlsMode, testLdapConnection } from './common'
@@ -161,9 +162,11 @@
         </div>
 
         <form onsubmit={(e) => { e.preventDefault(); save() }}>
-            <Input label="Name" bind:value={name} required />
+            <div class="wg-field-stack">
+                <Input label="Name" bind:value={name} required />
 
-            <Input label="Description" bind:value={description} />
+                <Input label="Description" bind:value={description} />
+            </div>
 
             <LdapConnectionFields
                 bind:host
@@ -248,7 +251,7 @@
                     class="btn btn-secondary"
                     click={testConnection}
                 >
-                    Test Connection
+                    Test connection
                 </Button>
                 <Button type="button" class="btn btn-info" click={importUsers}>
                     Import users

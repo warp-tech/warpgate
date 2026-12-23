@@ -356,7 +356,7 @@
                                     href="#/config/access-control?target={target.id}"
                                 >
                                     <Icon name="access" size={14} />
-                                    Manage access in Access Control
+                                    Manage access in Access control
                                 </a>
                             {/snippet}
                         </Loadable>

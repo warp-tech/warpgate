@@ -325,6 +325,19 @@
         }
     }
 
+    /** "2 users, 1 group", leaving out whichever there is none of. */
+    function grantedTo(account: TargetAccount): string {
+        const { assignmentCount: users, groupGrantCount: groups } = account
+        return (
+            [
+                users ? `${users} ${users === 1 ? 'user' : 'users'}` : '',
+                groups ? `${groups} ${groups === 1 ? 'group' : 'groups'}` : '',
+            ]
+                .filter(Boolean)
+                .join(', ') || 'Nobody yet'
+        )
+    }
+
     // ---- deleting ----
     let deleting = $state<TargetAccount | null>(null)
 
@@ -349,7 +362,7 @@
 <p class="intro">
     The accounts Warpgate can sign in to {targetName} as. An account grants nobody
     anything: assign it to users, directly or through an access group, in
-    <a href="#/config/access-control?target={targetId}">Access Control</a>.
+    <a href="#/config/access-control?target={targetId}">Access control</a>.
 </p>
 
 {#if error}
@@ -389,7 +402,7 @@
                         <td class="muted">{account.credentialSource}</td>
                         <td>
                             <a href="#/config/access-control?target={targetId}">
-                                {account.assignmentCount} direct, {account.groupGrantCount} group
+                                {grantedTo(account)}
                             </a>
                         </td>
                         <td>
@@ -414,7 +427,7 @@
                                 </Button>
                                 <Button
                                     icon="trash"
-                                    variant="destructive"
+                                    variant="quiet-destructive"
                                     size="compact"
                                     disabled={!$adminPermissions.targetsEdit}
                                     onclick={() => (deleting = account)}
@@ -576,6 +589,7 @@
     }
 
     .table-wrap {
+        position: relative;
         overflow-x: auto;
         border: var(--wg-border-width) solid var(--wg-border);
         border-radius: var(--wg-radius-panel);

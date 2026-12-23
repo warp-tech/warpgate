@@ -135,8 +135,10 @@
     .wg-tablist {
         display: flex;
         gap: var(--wg-space-xs);
-        border-bottom: var(--wg-border-width) solid var(--wg-border);
-        overflow-x: auto;
+        /* Drawn inside the strip, not as a border the tabs overlap: that 1px
+         * overlap overflowed the scroll box and showed a vertical scrollbar. */
+        box-shadow: inset 0 calc(-1 * var(--wg-border-width)) 0 var(--wg-border);
+        overflow: auto hidden;
     }
 
     .wg-tab {
@@ -150,7 +152,6 @@
         /* The indicator is a transparent border that colours in, so the label
          * does not shift by 2px when a tab becomes active. */
         border-bottom: 2px solid transparent;
-        margin-bottom: calc(-1 * var(--wg-border-width));
         background: none;
         color: var(--wg-text-muted);
         font: var(--wg-text-label-md);

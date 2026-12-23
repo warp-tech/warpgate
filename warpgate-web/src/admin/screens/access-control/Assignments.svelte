@@ -22,6 +22,7 @@
     import { describeRules } from 'common/accessRules'
     import { stringifyError } from 'common/errors'
     import ProtocolLabel from 'common/ProtocolLabel.svelte'
+    import { protocolName } from 'common/targetKinds'
     import Badge from 'ui/Badge.svelte'
     import Button from 'ui/Button.svelte'
     import Callout from 'ui/Callout.svelte'
@@ -194,7 +195,7 @@
         }
     }
 
-    // ---- Grant Access / Edit Access: one dialog (GrantAccessModal) ----
+    // ---- Grant access / Edit access: one dialog (GrantAccessModal) ----
     let editorOpen = $state(false)
     let editing = $state<AccessAssignment | null>(null)
 
@@ -359,7 +360,7 @@
             disabled={!$adminPermissions.accessRolesAssign}
             onclick={openAdd}
         >
-            Grant Access
+            Grant access
         </Button>
     </div>
 </div>
@@ -407,7 +408,7 @@
                 disabled={!$adminPermissions.accessRolesAssign}
                 onclick={openAdd}
             >
-                Grant Access
+                Grant access
             </Button>
         {/snippet}
     </EmptyState>
@@ -463,7 +464,7 @@
                         </td>
                         <td class="wg-mono">
                             <ProtocolLabel protocol={a.protocol}>
-                                {a.protocol.toUpperCase()}
+                                {protocolName(a.protocol)}
                             </ProtocolLabel>
                         </td>
                         <td class="wg-mono">{a.account ?? '—'}</td>
@@ -518,7 +519,7 @@
                                         disabled={!$adminPermissions.accessRolesAssign}
                                         onclick={() => openEdit(a)}
                                     >
-                                        Edit Access
+                                        Edit
                                     </Button>
                                     <Button
                                         variant="ghost"
@@ -530,7 +531,7 @@
                                     </Button>
                                     <Button
                                         icon="trash"
-                                        variant="destructive"
+                                        variant="quiet-destructive"
                                         size="compact"
                                         disabled={!$adminPermissions.accessRolesAssign}
                                         onclick={() => (revoking = a)}
@@ -548,7 +549,7 @@
                                     </Button>
                                 {:else}
                                     <Button
-                                        variant="destructive"
+                                        variant="quiet-destructive"
                                         size="compact"
                                         disabled={!$adminPermissions.accessRolesAssign}
                                         onclick={() => (excluding = a)}
@@ -660,6 +661,7 @@
     }
 
     .table-wrap {
+        position: relative;
         overflow-x: auto;
         border: var(--wg-border-width) solid var(--wg-border);
         border-radius: var(--wg-radius-panel);

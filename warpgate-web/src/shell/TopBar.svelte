@@ -16,9 +16,18 @@
         onopenPalette?: () => void
         /** Right-aligned content — auth bar, theme switcher, requests. */
         trailing?: Snippet
+        /** Given only when the sidebar is a drawer; adds the menu button. */
+        onopenMenu?: () => void
+        menuButton?: HTMLButtonElement
     }
 
-    let { crumbs = [], onopenPalette, trailing }: Props = $props()
+    let {
+        crumbs = [],
+        onopenPalette,
+        trailing,
+        onopenMenu,
+        menuButton = $bindable(),
+    }: Props = $props()
 
     // Mac reads ⌘K, everything else Ctrl K. Detected from the platform rather
     // than the user agent string where possible.
@@ -33,6 +42,26 @@
 </script>
 
 <header class="wg-topbar">
+    {#if onopenMenu}
+        <button
+            bind:this={menuButton}
+            type="button"
+            class="wg-menu-trigger"
+            aria-label="Open menu"
+            onclick={onopenMenu}
+        >
+            <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
+                <path
+                    d="M2 4h12M2 8h12M2 12h12"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                />
+            </svg>
+        </button>
+    {/if}
+
     <Breadcrumbs {crumbs} />
 
     <div class="wg-topbar-spacer"></div>
@@ -97,6 +126,26 @@
         flex: none;
     }
 
+    .wg-menu-trigger {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+        width: var(--wg-control-height);
+        height: var(--wg-control-height);
+        padding: 0;
+        border: 0;
+        border-radius: var(--wg-radius-control);
+        background: none;
+        color: var(--wg-text);
+        cursor: pointer;
+    }
+
+    .wg-menu-trigger:focus-visible {
+        outline: var(--wg-focus-ring);
+        outline-offset: calc(-1 * var(--wg-focus-ring-width));
+    }
+
     .wg-palette-trigger {
         display: inline-flex;
         align-items: center;
@@ -135,6 +184,17 @@
 
     /* Below the compact breakpoint the trigger collapses to its icon; the
      * button keeps its text as the accessible name. */
+    @media (max-width: 767px) {
+        .wg-topbar {
+            gap: var(--wg-space-sm);
+            padding: 0 var(--wg-margin-mobile);
+        }
+
+        .wg-topbar-spacer {
+            min-width: 0;
+        }
+    }
+
     @media (max-width: 720px) {
         .wg-palette-trigger-text,
         kbd {

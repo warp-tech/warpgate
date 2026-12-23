@@ -453,7 +453,7 @@
                                     Edit
                                 </Button>
                                 <Button
-                                    variant="destructive"
+                                    variant="quiet-destructive"
                                     size="compact"
                                     icon="trash"
                                     disabled={!$adminPermissions.accessRolesAssign}
@@ -634,6 +634,7 @@
     }
 
     .table-wrap {
+        position: relative;
         margin-top: var(--wg-space-md);
         overflow-x: auto;
     }

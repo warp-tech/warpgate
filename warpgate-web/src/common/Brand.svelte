@@ -5,6 +5,10 @@
     import { get } from 'svelte/store'
     import { currentThemeFile } from 'theme'
     import logo from '../../public/assets/brand.svg?raw'
+    import mark from '../../public/assets/favicon.svg'
+
+    /** Only the mark, where the wordmark does not fit. */
+    let { compact = false }: { compact?: boolean } = $props()
 
     let element: HTMLElement | undefined = $state()
 
@@ -43,7 +47,14 @@
 </script>
 
 {#if $serverInfo?.logoEtag}
-    <img class="custom-logo" src={logoUrl($serverInfo.logoEtag)} alt="Logo">
+    <img
+        class="custom-logo"
+        class:compact
+        src={logoUrl($serverInfo.logoEtag)}
+        alt="Logo"
+    >
+{:else if compact}
+    <img class="mark" src={mark} alt="">
 {:else}
     <div bind:this={element} class="brand">
         {@html logo}
@@ -69,5 +80,15 @@
         max-width: 200px;
         object-fit: contain;
         object-position: left center;
+    }
+
+    .custom-logo.compact {
+        max-width: 24px;
+    }
+
+    .mark {
+        display: block;
+        width: 24px;
+        height: 24px;
     }
 </style>

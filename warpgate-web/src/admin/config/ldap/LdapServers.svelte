@@ -10,6 +10,7 @@
     } from 'common/ItemList.svelte'
     import { from, map, type Observable } from 'rxjs'
     import { link } from 'svelte-spa-router'
+    import Icon from 'ui/Icon.svelte'
 
     interface LdapServer {
         id: string
@@ -41,12 +42,13 @@
     <div class="page-summary-bar">
         <h1>LDAP servers</h1>
         <a
-            class="btn btn-primary ms-auto"
+            class="btn btn-primary btn-sm ms-auto"
             href="/config/ldap-servers/create"
             class:disabled={!$adminPermissions.configEdit}
             use:link
         >
-            Add LDAP Server
+            <Icon name="plus" size={14} />
+            Add an LDAP server
         </a>
     </div>
 
@@ -76,6 +78,9 @@
                     <strong class="me-auto">
                         {server.name}
                     </strong>
+                    <small class="d-block text-muted wg-mono">
+                        {server.host}:{server.port}
+                    </small>
                     {#if server.description}
                         <small class="d-block text-muted"
                             >{server.description}</small

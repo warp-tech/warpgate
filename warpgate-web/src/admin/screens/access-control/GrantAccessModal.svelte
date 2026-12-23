@@ -395,7 +395,7 @@
 
 <Modal
     bind:open
-    title={editing ? 'Edit Access' : 'Grant Access'}
+    title={editing ? 'Edit access' : 'Grant access'}
     size="lg"
     class="wg-grant-modal"
 >
@@ -618,7 +618,7 @@
             icon={editing ? 'check' : 'access'}
             disabled={!canSave}
         >
-            {saving ? 'Saving…' : editing ? 'Save changes' : 'Grant Access'}
+            {saving ? 'Saving…' : editing ? 'Save changes' : 'Grant access'}
         </Button>
     {/snippet}
 </Modal>

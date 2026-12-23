@@ -45,6 +45,12 @@ const PROTOCOL_KINDS: Record<string, TargetKind> = {
     rdp: TargetKind.Rdp,
 }
 
+/** A protocol as people write it: "MYSQL" and "mysql" read as "MySQL". */
+export function protocolName(protocol: string): string {
+    const kind = PROTOCOL_KINDS[protocol.trim().toLowerCase()]
+    return kind ? TARGET_KIND_LABELS[kind] : protocol
+}
+
 /**
  * The kind icon for a protocol as sessions and assignments name it ("SSH",
  * "rdp", "PostgreSQL"); `undefined` for one this does not know.

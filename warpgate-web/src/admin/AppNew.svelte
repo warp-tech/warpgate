@@ -259,13 +259,13 @@
 
 <Loadable promise={initPromise}>
     <AppShell permissions={$adminPermissions} {path} {crumbs}>
-        {#snippet brand()}
+        {#snippet brand(compact: boolean)}
             <a
                 href="/@warpgate"
                 class="wg-brand-link"
                 aria-label="Warpgate home"
             >
-                <Brand />
+                <Brand {compact} />
             </a>
         {/snippet}
 

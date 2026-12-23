@@ -3,6 +3,7 @@
         | 'primary'
         | 'secondary'
         | 'destructive'
+        | 'quiet-destructive'
         | 'ghost'
     export type ButtonSize = 'standard' | 'compact'
 </script>
@@ -245,6 +246,17 @@
         background: var(--wg-error);
         color: var(--wg-on-error);
         filter: brightness(0.9);
+    }
+
+    /* The same meaning, repeated down a table: red text, no red block on every
+     * row. The confirmation that follows carries the weight. */
+    .wg-btn-quiet-destructive {
+        background: transparent;
+        color: var(--wg-error);
+    }
+    .wg-btn-quiet-destructive:hover:not(:disabled) {
+        background: var(--wg-error-tint);
+        border-color: var(--wg-error);
     }
 
     /* Ghost — toolbar affordances that must not compete with real actions */

@@ -6,6 +6,7 @@
     import * as rx from 'rxjs'
     import { link, replace } from 'svelte-spa-router'
     import Button from 'ui/Button.svelte'
+    import 'ui/layout.css'
     import Callout from 'ui/Callout.svelte'
     import ConfirmDialog from 'ui/ConfirmDialog.svelte'
     import Input from 'ui/Input.svelte'
@@ -152,17 +153,19 @@
             <div class="page-summary-bar">
                 <div>
                     <h1>{role.name}</h1>
-                    <div class="text-muted">admin role</div>
+                    <div class="text-muted">Admin role</div>
                 </div>
             </div>
 
-            <Input label="Name" bind:value={role.name} {disabled} />
+            <div class="wg-field-stack">
+                <Input label="Name" bind:value={role.name} {disabled} />
 
-            <Input
-                label="Description"
-                bind:value={role.description}
-                {disabled}
-            />
+                <Input
+                    label="Description"
+                    bind:value={role.description}
+                    {disabled}
+                />
+            </div>
 
             <h4 class="mt-4">Permissions</h4>
             <div class="row g-3">

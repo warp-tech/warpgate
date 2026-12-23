@@ -189,6 +189,18 @@
         }
     }
 
+    // A click anywhere on the row opens it, except on the row's own controls
+    // and at the end of a drag that selected text to copy.
+    function onRowClick(event: MouseEvent, item: T) {
+        const control = (event.target as Element).closest(
+            'a, button, input, select, textarea, label',
+        )
+        if (control || window.getSelection()?.toString()) {
+            return
+        }
+        onrowactivate?.(item)
+    }
+
     function onRowKeydown(event: KeyboardEvent, item: T) {
         const self = event.currentTarget as HTMLTableRowElement
         switch (event.key) {
@@ -383,7 +395,7 @@
                 class:wg-row-activatable={!!onrowactivate}
                 onkeydown={e => onRowKeydown(e, entry)}
                 onfocus={() => (activeKey = key)}
-                ondblclick={() => onrowactivate?.(entry)}
+                onclick={e => onRowClick(e, entry)}
             >
                 {#if selectable}
                     <td class="wg-table-select-col">
@@ -411,7 +423,10 @@
     .wg-table-toolbar {
         display: flex;
         align-items: center;
+        flex-wrap: wrap;
+        justify-content: flex-end;
         gap: var(--wg-space-sm);
+        min-width: 0;
         margin-left: auto;
     }
 

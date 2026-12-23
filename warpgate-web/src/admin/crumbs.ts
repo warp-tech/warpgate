@@ -61,9 +61,11 @@ export function crumbsFor(path: string, leaf?: Crumb): Crumb[] {
         return crumbs
     }
 
-    // A trailing segment with a known label (…/create) becomes its own crumb.
+    // A trailing segment with a known label (…/create) becomes its own crumb,
+    // unless it is the item's own page: /config/users is not "Users / Users".
     const tail = path.split('/').filter(Boolean).pop()
-    if (tail && LEAF_LABELS[tail] && crumbs.length) {
+    const atItem = crumbs.length === 1 && !crumbs[0]?.href
+    if (tail && LEAF_LABELS[tail] && crumbs.length && !atItem) {
         crumbs.push({ label: LEAF_LABELS[tail] })
     }
 

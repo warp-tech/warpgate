@@ -242,6 +242,7 @@
         </p>
     </div>
     <Button
+        icon="plus"
         variant="primary"
         size="compact"
         disabled={!$adminPermissions.ticketsCreate}
@@ -539,7 +540,7 @@
     }
 
     .filters {
-        margin-bottom: var(--wg-space-md);
+        margin: var(--wg-space-md) 0;
     }
 
     .muted {

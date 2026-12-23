@@ -105,13 +105,19 @@
     <div class="d-flex gap-2 ms-auto">
         {#if $adminPermissions.sshKeysCreate}
             <Button
+                icon="plus"
                 variant="primary"
+                size="compact"
                 onclick={() => (generateModalOpen = true)}
             >
-                Generate
+                Generate a key
             </Button>
-            <Button variant="secondary" onclick={openImportKey}>
-                Import
+            <Button
+                variant="secondary"
+                size="compact"
+                onclick={openImportKey}
+            >
+                Import a key
             </Button>
         {/if}
     </div>
@@ -135,7 +141,7 @@
 
     <div class="list-group list-group-flush">
         {#each clientKeys as key (key.id)}
-            <div class="list-group-item px-0">
+            <div class="list-group-item key-row px-0">
                 <div class="d-flex align-items-center gap-2 mb-2">
                     <strong>{key.label}</strong>
                     {#if key.isDefault}
@@ -211,7 +217,7 @@
     {/if}
     <div class="list-group list-group-flush">
         {#each knownHosts as host (host.id)}
-            <div class="list-group-item">
+            <div class="list-group-item key-row px-0">
                 <div class="d-flex">
                     <strong> {host.host}:{host.port} </strong>
 
@@ -234,8 +240,28 @@
 {/if}
 
 <style lang="scss">
+    /* Name and actions above the key, not beside it. */
+    .key-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: var(--wg-space-xs);
+    }
+
     pre {
-        word-break: break-word;
-        white-space: normal;
+        margin: 0;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+        font: var(--wg-text-code-sm);
+        color: var(--wg-text-muted);
+    }
+
+    /* A post-quantum public key runs to dozens of lines. */
+    .key-row :global(.copyable) {
+        margin-bottom: 0;
+    }
+
+    .key-row :global(.copyable-text) {
+        max-height: 6rem;
+        overflow: auto;
     }
 </style>

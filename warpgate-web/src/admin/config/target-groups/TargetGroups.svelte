@@ -44,6 +44,7 @@
 <div class="wg-page-head">
     <h1>Target groups</h1>
     <Button
+        icon="plus"
         variant="primary"
         size="compact"
         disabled={!$adminPermissions.targetsCreate}

@@ -61,6 +61,12 @@
     max-width: 70ch;
 }
 
+/* Text alone in a heading that wraps beside buttons would be squeezed to a
+   word per line without a floor. */
+.wg-page-head > div:not(.wg-page-actions) {
+    min-width: min(100%, 16rem);
+}
+
 .wg-page-actions {
     display: flex;
     align-items: center;

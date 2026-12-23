@@ -123,7 +123,13 @@
 <div class="page-summary-bar">
     <h1>Secret backends</h1>
     {#if $adminPermissions.configEdit}
-        <Button class="ms-auto" variant="primary" onclick={openCreate}>
+        <Button
+            class="ms-auto"
+            icon="plus"
+            variant="primary"
+            size="compact"
+            onclick={openCreate}
+        >
             Add a secret backend
         </Button>
     {/if}

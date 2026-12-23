@@ -133,7 +133,6 @@
         // Upstream #2860 shows this as a list column; a gated target is the
         // first thing an operator scanning the list needs to know about.
         { key: 'approval', label: 'Admin approval', width: '9rem' },
-        { key: 'roles', label: 'Allowed roles', width: '10rem', align: 'end' },
     ]
 
     const groupOptions = $derived([
@@ -231,13 +230,6 @@
                     <span class="muted">Not required</span>
                 {/if}
             </td>
-            <td class="num">
-                {#if target.allowRoles.length}
-                    <Badge>{target.allowRoles.length}</Badge>
-                {:else}
-                    <span class="muted">none</span>
-                {/if}
-            </td>
         {/snippet}
 
         {#snippet empty()}
@@ -286,10 +278,6 @@
 
     .muted {
         color: var(--wg-text-muted);
-    }
-
-    .num {
-        text-align: right;
     }
 
     /* Group-header rows sit in tbody; Table's sticky rule is scoped to thead,

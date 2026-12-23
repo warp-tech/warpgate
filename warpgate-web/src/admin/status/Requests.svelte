@@ -178,7 +178,7 @@
 </script>
 
 <div class="page-summary-bar">
-    <h1>requests</h1>
+    <h1>Requests</h1>
 </div>
 
 <OnboardingHint>

@@ -381,6 +381,13 @@
         gap: 0.5rem;
     }
 
+    .docs a {
+        display: inline-flex;
+        align-items: center;
+        align-self: flex-start;
+        gap: var(--wg-space-sm);
+    }
+
     .secret-actions {
         display: flex;
         gap: 0.5rem;

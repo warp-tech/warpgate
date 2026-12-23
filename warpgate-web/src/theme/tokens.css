@@ -452,6 +452,13 @@ body {
     font: var(--wg-text-body-md);
 }
 
+/* :where() keeps this below every component rule, so a link styled as a
+ * button or a nav item is unaffected. */
+:where(a) {
+    color: var(--wg-primary);
+    text-underline-offset: 0.15em;
+}
+
 @media (prefers-reduced-motion: reduce) {
     :root {
         --wg-duration-instant: 0ms;
