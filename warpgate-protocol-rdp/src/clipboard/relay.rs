@@ -745,7 +745,10 @@ impl RelayCore {
                 self.local_format_requests.pop_front();
                 sink.send(ClipboardMessage::SendFormatData(response));
             }
-            RelayMessage::FileContentsRequest { offer_id, request } => {
+            RelayMessage::FileContentsRequest {
+                offer_id,
+                mut request,
+            } => {
                 let relay_stream_id = request.stream_id;
                 let Some(kind) = FileRequestKind::new(&request) else {
                     sink.relay(RelayMessage::FileContentsResponse {
@@ -771,6 +774,32 @@ impl RelayCore {
                         response: OwnedFileContentsResponse::new_error(relay_stream_id),
                     });
                     return;
+                }
+                let clamp = self
+                    .remote_offer
+                    .as_ref()
+                    .and_then(|remote| remote.file_list.as_ref())
+                    .map(|files| clamp_range_request(&mut request, files))
+                    .unwrap_or(RangeClamp::Invalid);
+                match clamp {
+                    RangeClamp::Ready => {}
+                    RangeClamp::Eof => {
+                        sink.relay(RelayMessage::FileContentsResponse {
+                            offer_id,
+                            response: OwnedFileContentsResponse::new_data_response(
+                                relay_stream_id,
+                                Vec::new(),
+                            ),
+                        });
+                        return;
+                    }
+                    RangeClamp::Invalid => {
+                        sink.relay(RelayMessage::FileContentsResponse {
+                            offer_id,
+                            response: OwnedFileContentsResponse::new_error(relay_stream_id),
+                        });
+                        return;
+                    }
                 }
                 let source_data_id = request.data_id;
                 self.remote_file_requests.insert(
@@ -892,6 +921,41 @@ impl FileRequestKind {
         (request.requested_size > 0 && request.requested_size <= MAX_FILE_RANGE_BYTES)
             .then_some(Self::Range(request.requested_size))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RangeClamp {
+    Ready,
+    Eof,
+    Invalid,
+}
+
+/// IronRDP validates a forwarded RANGE against the advertised file size and rejects a
+/// request whose end passes EOF. Clipboard readers legitimately ask for a full chunk and
+/// expect a short final read instead, so bound only the forwarded request. `PendingRemoteFile`
+/// retains the original (larger) limit when validating the response.
+fn clamp_range_request(request: &mut FileContentsRequest, files: &RemoteFileList) -> RangeClamp {
+    if !request.flags.contains(FileContentsFlags::RANGE) {
+        return RangeClamp::Ready;
+    }
+    let Ok(index) = usize::try_from(request.index) else {
+        return RangeClamp::Invalid;
+    };
+    let Some(file) = files.files.get(index) else {
+        return RangeClamp::Invalid;
+    };
+    let Some(file_size) = file.file_size else {
+        return RangeClamp::Ready;
+    };
+    if request.position > file_size {
+        return RangeClamp::Invalid;
+    }
+    if request.position == file_size {
+        return RangeClamp::Eof;
+    }
+    let remaining = u32::try_from(file_size - request.position).unwrap_or(u32::MAX);
+    request.requested_size = request.requested_size.min(remaining);
+    RangeClamp::Ready
 }
 
 #[derive(Debug)]
@@ -1323,7 +1387,7 @@ mod tests {
 
         target
             .backend
-            .on_file_contents_request(range_request(8, Some(90), 4096));
+            .on_file_contents_request(range_request(8, Some(90), 1024));
         let viewer_stream = relay_file_request(&mut target, &viewer, viewer_offer);
         let bytes = [0, 0xff, 0x80, 1];
         relay_file_response(
@@ -1360,6 +1424,73 @@ mod tests {
             response: OwnedFileContentsResponse::new_error(0xdead),
         });
         target.no_request();
+    }
+
+    #[test]
+    fn range_requests_are_clamped_to_remaining_bytes_and_eof() {
+        let mut viewer = Endpoint::new(RelaySide::Viewer);
+        let mut target = Endpoint::new(RelaySide::Target);
+        let offer_id = offer_files(&mut viewer, &target, 41);
+        target.backend.on_lock(LockDataId(90));
+
+        let mut final_chunk = range_request(8, Some(90), 4096);
+        final_chunk.position = 1000;
+        target.backend.on_file_contents_request(final_chunk);
+        let RelayMessage::FileContentsRequest { request, .. } = target.next_relay() else {
+            panic!("expected final range request");
+        };
+        let relay_stream = request.stream_id;
+        viewer
+            .clipboard
+            .handle(RelayMessage::FileContentsRequest { offer_id, request });
+        let Ok(ClipboardMessage::SendFileContentsRequest(forwarded)) = viewer.requests.try_recv()
+        else {
+            panic!("expected clamped range request");
+        };
+        assert_eq!(forwarded.requested_size, 234);
+        viewer
+            .backend
+            .on_file_contents_response(OwnedFileContentsResponse::new_data_response(
+                relay_stream,
+                vec![0xa5; 234],
+            ));
+        let RelayMessage::FileContentsResponse { response, .. } = viewer.next_relay() else {
+            panic!("expected final range response");
+        };
+        target
+            .clipboard
+            .handle(RelayMessage::FileContentsResponse { offer_id, response });
+        let Ok(ClipboardMessage::SendFileContentsResponse(response)) = target.requests.try_recv()
+        else {
+            panic!("expected short final response");
+        };
+        assert!(!response.is_error());
+        assert_eq!(response.stream_id(), 8);
+        assert_eq!(response.data().len(), 234);
+
+        let mut eof = range_request(9, Some(90), 4096);
+        eof.position = 1234;
+        target.backend.on_file_contents_request(eof);
+        let RelayMessage::FileContentsRequest { request, .. } = target.next_relay() else {
+            panic!("expected EOF range request");
+        };
+        viewer
+            .clipboard
+            .handle(RelayMessage::FileContentsRequest { offer_id, request });
+        viewer.no_request();
+        let RelayMessage::FileContentsResponse { response, .. } = viewer.next_relay() else {
+            panic!("expected empty EOF response");
+        };
+        target
+            .clipboard
+            .handle(RelayMessage::FileContentsResponse { offer_id, response });
+        let Ok(ClipboardMessage::SendFileContentsResponse(response)) = target.requests.try_recv()
+        else {
+            panic!("expected empty EOF response");
+        };
+        assert!(!response.is_error());
+        assert_eq!(response.stream_id(), 9);
+        assert!(response.data().is_empty());
     }
 
     #[test]
