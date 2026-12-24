@@ -45,7 +45,7 @@ sea-orm = { workspace = true, features = ["with-json"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
 strum = { version = "0.28", features = ["derive"] }
 thiserror.workspace = true
 time.workspace = true

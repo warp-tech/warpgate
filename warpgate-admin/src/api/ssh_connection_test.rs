@@ -3,7 +3,7 @@ use poem_openapi::{ApiResponse, Object, OpenApi};
 use russh::keys::PublicKeyBase64;
 use uuid::Uuid;
 use warpgate_common::{AdminPermission, TargetId, UserSessionId, WarpgateError};
-use warpgate_protocol_ssh::{RCCommand, RCEvent, RemoteClient, resolve_ssh_chain_for_admin};
+use warpgate_protocol_ssh::{RCCommand, RCEvent, SshTargetClient, resolve_ssh_chain_for_admin};
 
 use super::AdminContext;
 
@@ -59,7 +59,7 @@ impl Api {
             .collect::<Vec<_>>();
 
         let mut handles =
-            RemoteClient::create(UserSessionId(Uuid::new_v4()), admin.services().clone())?;
+            SshTargetClient::create(UserSessionId(Uuid::new_v4()), admin.services().clone())?;
         // Not `Connect`: that would go on to authenticate to the target once
         // the key had been reported, opening a session nothing is attached to.
         let _ = handles.command_tx.send((

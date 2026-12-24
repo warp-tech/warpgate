@@ -100,6 +100,17 @@
         }
       ]
     },
+    "socks": {
+      "$ref": "#/$defs/SocksConfig",
+      "default": {
+        "allow_cleartext": false,
+        "enable": false,
+        "external_host": null,
+        "external_port": null,
+        "listen": "127.0.0.1:1080",
+        "proxy_protocol": false
+      }
+    },
     "ssh": {
       "$ref": "#/$defs/SshConfig",
       "default": {
@@ -458,6 +469,47 @@
         "certificate",
         "key"
       ]
+    },
+    "SocksConfig": {
+      "description": "SOCKS5 is not encrypted. Passwords and traffic are sent in the clear",
+      "type": "object",
+      "properties": {
+        "allow_cleartext": {
+          "description": "Required to listen on anything but a loopback address",
+          "type": "boolean",
+          "default": false
+        },
+        "enable": {
+          "type": "boolean",
+          "default": false
+        },
+        "external_host": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "external_port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "listen": {
+          "$ref": "#/$defs/ListenEndpoint",
+          "default": "127.0.0.1:1080"
+        },
+        "proxy_protocol": {
+          "description": "Accept HAProxy PROXY protocol v1/v2 headers from the listener's peer.",
+          "type": "boolean",
+          "default": false
+        }
+      }
     },
     "SshConfig": {
       "type": "object",

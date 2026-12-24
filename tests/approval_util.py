@@ -12,7 +12,7 @@ from uuid import uuid4
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager
 from .test_ticket_requests import _default_params as default_params  # noqa: F401
-from .util import wait_port
+from .util import mysql_client_opts, mysql_client_ssl_opt, wait_port
 
 # Every admin-role permission, all off. Tests switch on only what they are
 # asserting about, so a role can't accidentally pass a check via a permission
@@ -135,6 +135,22 @@ def create_user_and_postgres_target(url, db_port, require_approval=True):
     return user, target
 
 
+def require_web_approval(api, user):
+    """Make the user's PostgreSQL logins need an in-browser approval too."""
+    api.update_user(
+        user.id,
+        sdk.UserDataRequest(
+            username=user.username,
+            credential_policy=sdk.UserRequireCredentialsPolicy(
+                postgres=[
+                    sdk.CredentialKind.PASSWORD,
+                    sdk.CredentialKind.WEBUSERAPPROVAL,
+                ],
+            ),
+        ),
+    )
+
+
 def create_approver(url, **perms):
     """A password user holding an admin role with only `perms` switched on, for
     testing who is allowed to resolve someone else's held session."""
@@ -202,6 +218,44 @@ def psql_held(processes: ProcessManager, gateway_postgres_port, user, target):
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
     )
+
+
+def mysql_held(processes: ProcessManager, gateway_mysql_port, user, target):
+    """Start mysql; its handshake blocks until the session is approved."""
+    wait_port(gateway_mysql_port, recv=False)
+    return processes.start(
+        [
+            "mysql",
+            "--user",
+            f"{user.username}#{target.name}",
+            "--password=123",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(gateway_mysql_port),
+            mysql_client_ssl_opt,
+            *mysql_client_opts,
+            "db",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+
+
+def assert_request_disappears(url, user, target):
+    """The request must clear on its own — no admin decision, and well inside
+    the approval window."""
+    with admin_client(url) as api:
+        for _ in range(40):
+            pending = [
+                a
+                for a in api.get_session_approvals()
+                if a.target == target.name and a.username == user.username
+            ]
+            if not pending:
+                return
+            time.sleep(0.25)
+    raise AssertionError("approval request outlived the session")
 
 
 def wait_for_recording(url, username, kind):

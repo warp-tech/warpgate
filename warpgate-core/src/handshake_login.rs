@@ -1,19 +1,22 @@
-//! The authorization flow shared by the database protocols (MySQL, PostgreSQL).
+//! The login flow of the protocols whose client sends a user name and a
+//! password inside the protocol's own handshake (MySQL, PostgreSQL, SOCKS).
 //!
-//! Both speak the same sequence — IP block, user lockout, credential policy,
-//! brute-force accounting, target authorization — and differ only in how they
-//! word a handful of messages. That difference is [`DbAuthTransport`];
-//! everything else is [`run_db_authorization`], so the two protocols cannot
-//! drift apart on any of the security-relevant steps.
+//! They run the same sequence: IP block, user lockout, credential policy,
+//! brute-force accounting, target authorization, administrator approval. They
+//! differ in how they talk to the client, which is [`HandshakeLoginTransport`].
+//! Everything else is [`run_handshake_login`], so the protocols cannot drift
+//! apart on a security-relevant step
 
 use std::net::IpAddr;
 
+use futures::FutureExt;
+use tokio::sync::oneshot;
 use tracing::{error, info, warn};
 use url::Url;
 use warpgate_common::auth::{
     AuthCredential, AuthResult, AuthSelector, CredentialKind, RememberApprovalBy,
 };
-use warpgate_common::{Protocol, Secret, UserSessionId, WarpgateError};
+use warpgate_common::{Protocol, Secret, TargetKind, UserSessionId, WarpgateError};
 
 use crate::approvals::{GateOutcome, GatedConnection};
 use crate::auth::{submit_credential, unless_refused};
@@ -23,8 +26,8 @@ use crate::{
     authorize_for_target_by_name, wait_for_auth_completion,
 };
 
-/// Credential kinds the database protocols can collect. In-browser approval
-/// is only offered where the protocol can show the prompt.
+/// In-browser approval is only offered where the protocol can show the
+/// prompt
 const fn supported_credential_kinds(web_approval: bool) -> &'static [CredentialKind] {
     if web_approval {
         &[CredentialKind::Password, CredentialKind::WebUserApproval]
@@ -34,13 +37,14 @@ const fn supported_credential_kinds(web_approval: bool) -> &'static [CredentialK
 }
 
 /// Proof that the success message has not been sent yet. Exactly one is minted
-/// per login and consumed by [`DbAuthTransport::send_auth_ok`], so a second send
-/// doesn't compile — both protocols' clients treat a repeat as a protocol error.
+/// per login and consumed by [`HandshakeLoginTransport::send_auth_ok`], so a second send
+/// doesn't compile. MySQL and PostgreSQL clients treat a repeat as a protocol
+/// error
 #[non_exhaustive]
 pub struct AuthOkPermit;
 
 #[allow(async_fn_in_trait)]
-pub trait DbAuthTransport {
+pub trait HandshakeLoginTransport {
     /// The owning protocol's error type. Core failures must convert into it so
     /// the flow can propagate rather than fail open.
     type Error: From<WarpgateError>;
@@ -59,23 +63,34 @@ pub trait DbAuthTransport {
     async fn prompt_password(&mut self) -> Result<Option<Secret<String>>, Self::Error>;
 
     /// Report a successful authentication. Consumes the login's only
-    /// [`AuthOkPermit`], which is what limits it to one call.
+    /// [`AuthOkPermit`], which is what limits it to one call. A protocol that
+    /// answers the client after the flow returns sends nothing here
     async fn send_auth_ok(&mut self, permit: AuthOkPermit) -> Result<(), Self::Error>;
 
     /// The gateway's externally reachable URL. Supplied by the protocol because
-    /// deriving it lives in a crate above this one.
-    async fn external_url(&mut self) -> Result<Url, Self::Error>;
+    /// deriving it lives in a crate above this one. Only called with
+    /// [`Self::SUPPORTS_WEB_APPROVAL`]
+    async fn external_url(&mut self) -> Result<Url, Self::Error> {
+        Err(no_web_approval_prompt().into())
+    }
 
-    /// Show the user the web-approval link. `Ok(false)` if this protocol has no
-    /// way to display one mid-authentication, which denies the login.
+    /// Show the user the web-approval link. `Ok(false)` denies the login. Only
+    /// called with [`Self::SUPPORTS_WEB_APPROVAL`]
     async fn send_web_approval_prompt(
         &mut self,
-        url: &Url,
-        identification_string: &str,
-    ) -> Result<bool, Self::Error>;
+        _url: &Url,
+        _identification_string: &str,
+    ) -> Result<bool, Self::Error> {
+        Err(no_web_approval_prompt().into())
+    }
 
-    /// Tell the client the login was denied.
+    /// Tell the client the login was denied. A protocol that answers the
+    /// client after the flow returns sends nothing here
     async fn send_denied(&mut self) -> Result<(), Self::Error>;
+
+    /// Completes when the client closes the connection, with the error that
+    /// ends the session. A login that waits for an approval is given up then
+    async fn client_closed(&mut self) -> Self::Error;
 
     /// Announce to the client that session is waiting for admin approval.
     /// The impl may take and consume the auth_ok permit at this point.
@@ -87,7 +102,11 @@ pub trait DbAuthTransport {
     }
 }
 
-async fn hold_for_admin_approval<T: DbAuthTransport>(
+fn no_web_approval_prompt() -> WarpgateError {
+    WarpgateError::InconsistentState("This protocol has no web approval prompt".into())
+}
+
+async fn hold_for_admin_approval<T: HandshakeLoginTransport>(
     transport: &mut T,
     services: &Services,
     authorization: TargetAuthorization,
@@ -95,20 +114,38 @@ async fn hold_for_admin_approval<T: DbAuthTransport>(
     connection: GatedConnection,
     auth_ok: &mut Option<AuthOkPermit>,
 ) -> Result<GateOutcome, T::Error> {
-    services
+    // The gate asks for the notice only once it waits. Sending it from here
+    // leaves the transport free to watch the client during the wait
+    let (waiting_tx, waiting_rx) = oneshot::channel();
+    // Boxed: the nested future types are too deep for the compiler to prove
+    // `Send` on the session task otherwise
+    let mut gate = services
         .require_admin_approval(authorization, session_id, connection, || async move {
-            transport.notify_awaiting_admin_approval(auth_ok).await
+            let _ = waiting_tx.send(());
+            Ok(())
         })
-        .await
+        .boxed();
+    tokio::select! {
+        biased;
+        outcome = &mut gate => return outcome,
+        _ = waiting_rx => {}
+    }
+
+    transport.notify_awaiting_admin_approval(auth_ok).await?;
+    tokio::select! {
+        outcome = &mut gate => outcome,
+        // Dropping the gate withdraws the request
+        error = transport.client_closed() => Err(error),
+    }
 }
 
-/// Authorizes a database-protocol login end to end.
+/// Authorizes a login end to end.
 ///
-/// `Ok(None)` means the login was denied and the client has already been told;
-/// the caller only has to stop. A returned [`ApprovedTarget`] is proof the user
+/// `Ok(None)` means the login was denied and
+/// [`HandshakeLoginTransport::send_denied`] has run. A returned [`ApprovedTarget`] is proof the user
 /// may open the target it names *and* that any administrator gate on it let this
 /// connection through.
-pub async fn run_db_authorization<T: DbAuthTransport>(
+pub async fn run_handshake_login<T: HandshakeLoginTransport>(
     transport: &mut T,
     services: &Services,
     session_id: UserSessionId,
@@ -180,7 +217,7 @@ pub async fn run_db_authorization<T: DbAuthTransport>(
     }
 }
 
-async fn authorize_user<T: DbAuthTransport>(
+async fn authorize_user<T: HandshakeLoginTransport>(
     transport: &mut T,
     services: &Services,
     session_id: UserSessionId,
@@ -225,13 +262,16 @@ async fn authorize_user<T: DbAuthTransport>(
                     return Ok(None);
                 };
 
-                let Some(authorization) = authorize_for_target_by_name(
+                let authorization = authorize_for_target_by_name(
                     services.config_provider.as_ref(),
                     &identity,
                     target_name,
                 )
                 .await?
-                else {
+                .filter(|authorization| {
+                    T::PROTOCOL.serves(TargetKind::from(&authorization.target().options))
+                });
+                let Some(authorization) = authorization else {
                     warn!("Target {target_name} not authorized for user {username}");
                     services
                         .login_protection
@@ -338,10 +378,12 @@ async fn authorize_user<T: DbAuthTransport>(
                 }
 
                 state_arc.lock().await.awaiting_web_approval(*TIMEOUT);
-                if !matches!(
-                    wait_for_auth_completion(&state_arc).await,
-                    AuthResult::Accepted { .. }
-                ) {
+                let result = tokio::select! {
+                    result = wait_for_auth_completion(&state_arc) => result,
+                    // The session ends with this error, which abandons the request
+                    error = transport.client_closed() => return Err(error),
+                };
+                if !matches!(result, AuthResult::Accepted { .. }) {
                     warn!("Web user approval failed");
                     transport.send_denied().await?;
                     return Ok(None);

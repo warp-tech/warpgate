@@ -6,7 +6,6 @@ mod exec_recording;
 mod russh_handler;
 mod service_output;
 mod session;
-mod session_handle;
 mod target_menu;
 mod target_phase;
 use std::borrow::Cow;
@@ -28,12 +27,11 @@ use tokio_util::task::AbortOnDropHandle;
 use tracing::*;
 use warpgate_common::helpers::net::{PreAuth, accept_loop};
 use warpgate_common::{ListenEndpoint, Protocol};
-use warpgate_core::{Services, State, UserSessionStateInit};
+use warpgate_core::{AbortSessionHandle, Services, State, UserSessionStateInit};
 use warpgate_db_entities::Parameters;
 
 use crate::keys::load_host_keys;
 use crate::post_quantum_only_algorithms;
-use crate::server::session_handle::SSHSessionHandle;
 
 const CLASSICAL_HOST_KEY_ALGORITHMS: &[Algorithm] = &[
     Algorithm::Ed25519,
@@ -119,7 +117,7 @@ async fn _handle_connection(
     remote_address: SocketAddr,
     pre_auth: PreAuth,
 ) -> Result<()> {
-    let (session_handle, session_handle_rx) = SSHSessionHandle::new();
+    let (session_handle, session_handle_rx) = AbortSessionHandle::new();
 
     let (server_handle, wrapped_stream) = State::register_user_session_with_stream(
         &services.state,

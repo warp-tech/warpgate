@@ -6,6 +6,8 @@ use poem_openapi::types::{IsObjectType, ParseError, ParseFromJSON, ParseResult, 
 use poem_openapi::{Enum, Object, Union};
 use rustls::{ClientConfig, RootCertStore};
 use schemars::JsonSchema;
+use sea_orm::prelude::StringLen;
+use sea_orm::{DeriveActiveEnum, EnumIter};
 use serde::{Deserialize, Serialize};
 use warpgate_tls::{
     RustlsSetupError, ServerVerification, TlsCryptoLevel, TlsMode, add_pem_certificates,
@@ -19,8 +21,8 @@ use super::defaults::{
 };
 use crate::secrets::{MaybeSecretRef, SecretRef, StoredSecrets};
 use crate::{
-    PostQuantumPolicy, Protocol, ProviderId, Secret, SshClientKeyId, StoredSecret, TargetGroupId,
-    TargetId,
+    PostQuantumPolicy, PostQuantumTargetProtocol, ProviderId, Secret, SshClientKeyId, StoredSecret,
+    TargetGroupId, TargetId,
 };
 
 macro_rules! openapi_object_via {
@@ -469,6 +471,22 @@ pub struct TargetVncOptions {
     pub auth: VncTargetAuth,
 }
 
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, JsonSchema)]
+pub struct TargetTcpOptions {
+    #[oai(validator(min_length = 1))]
+    #[schemars(length(min = 1))]
+    pub host: String,
+
+    #[oai(validator(minimum(value = "1")))]
+    #[schemars(range(min = 1))]
+    pub port: u16,
+
+    #[serde(default)]
+    #[oai(validator(minimum(value = "1")))]
+    #[schemars(range(min = 1))]
+    pub inactivity_timeout_seconds: Option<u64>,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Union, JsonSchema)]
 #[serde(tag = "kind")]
 #[oai(discriminator_name = "kind", one_of)]
@@ -721,6 +739,44 @@ pub enum TargetOptions {
     Vnc(TargetVncOptions),
     #[serde(rename = "rdp")]
     Rdp(TargetRdpOptions),
+    #[serde(rename = "tcp")]
+    Tcp(TargetTcpOptions),
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Clone, Copy, Enum, EnumIter, DeriveActiveEnum)]
+#[sea_orm(rs_type = "String", db_type = "String(StringLen::N(16))")]
+pub enum TargetKind {
+    #[sea_orm(string_value = "http")]
+    Http,
+    #[sea_orm(string_value = "kubernetes")]
+    Kubernetes,
+    #[sea_orm(string_value = "mysql")]
+    MySql,
+    #[sea_orm(string_value = "ssh")]
+    Ssh,
+    #[sea_orm(string_value = "postgres")]
+    Postgres,
+    #[sea_orm(string_value = "vnc")]
+    Vnc,
+    #[sea_orm(string_value = "rdp")]
+    Rdp,
+    #[sea_orm(string_value = "tcp")]
+    Tcp,
+}
+
+impl From<&TargetOptions> for TargetKind {
+    fn from(options: &TargetOptions) -> Self {
+        match options {
+            TargetOptions::Http(_) => Self::Http,
+            TargetOptions::Kubernetes(_) => Self::Kubernetes,
+            TargetOptions::MySql(_) => Self::MySql,
+            TargetOptions::Postgres(_) => Self::Postgres,
+            TargetOptions::Ssh(_) => Self::Ssh,
+            TargetOptions::Vnc(_) => Self::Vnc,
+            TargetOptions::Rdp(_) => Self::Rdp,
+            TargetOptions::Tcp(_) => Self::Tcp,
+        }
+    }
 }
 
 impl TargetOptions {
@@ -730,14 +786,16 @@ impl TargetOptions {
             | Self::Kubernetes(TargetKubernetesOptions { tls, .. })
             | Self::MySql(TargetMySqlOptions { tls, .. })
             | Self::Postgres(TargetPostgresOptions { tls, .. }) => Some(tls),
-            Self::Ssh(_) | Self::Rdp(_) | Self::Vnc(_) => None,
+            Self::Ssh(_) | Self::Rdp(_) | Self::Vnc(_) | Self::Tcp(_) => None,
         }
     }
 
     /// Resolve global policy overrides before using these options for a real connection.
     #[must_use]
     pub fn for_connection(mut self, policy: &PostQuantumPolicy) -> Self {
-        let required = policy.targets.contains(self.protocol());
+        let required = self
+            .post_quantum_protocol()
+            .is_some_and(|protocol| policy.targets.contains(protocol.into()));
         match &mut self {
             Self::Ssh(options) => {
                 if required {
@@ -763,7 +821,7 @@ impl TargetOptions {
                     options.tls_security = RdpTlsSecurity::Tls12;
                 }
             }
-            Self::Vnc(_) => {}
+            Self::Vnc(_) | Self::Tcp(_) => {}
         }
         self
     }
@@ -777,15 +835,16 @@ impl TargetOptions {
             .collect()
     }
 
-    pub const fn protocol(&self) -> Protocol {
+    const fn post_quantum_protocol(&self) -> Option<PostQuantumTargetProtocol> {
         match self {
-            Self::Ssh(_) => Protocol::Ssh,
-            Self::Http(_) => Protocol::Http,
-            Self::Kubernetes(_) => Protocol::Kubernetes,
-            Self::MySql(_) => Protocol::MySql,
-            Self::Postgres(_) => Protocol::Postgres,
-            Self::Vnc(_) => Protocol::Vnc,
-            Self::Rdp(_) => Protocol::Rdp,
+            Self::Ssh(_) => Some(PostQuantumTargetProtocol::Ssh),
+            Self::Http(_) => Some(PostQuantumTargetProtocol::Http),
+            Self::Kubernetes(_) => Some(PostQuantumTargetProtocol::Kubernetes),
+            Self::MySql(_) => Some(PostQuantumTargetProtocol::MySql),
+            Self::Postgres(_) => Some(PostQuantumTargetProtocol::Postgres),
+            Self::Rdp(_) => Some(PostQuantumTargetProtocol::Rdp),
+            // Do not support PQ
+            Self::Vnc(_) | Self::Tcp(_) => None,
         }
     }
 
@@ -907,6 +966,7 @@ impl TargetSecrets for TargetOptions {
             Self::Postgres(o) => o.secrets_mut(),
             Self::Vnc(o) => o.secrets_mut(),
             Self::Rdp(o) => o.secrets_mut(),
+            Self::Tcp(_) => vec![],
         }
     }
 }
@@ -948,17 +1008,18 @@ impl StoredSecrets for Target {
 #[cfg(test)]
 mod tests {
 
+    use sea_orm::Iterable;
     use serde_json::json;
 
     use super::{
         DatabaseTargetAuth, DatabaseTargetIamRoleAuth, DatabaseTargetPasswordAuth, MaybeSecretRef,
-        PostQuantumPolicy, PostgresProtocolVersion, Protocol, RdpTargetCompression, RdpTlsSecurity,
+        PostQuantumPolicy, PostgresProtocolVersion, RdpTargetCompression, RdpTlsSecurity,
         SSHTargetAuth, SecretRef, SshCryptoLevel, SshTargetCertificateAuth, SshTargetIamRoleAuth,
-        SshTargetPasswordAuth, SshTargetPublicKeyAuth, Target, TargetHTTPOptions,
+        SshTargetPasswordAuth, SshTargetPublicKeyAuth, Target, TargetHTTPOptions, TargetKind,
         TargetKubernetesOptions, TargetMySqlOptions, TargetOptions, TargetPostgresOptions,
         TargetRdpOptions, TargetSSHOptions, Tls, TlsCryptoLevel, TlsMode,
     };
-    use crate::{PostQuantumTargetProtocol, StoredSecrets};
+    use crate::{Protocol, StoredSecrets};
 
     const REFERENCE: &str = "secret://vault-prod/secret/db#password";
 
@@ -1178,39 +1239,40 @@ mod tests {
         assert_eq!(tls.to_json().unwrap()["ca"], pem);
     }
 
-    fn default_options(protocol: Protocol) -> TargetOptions {
+    fn default_options(kind: TargetKind) -> TargetOptions {
         let options = |kind: &str, body: serde_json::Value| {
             serde_json::from_value(json!({ kind: body })).unwrap()
         };
-        match protocol {
-            Protocol::Ssh => options("ssh", json!({"host": "h"})),
-            Protocol::Http => options("http", json!({"url": "http://t"})),
-            Protocol::Kubernetes => options("kubernetes", json!({"cluster_url": "https://k"})),
-            Protocol::MySql => options("mysql", json!({"host": "h"})),
-            Protocol::Postgres => options("postgres", json!({"host": "h"})),
-            Protocol::Vnc => options("vnc", json!({"host": "h"})),
-            Protocol::Rdp => options("rdp", json!({"host": "h"})),
+        match kind {
+            TargetKind::Ssh => options("ssh", json!({"host": "h"})),
+            TargetKind::Http => options("http", json!({"url": "http://t"})),
+            TargetKind::Kubernetes => options("kubernetes", json!({"cluster_url": "https://k"})),
+            TargetKind::MySql => options("mysql", json!({"host": "h"})),
+            TargetKind::Postgres => options("postgres", json!({"host": "h"})),
+            TargetKind::Vnc => options("vnc", json!({"host": "h"})),
+            TargetKind::Rdp => options("rdp", json!({"host": "h"})),
+            TargetKind::Tcp => options("tcp", json!({"host": "h", "port": 1})),
         }
     }
 
     #[test]
-    fn the_target_policy_tightens_exactly_the_protocols_it_can() {
+    fn the_target_policy_tightens_exactly_the_targets_it_can() {
         let everything = PostQuantumPolicy {
             targets: Protocol::all().collect(),
             ..Default::default()
         };
-        for protocol in Protocol::all() {
-            let stored = default_options(protocol);
-            assert_eq!(stored.protocol(), protocol);
+        for kind in TargetKind::iter() {
+            let stored = default_options(kind);
+            assert_eq!(TargetKind::from(&stored), kind);
             assert_eq!(
                 stored.clone().for_connection(&PostQuantumPolicy::default()),
                 stored,
-                "{protocol}"
+                "{kind:?}"
             );
             assert_eq!(
                 stored.clone().for_connection(&everything) != stored,
-                PostQuantumTargetProtocol::of(protocol).is_some(),
-                "{protocol}"
+                stored.post_quantum_protocol().is_some(),
+                "{kind:?}"
             );
         }
     }
@@ -1221,7 +1283,8 @@ mod tests {
             targets: [Protocol::MySql].into_iter().collect(),
             ..Default::default()
         };
-        let TargetOptions::MySql(mysql) = default_options(Protocol::MySql).for_connection(&policy)
+        let TargetOptions::MySql(mysql) =
+            default_options(TargetKind::MySql).for_connection(&policy)
         else {
             unreachable!()
         };
@@ -1240,7 +1303,7 @@ mod tests {
         assert_eq!(http.tls.mode, TlsMode::Required);
 
         let TargetOptions::Ssh(ssh) =
-            default_options(Protocol::Ssh).for_connection(&PostQuantumPolicy {
+            default_options(TargetKind::Ssh).for_connection(&PostQuantumPolicy {
                 targets: [Protocol::Ssh].into_iter().collect(),
                 ..Default::default()
             })

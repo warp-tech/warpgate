@@ -15,6 +15,7 @@ from .approval_util import (
     default_params,
     grant_admin_role,
     psql_held,
+    require_web_approval,
     wait_for_pending_approval,
 )
 from .conftest import ProcessManager, WarpgateProcess
@@ -97,18 +98,7 @@ class Test:
         url = f"https://localhost:{shared_wg.http_port}"
         user, target = create_user_and_postgres_target(url, shared_postgres_port)
         with admin_client(url) as api:
-            api.update_user(
-                user.id,
-                sdk.UserDataRequest(
-                    username=user.username,
-                    credential_policy=sdk.UserRequireCredentialsPolicy(
-                        postgres=[
-                            sdk.CredentialKind.PASSWORD,
-                            sdk.CredentialKind.WEBUSERAPPROVAL,
-                        ],
-                    ),
-                ),
-            )
+            require_web_approval(api, user)
 
         session = aiohttp.ClientSession()
         headers = {"Host": f"localhost:{shared_wg.http_port}"}

@@ -152,6 +152,18 @@ pub enum AuditEvent {
         role_name: String,
         by: ChangedBy,
     },
+    SocksConnectionClosed {
+        session_id: Uuid,
+        target_name: String,
+        target_id: TargetId,
+        user_id: UserId,
+        username: String,
+        /// From the client to the target
+        bytes_sent: u64,
+        /// From the target to the client
+        bytes_received: u64,
+        reason: &'static str,
+    },
     // currently used for RDP logon PDU
     TargetLogon {
         session_id: Uuid,
@@ -588,6 +600,31 @@ impl AuditEvent {
                     username = %username,
                     related_users = %format_related_ids(&[*user_id]),
                     "Target session ended"
+                );
+            }
+            Self::SocksConnectionClosed {
+                session_id,
+                target_name,
+                target_id,
+                user_id,
+                username,
+                bytes_sent,
+                bytes_received,
+                reason,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "SocksConnectionClosed1",
+                    session_id = %session_id,
+                    target_id = %target_id,
+                    target_name = %target_name,
+                    user_id = %user_id,
+                    username = %username,
+                    bytes_sent,
+                    bytes_received,
+                    reason,
+                    related_users = %format_related_ids(&[*user_id]),
+                    "SOCKS connection closed"
                 );
             }
             Self::TargetLogon {

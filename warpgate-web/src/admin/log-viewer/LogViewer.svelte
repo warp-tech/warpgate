@@ -322,6 +322,18 @@
         username: string
     }
 
+    interface SocksConnectionClosed1 {
+        _type: 'SocksConnectionClosed1'
+        session_id: string
+        target_id: string
+        target_name: string
+        user_id: string
+        username: string
+        bytes_sent: string
+        bytes_received: string
+        reason: string
+    }
+
     interface TicketCreated1 {
         _type: 'TicketCreated1'
         ticket_id: string
@@ -435,6 +447,7 @@
         | UserAuthenticationFailed1
         | TargetSessionStarted1
         | TargetSessionEnded1
+        | SocksConnectionClosed1
         | CredentialChanged1
         | TicketCreated1
         | TicketDeleted1
@@ -464,6 +477,7 @@
         'UserAuthenticationFailed1',
         'TargetSessionStarted1',
         'TargetSessionEnded1',
+        'SocksConnectionClosed1',
         'CredentialCreated1',
         'CredentialUpdated1',
         'CredentialDeleted1',
@@ -704,15 +718,15 @@
                                             name={richEntry.username}
                                         />
                                         {#if richEntry.credentials}
-                                            <span class="badge bg-secondary"
-                                                >{richEntry.credentials}</span
-                                            >
+                                            <span class="badge bg-secondary">
+                                                {richEntry.credentials}
+                                            </span>
                                         {/if}
                                         {#if richEntry.client_ip}
-                                            <span class="text-muted"
-                                                >from
-                                                {richEntry.client_ip}</span
-                                            >
+                                            <span class="text-muted">
+                                                from
+                                                {richEntry.client_ip}
+                                            </span>
                                         {/if}
                                     </div>
                                 {:else if richEntry?._type ===
@@ -727,26 +741,27 @@
                                                 name={richEntry.username}
                                             />
                                         {:else}
-                                            <strong
-                                                >{richEntry.username}</strong
-                                            >
+                                            <strong>
+                                                {richEntry.username}
+                                            </strong>
                                         {/if}
                                         {#if richEntry.credentials}
-                                            <span class="badge bg-secondary"
-                                                >{richEntry.credentials}</span
-                                            >
+                                            <span class="badge bg-secondary">
+                                                {richEntry.credentials}
+                                            </span>
                                         {/if}
                                         {#if richEntry.reason}
                                             <span
                                                 class="badge auth-failed-reason"
-                                                >{richEntry.reason}</span
                                             >
+                                                {richEntry.reason}
+                                            </span>
                                         {/if}
                                         {#if richEntry.client_ip}
-                                            <span class="text-muted"
-                                                >from
-                                                {richEntry.client_ip}</span
-                                            >
+                                            <span class="text-muted">
+                                                from
+                                                {richEntry.client_ip}
+                                            </span>
                                         {/if}
                                     </div>
                                 {:else if richEntry?._type ===
@@ -778,6 +793,25 @@
                                         />
                                     </div>
                                 {:else if richEntry?._type ===
+                                    'SocksConnectionClosed1'}
+                                    <div class="rich-entry">
+                                        SOCKS connection closed for
+                                        <UserBadge
+                                            id={richEntry.user_id}
+                                            name={richEntry.username}
+                                        />
+                                        on target
+                                        <TargetBadge
+                                            id={richEntry.target_id}
+                                            name={richEntry.target_name}
+                                        />
+                                        ({richEntry.reason}):
+                                        {richEntry.bytes_sent}
+                                        bytes sent,
+                                        {richEntry.bytes_received}
+                                        received
+                                    </div>
+                                {:else if richEntry?._type ===
                                     'CredentialCreated1' ||
                                     richEntry?._type === 'CredentialUpdated1' ||
                                     richEntry?._type === 'CredentialDeleted1'}
@@ -790,9 +824,9 @@
                                         {richEntry.credential_type}
                                         credential
                                         {#if richEntry.credential_name}
-                                            <strong
-                                                >{richEntry.credential_name}</strong
-                                            >
+                                            <strong>
+                                                {richEntry.credential_name}
+                                            </strong>
                                         {/if}
                                         {preposition}
                                         <UserBadge
@@ -845,21 +879,21 @@
                                             name={richEntry.username}
                                         />
                                         ran
-                                        <strong
-                                            >{formatJsonList(
+                                        <strong>
+                                            {formatJsonList(
                                                 richEntry.command,
                                                 ' ',
-                                            ) || '(image entrypoint)'}</strong
-                                        >
+                                            ) || '(image entrypoint)'}
+                                        </strong>
                                         in
-                                        <strong
-                                            >{richEntry.namespace}/{richEntry.pod}</strong
-                                        >
+                                        <strong>
+                                            {richEntry.namespace}/{richEntry.pod}
+                                        </strong>
                                         {#if richEntry.container}
                                             container
-                                            <strong
-                                                >{richEntry.container}</strong
-                                            >
+                                            <strong>
+                                                {richEntry.container}
+                                            </strong>
                                         {/if}
                                         on
                                         <TargetBadge
@@ -875,14 +909,14 @@
                                             name={richEntry.username}
                                         />
                                         attached to
-                                        <strong
-                                            >{richEntry.namespace}/{richEntry.pod}</strong
-                                        >
+                                        <strong>
+                                            {richEntry.namespace}/{richEntry.pod}
+                                        </strong>
                                         {#if richEntry.container}
                                             container
-                                            <strong
-                                                >{richEntry.container}</strong
-                                            >
+                                            <strong>
+                                                {richEntry.container}
+                                            </strong>
                                         {/if}
                                         on
                                         <TargetBadge
@@ -900,17 +934,17 @@
                                         forwarded
                                         {#if richEntry.ports}
                                             port(s)
-                                            <strong
-                                                >{formatJsonList(
+                                            <strong>
+                                                {formatJsonList(
                                                     richEntry.ports,
                                                     ', ',
-                                                )}</strong
-                                            >
+                                                )}
+                                            </strong>
                                         {/if}
                                         from
-                                        <strong
-                                            >{richEntry.namespace}/{richEntry.pod}</strong
-                                        >
+                                        <strong>
+                                            {richEntry.namespace}/{richEntry.pod}
+                                        </strong>
                                         on
                                         <TargetBadge
                                             id={richEntry.target_id}
@@ -923,9 +957,9 @@
                                         Cluster rejected
                                         <strong>{richEntry.subresource}</strong>
                                         on
-                                        <strong
-                                            >{richEntry.namespace}/{richEntry.pod}</strong
-                                        >
+                                        <strong>
+                                            {richEntry.namespace}/{richEntry.pod}
+                                        </strong>
                                         for
                                         <UserBadge
                                             id={richEntry.user_id}
@@ -943,18 +977,18 @@
                                             name={richEntry.username}
                                         />
                                         added debug container
-                                        <strong
-                                            >{richEntry.debug_container}</strong
-                                        >
+                                        <strong>
+                                            {richEntry.debug_container}
+                                        </strong>
                                         ({richEntry.image}) to
-                                        <strong
-                                            >{richEntry.namespace}/{richEntry.pod}</strong
-                                        >
+                                        <strong>
+                                            {richEntry.namespace}/{richEntry.pod}
+                                        </strong>
                                         {#if richEntry.target_container}
                                             targeting
-                                            <strong
-                                                >{richEntry.target_container}</strong
-                                            >
+                                            <strong>
+                                                {richEntry.target_container}
+                                            </strong>
                                         {/if}
                                         on
                                         <TargetBadge
@@ -976,18 +1010,18 @@
                                             ? 'created'
                                             : 'updated'}
                                         pod
-                                        <strong
-                                            >{richEntry.namespace}/{richEntry.pod}</strong
-                                        >
+                                        <strong>
+                                            {richEntry.namespace}/{richEntry.pod}
+                                        </strong>
                                         ({formatJsonList(
                                             richEntry.images,
                                             ', ',
                                         ) || 'no images named'})
                                         {#if richEntry.node_name}
                                             on node
-                                            <strong
-                                                >{richEntry.node_name}</strong
-                                            >
+                                            <strong>
+                                                {richEntry.node_name}
+                                            </strong>
                                         {/if}
                                         on
                                         <TargetBadge
@@ -1022,10 +1056,10 @@
                                             name={richEntry.username}
                                         />
                                         sent
-                                        <strong
-                                            >{richEntry.method}
-                                            {richEntry.path}</strong
-                                        >
+                                        <strong>
+                                            {richEntry.method}
+                                            {richEntry.path}
+                                        </strong>
                                         with a body Warpgate could not read ({richEntry.content_type ??
                                             'no content type'},
                                         {richEntry.body_length}

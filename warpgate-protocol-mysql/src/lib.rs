@@ -3,7 +3,6 @@ mod common;
 mod error;
 mod relay;
 mod session;
-mod session_handle;
 mod stream;
 use std::fmt::Debug;
 
@@ -13,11 +12,10 @@ use futures::future::BoxFuture;
 use tracing::{Instrument, error, info, warn};
 use warpgate_common::helpers::net::accept_loop;
 use warpgate_common::{ListenEndpoint, Protocol};
-use warpgate_core::{ProtocolServer, Services, State, UserSessionStateInit};
+use warpgate_core::{AbortSessionHandle, ProtocolServer, Services, State, UserSessionStateInit};
 use warpgate_tls::{PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey};
 
 use crate::session::MySqlSession;
-use crate::session_handle::MySqlSessionHandle;
 
 pub struct MySQLProtocolServer {
     services: Services,
@@ -62,7 +60,7 @@ impl ProtocolServer for MySQLProtocolServer {
                     let tls_config = tls_config.clone();
                     let services = services.clone();
                     async move {
-                        let (session_handle, mut abort_rx) = MySqlSessionHandle::new();
+                        let (session_handle, mut abort_rx) = AbortSessionHandle::new();
 
                         let (server_handle, wrapped_stream) =
                             State::register_user_session_with_stream(

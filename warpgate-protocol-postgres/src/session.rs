@@ -20,8 +20,8 @@ use warpgate_common::{
 };
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::{
-    AdmittedTarget, ApprovedTarget, AuthOkPermit, DbAuthTransport, Services, WarpgateServerHandle,
-    run_db_authorization,
+    AdmittedTarget, ApprovedTarget, AuthOkPermit, HandshakeLoginTransport, Services,
+    WarpgateServerHandle, run_handshake_login,
 };
 use warpgate_tls::{PostQuantumPreferringServerConfig, ServerTlsStream};
 
@@ -48,7 +48,7 @@ pub struct PostgresSession<S: AsyncRead + AsyncWrite + Send + Unpin> {
     cancel_key_remap: Option<(SecretKey, SecretKey)>,
 }
 
-impl<S: AsyncRead + AsyncWrite + Send + Unpin> DbAuthTransport for PostgresSession<S> {
+impl<S: AsyncRead + AsyncWrite + Send + Unpin> HandshakeLoginTransport for PostgresSession<S> {
     type Error = PostgresError;
 
     const PROTOCOL: Protocol = crate::common::PROTOCOL_NAME;
@@ -140,6 +140,10 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> DbAuthTransport for PostgresSessi
             ]))?;
         self.stream.flush().await?;
         Ok(())
+    }
+
+    async fn client_closed(&mut self) -> PostgresError {
+        self.stream.closed().await.into()
     }
 
     async fn send_denied(&mut self) -> Result<(), PostgresError> {
@@ -280,7 +284,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> PostgresSession<S> {
 
         let services = self.services.clone();
         let Some(approved) =
-            run_db_authorization(&mut self, &services, session_id, selector, remote_ip).await?
+            run_handshake_login(&mut self, &services, session_id, selector, remote_ip).await?
         else {
             return Ok(());
         };

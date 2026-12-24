@@ -20,10 +20,12 @@
         makeExamplePostgreSQLURI,
         makeExampleSCPCommand,
         makeExampleSSHCommand,
+        makeExampleSSHForwardCommand,
         makeKubeconfig,
         makeMySQLUsername,
         makeOidcKubeconfig,
         makePostgreSQLUsername,
+        makeSocksProxyURL,
         makeTargetURL,
         protocolHost,
         protocolPortString,
@@ -537,6 +539,19 @@
 {#if targetKind === TargetKind.Rdp}
     <CopyableTextArea label="RDP endpoint" value={protocolEndpoint('rdp')} />
     <CopyableTextArea label="RDP username" value={commonSelectorUsername} />
+{/if}
+
+{#if targetKind === TargetKind.Tcp}
+    <CopyableTextArea
+        label="SSH port forward"
+        value={makeExampleSSHForwardCommand(opts)}
+    />
+    {#if $serverInfo?.ports.socks}
+        <CopyableTextArea
+            label="SOCKS5 proxy (unencrypted)"
+            value={makeSocksProxyURL(opts)}
+        />
+    {/if}
 {/if}
 
 {#if targetKind === TargetKind.Vnc}

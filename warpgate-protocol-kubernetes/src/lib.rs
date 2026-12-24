@@ -10,7 +10,6 @@ mod audit;
 mod correlator;
 pub mod recording;
 mod server;
-mod session_handle;
 pub use server::bind_server;
 
 pub const PROTOCOL_NAME: Protocol = Protocol::Kubernetes;

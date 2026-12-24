@@ -1,9 +1,6 @@
 //! Handlers for what the SSH client sends: authentication, channel opens,
 //! channel requests and data
 
-use std::net::Ipv4Addr;
-use std::str::FromStr;
-
 use anyhow::Result;
 use bytes::Bytes;
 use russh::Sig;
@@ -11,21 +8,21 @@ use russh::server::ChannelOpenHandle;
 use tokio::sync::oneshot;
 use tracing::*;
 use uuid::Uuid;
-use warpgate_common::{Secret, TargetOptions, TargetSSHOptions, WarpgateError};
+use warpgate_common::{Secret, TargetOptions, WarpgateError};
 use warpgate_core::ConfigProvider;
 use warpgate_core::recordings::{TerminalRecorder, TrafficConnectionParams};
 use warpgate_db_entities::Parameters;
 
 use super::{
-    CloseReason, Event, MAX_PENDING_CHANNEL_OPENS, ServerSession, TrafficRecorderKey,
-    TrafficRecording,
+    CloseReason, Event, LoggedConnection, MAX_PENDING_CHANNEL_OPENS, ServerSession,
+    TrafficRecorderKey, TrafficRecording, tcp_target_notice,
 };
 use crate::server::auth::{AuthAttempt, AuthVerdict, Login, LoginDestination};
 use crate::server::channel_registry::Channel;
 use crate::server::exec_recording::is_scp_transfer;
 use crate::server::russh_handler::ServerHandlerEvent;
 use crate::server::target_menu::spawn_target_menu_loop;
-use crate::server::target_phase::{DirectOpen, PendingDirectOpen};
+use crate::server::target_phase::{DirectOpen, PendingDirectOpen, SessionTarget};
 use crate::{
     ChannelOperation, DirectTCPIPParams, PtyRequest, RCCommand, ServerChannelId, SshClientError,
     SshRecordingMetadata, X11Request,
@@ -36,6 +33,17 @@ fn shell_recording_metadata(server_channel_id: ServerChannelId) -> SshRecordingM
         // HACK russh ChannelId is opaque except via Display
         channel: server_channel_id.0.to_string().parse().unwrap_or_default(),
     }
+}
+
+fn direct_tcpip_recording(host: &str, port: u16, params: &DirectTCPIPParams) -> TrafficRecording {
+    (
+        TrafficRecorderKey::Tcp(host.to_owned(), port.into()),
+        SshRecordingMetadata::DirectTcpIp {
+            host: host.to_owned(),
+            port,
+        },
+        TrafficConnectionParams::tcp(params.originator_port as u16, port),
+    )
 }
 
 impl ServerSession {
@@ -181,6 +189,9 @@ impl ServerSession {
 
             ServerHandlerEvent::ShellRequest(server_channel_id, reply) => {
                 let channel_id = self.map_channel(server_channel_id)?;
+                // A target that is admitted by this request shows the notice
+                // itself
+                let serves_tcp_target = self.target.serves_tcp_target();
                 self.maybe_connect_remote().await?;
                 self.maybe_start_target_selection_menu(channel_id).await?;
 
@@ -193,6 +204,12 @@ impl ServerSession {
                     channel_id,
                     ChannelOperation::RequestShell,
                 ));
+                if serves_tcp_target && self.channels.get(&channel_id).is_some_and(Channel::has_pty)
+                {
+                    let _ = self
+                        .client
+                        .write(server_channel_id.0, tcp_target_notice(), None);
+                }
                 self.maybe_start_command_detector(channel_id);
 
                 info!(%channel_id, "Opening shell");
@@ -308,22 +325,15 @@ impl ServerSession {
         open_handle: ChannelOpenHandle,
     ) {
         info!(%channel, "Opening direct TCP/IP channel from {}:{} to {}:{}", params.originator_address, params.originator_port, params.host_to_connect, params.port_to_connect);
-        let key = TrafficRecorderKey::Tcp(params.host_to_connect.clone(), params.port_to_connect);
-        let metadata = SshRecordingMetadata::DirectTcpIp {
-            host: params.host_to_connect.clone(),
-            port: params.port_to_connect as u16,
-        };
-        #[allow(clippy::unwrap_used)]
-        let connection_params = TrafficConnectionParams::Tcp {
-            dst_addr: Ipv4Addr::from_str("2.2.2.2").unwrap(),
-            dst_port: params.port_to_connect as u16,
-            src_addr: Ipv4Addr::from_str("1.1.1.1").unwrap(),
-            src_port: params.originator_port as u16,
-        };
+        let recording = direct_tcpip_recording(
+            &params.host_to_connect,
+            params.port_to_connect as u16,
+            &params,
+        );
         self._channel_open_direct(
             channel,
             ChannelOperation::OpenDirectTCPIP(params),
-            (key, metadata, connection_params),
+            recording,
             open_handle,
         )
         .await;
@@ -403,13 +413,22 @@ impl ServerSession {
         &mut self,
         channel: ServerChannelId,
         operation: ChannelOperation,
-        recording: Option<TrafficRecording>,
+        mut recording: Option<TrafficRecording>,
         open_handle: ChannelOpenHandle,
     ) {
+        let mut connection = None;
+        if let (ChannelOperation::OpenDirectTCPIP(params), Some(target)) =
+            (&operation, self.target.tcp_target())
+        {
+            // The destination is the TCP target, not the address that the
+            // client asked for
+            recording = Some(direct_tcpip_recording(&target.host, target.port, params));
+            connection = Some(LoggedConnection::new(params));
+        }
         let session = matches!(operation, ChannelOperation::OpenShell);
-        let id = self
-            .channels
-            .begin_client_open(channel, session, open_handle, recording);
+        let id =
+            self.channels
+                .begin_client_open(channel, session, open_handle, recording, connection);
         let sender = self.event_sender.clone();
         self.send_command_with_reply(
             RCCommand::Channel(id, operation),
@@ -742,12 +761,17 @@ impl ServerSession {
             .await?;
 
         match login.destination {
-            LoginDestination::Menu(identity) => self.target.show_menu(identity)?,
+            LoginDestination::Menu(identity) => {
+                self.start_target_client(None)?;
+                self.target.show_menu(identity)?;
+            }
             LoginDestination::Target(authorization) => {
                 // The authorization already carries the resolved target; all that's left is
                 // that it be reachable over SSH.
                 let target_name = authorization.target().name.clone();
-                if let Ok(authorization) = authorization.narrow::<TargetSSHOptions>() {
+                let authorization = authorization.narrow::<SessionTarget>().ok();
+                self.start_target_client(authorization.as_ref().and_then(|a| a.options().tcp()))?;
+                if let Some(authorization) = authorization {
                     let started = self
                         .server_handle
                         .lock()
@@ -756,7 +780,7 @@ impl ServerSession {
                         .await?;
                     self.enter_target_session(started).await?;
                 } else {
-                    warn!("Selected target is not an SSH target");
+                    warn!("Selected target is not reachable over SSH");
                     self.target.target_not_found(target_name)?;
                 }
             }
@@ -774,7 +798,7 @@ impl ServerSession {
         };
         debug!(channel=%channel_id, "Closing channel");
         self.send_command(RCCommand::Channel(channel_id, ChannelOperation::Close))?;
-        self.channels.close(channel_id);
+        self.remove_channel(channel_id);
         Ok(())
     }
 

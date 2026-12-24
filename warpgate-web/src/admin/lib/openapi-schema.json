@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.32.0-18-g216126502-modified"
+    "version": "v0.32.0-11-gcd331efa8-modified"
   },
   "servers": [
     {
@@ -8100,7 +8100,8 @@
           "Postgres",
           "Kubernetes",
           "Vnc",
-          "Rdp"
+          "Rdp",
+          "Socks"
         ]
       },
       "Provider": {
@@ -9583,6 +9584,9 @@
           },
           {
             "$ref": "#/components/schemas/TargetOptions_TargetRdpOptions"
+          },
+          {
+            "$ref": "#/components/schemas/TargetOptions_TargetTcpOptions"
           }
         ],
         "discriminator": {
@@ -9594,7 +9598,8 @@
             "MySql": "#/components/schemas/TargetOptions_TargetMySqlOptions",
             "Postgres": "#/components/schemas/TargetOptions_TargetPostgresOptions",
             "Vnc": "#/components/schemas/TargetOptions_TargetVncOptions",
-            "Rdp": "#/components/schemas/TargetOptions_TargetRdpOptions"
+            "Rdp": "#/components/schemas/TargetOptions_TargetRdpOptions",
+            "Tcp": "#/components/schemas/TargetOptions_TargetTcpOptions"
           }
         }
       },
@@ -9727,6 +9732,28 @@
           },
           {
             "$ref": "#/components/schemas/TargetSSHOptions"
+          }
+        ]
+      },
+      "TargetOptions_TargetTcpOptions": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Tcp"
+                ],
+                "example": "Tcp"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/TargetTcpOptions"
           }
         ]
       },
@@ -9941,6 +9968,31 @@
           "node_hostname": {
             "type": "string",
             "description": "Hostname of the serving node, while registered."
+          }
+        }
+      },
+      "TargetTcpOptions": {
+        "type": "object",
+        "title": "TargetTcpOptions",
+        "required": [
+          "host",
+          "port"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "minLength": 1
+          },
+          "port": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 1.0
+          },
+          "inactivity_timeout_seconds": {
+            "type": "integer",
+            "format": "uint64",
+            "description": "A SOCKS connection or an SSH session that carried no data for this long\nis closed",
+            "minimum": 1.0
           }
         }
       },
@@ -10484,6 +10536,12 @@
             "items": {
               "$ref": "#/components/schemas/CredentialKind"
             }
+          },
+          "socks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialKind"
+            }
           }
         }
       },
@@ -10533,7 +10591,7 @@
           },
           "sso_groups": {
             "type": "array",
-            "description": "Mapped IdP group(s) seen in the last SSO login",
+            "description": "Mapped IdP group(s) seen in the last SSO login that activated this role assignment",
             "items": {
               "type": "string"
             }

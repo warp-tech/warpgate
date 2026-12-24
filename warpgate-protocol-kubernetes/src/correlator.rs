@@ -16,8 +16,8 @@ use warpgate_common_http::logging::get_client_ip;
 use warpgate_core::approvals::{Admission, GatedConnection, admit_target_session};
 use warpgate_core::recordings::SessionRecordings;
 use warpgate_core::{
-    AdmittedTarget, AuthStateStore, Services, State, TargetAuthorization, TargetSessionStart,
-    UserSessionStateInit, WarpgateServerHandle,
+    AbortSessionHandle, AdmittedTarget, AuthStateStore, Services, State, TargetAuthorization,
+    TargetSessionStart, UserSessionStateInit, WarpgateServerHandle,
 };
 use warpgate_db_entities::KubernetesSession::{self, Claim};
 
@@ -26,7 +26,6 @@ use crate::server::auth::{
     KubernetesIdentity, TransportCredential, authorize_kubernetes_join,
     authorize_kubernetes_target, unauthorized,
 };
-use crate::session_handle::KubernetesSessionHandle;
 
 /// The key uses the target id, like the DB claim key. A renamed target keeps
 /// its session. Another target that takes over the name gets a new one
@@ -822,11 +821,11 @@ async fn session_init(
     services: &Services,
 ) -> (UserSessionStateInit, CancellationToken) {
     let ip = get_client_ip(request, services).await;
-    let (session_handle, closed) = KubernetesSessionHandle::new();
+    let closed = CancellationToken::new();
     (
         UserSessionStateInit {
             remote_address: ip.and_then(|x| x.parse().ok()),
-            handle: Box::new(session_handle),
+            handle: Box::new(AbortSessionHandle::cancelling(closed.clone())),
         },
         closed,
     )

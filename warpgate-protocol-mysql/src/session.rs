@@ -7,14 +7,12 @@ use rand::RngExt;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 use tracing::{error, info, info_span, trace, warn};
-use url::Url;
 use warpgate_common::auth::{AuthSelector, redacted_selector};
 use warpgate_common::helpers::rng::get_crypto_rng;
 use warpgate_common::{PostQuantumService, Protocol, Secret, TargetMySqlOptions, UserSessionId};
-use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::{
-    AdmittedTarget, ApprovedTarget, AuthOkPermit, DbAuthTransport, Services, WarpgateServerHandle,
-    run_db_authorization,
+    AdmittedTarget, ApprovedTarget, AuthOkPermit, HandshakeLoginTransport, Services,
+    WarpgateServerHandle, run_handshake_login,
 };
 use warpgate_database_protocols::io::{BufExt, Decode};
 use warpgate_database_protocols::mysql::protocol::Capabilities;
@@ -47,10 +45,11 @@ pub struct MySqlSession<S: AsyncRead + AsyncWrite + Send + Unpin> {
     handshake_password: Option<Secret<String>>,
 }
 
-impl<S: AsyncRead + AsyncWrite + Send + Unpin> DbAuthTransport for MySqlSession<S> {
+impl<S: AsyncRead + AsyncWrite + Send + Unpin> HandshakeLoginTransport for MySqlSession<S> {
     type Error = MySqlError;
 
     const PROTOCOL: Protocol = crate::common::PROTOCOL_NAME;
+    /// The MySQL connection phase has no packet for showing the user a link
     const SUPPORTS_WEB_APPROVAL: bool = false;
 
     /// The password arrived in the handshake. There is no second prompt in the
@@ -73,23 +72,12 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> DbAuthTransport for MySqlSession<
         Ok(())
     }
 
-    async fn external_url(&mut self) -> Result<Url, MySqlError> {
-        Ok(construct_external_url(None, &*self.services.config.lock().await, None).await?)
-    }
-
-    /// The MySQL connection phase has no packet for showing the user a link, so
-    /// a policy requiring web approval can't be satisfied over MySQL.
-    async fn send_web_approval_prompt(
-        &mut self,
-        _url: &Url,
-        _identification_string: &str,
-    ) -> Result<bool, MySqlError> {
-        warn!("Web user approval is not supported over MySQL");
-        Ok(false)
-    }
-
     async fn send_denied(&mut self) -> Result<(), MySqlError> {
         self.send_access_denied().await
+    }
+
+    async fn client_closed(&mut self) -> MySqlError {
+        self.stream.closed().await.into()
     }
 }
 
@@ -242,7 +230,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MySqlSession<S> {
 
         let services = self.services.clone();
         let Some(approved) =
-            run_db_authorization(&mut self, &services, session_id, selector, remote_ip).await?
+            run_handshake_login(&mut self, &services, session_id, selector, remote_ip).await?
         else {
             return Ok(());
         };
