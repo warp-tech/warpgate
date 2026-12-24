@@ -35,6 +35,7 @@ use warpgate_desktop_ui::{DEFAULT_SCREEN_H, DEFAULT_SCREEN_W};
 use warpgate_tls::{PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey};
 
 use crate::PROTOCOL_NAME;
+use crate::clipboard::relay::RelayMessage;
 use crate::session_handle::RdpSessionHandle;
 
 mod bridge;
@@ -62,8 +63,10 @@ const RELAY_BUFFER_BYTES: usize = 64 * 1024;
 /// Handles to the connected target-side RDP client, kept once authentication succeeds.
 struct BackendBridge {
     input_tx: Sender<DesktopInput>,
+    clipboard_tx: UnboundedSender<RelayMessage>,
     abort_tx: UnboundedSender<()>,
     frame_bridge: tokio::task::JoinHandle<()>,
+    clipboard_bridge: tokio::task::JoinHandle<()>,
     /// Shared with `frame_bridge`; used to record viewer input alongside the
     /// framebuffer. `None` when recording is disabled.
     recorder: Option<Arc<DesktopRecorder>>,
@@ -81,6 +84,7 @@ impl BackendBridge {
     fn shutdown(self) {
         let _ = self.abort_tx.send(());
         self.frame_bridge.abort();
+        self.clipboard_bridge.abort();
     }
 }
 
@@ -419,6 +423,26 @@ async fn control_loop(
                     .is_err()
                 {
                     break;
+                }
+                continue;
+            }
+            // Native binary clipboard traffic is never recorded as DesktopInput text. Before
+            // authorization there is no target to receive it; ViewerClipboard retains the
+            // latest offer and connect_backend asks for a replay once the target exists.
+            ServerEvent::ClipboardRelay(message) => {
+                if let Some(backend) = &backend
+                    && backend.clipboard_tx.send(message).is_err()
+                {
+                    break;
+                }
+                continue;
+            }
+            ServerEvent::ClipboardText(text) => {
+                if let Some(backend) = &backend
+                    && let Some(recorder) = &backend.recorder
+                    && let Err(error) = recorder.write_input(&DesktopInput::Clipboard(text)).await
+                {
+                    warn!(%error, "Failed to record RDP viewer clipboard text");
                 }
                 continue;
             }

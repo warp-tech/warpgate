@@ -28,14 +28,11 @@ use warpgate_tls::PostQuantumPreferringServerConfig;
 
 use super::clipboard::ViewerClipboard;
 use super::protocol::{AuthVerdict, Event, Input};
+use crate::clipboard::relay::MAX_STATIC_CHANNEL_MESSAGE_SIZE;
 use crate::desktop_size::{MAX_DESKTOP_DIM, bound_desktop_size};
 #[cfg(test)]
 use crate::desktop_size::{MAX_FRAME_BYTES, MIN_DESKTOP_DIM};
 
-/// Largest message a viewer may send on a static channel. Reassembly otherwise keeps up to
-/// the client-declared 32-bit length. Clipboard content arrives as one message, so this has
-/// to fit a full-screen bitmap copied at 4K (~33 MB as a DIB).
-const MAX_STATIC_CHANNEL_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
 /// Largest message a viewer may send on a dynamic channel; the biggest legitimate one is
 /// the 65,542-byte EGFX cache import offer.
 const MAX_DYNAMIC_CHANNEL_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
@@ -226,6 +223,8 @@ async fn route_input(
                 }
             }
             Input::Clipboard(text) => clipboard.offer(text),
+            Input::ClipboardRelay(message) => clipboard.handle(message),
+            Input::ReplayClipboardOffer => clipboard.replay_remote_offer(),
             Input::Shutdown => break,
         }
     }

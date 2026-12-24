@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use ironrdp_cliprdr::CliprdrClient;
-use ironrdp_cliprdr::backend::ClipboardMessage;
+use ironrdp_cliprdr::backend::{ClipboardMessage, CliprdrBackend};
 use ironrdp_connector::connection_activation::{
     ConnectionActivationFactory, ConnectionActivationState,
 };
@@ -52,7 +52,10 @@ use warpgate_core::{
 pub use self::logon::LogonWatcher;
 use crate::client::input::InputHold;
 use crate::client::kdc::KdcClient;
-use crate::clipboard::{Clipboard, ClipboardSink, TextClipboard};
+use crate::clipboard::relay::{
+    MAX_STATIC_CHANNEL_MESSAGE_SIZE, RelayClipboard, RelayMessage, RelaySide, RelaySink,
+};
+use crate::clipboard::{Clipboard, ClipboardSink, OfferAcks};
 use crate::desktop_size::bound_desktop_size;
 
 type Framed = TokioFramed<tls::TargetTlsStream>;
@@ -62,6 +65,7 @@ struct Aborted;
 
 /// How long input is held for a target that does not acknowledge a clipboard offer.
 const CLIPBOARD_ACK_TIMEOUT: Duration = Duration::from_secs(1);
+const CLIPBOARD_TIMEOUT_SWEEP: Duration = Duration::from_secs(5);
 
 /// cliprdr passes this to active_loop which owns transport and events
 #[derive(Debug)]
@@ -71,20 +75,112 @@ enum ClipboardOut {
 }
 
 #[derive(Debug, Clone)]
-struct ClientClipboardSink(UnboundedSender<ClipboardOut>);
+struct ClientClipboardSink {
+    out: UnboundedSender<ClipboardOut>,
+    relay: Option<UnboundedSender<RelayMessage>>,
+}
 
 impl ClipboardSink for ClientClipboardSink {
     fn request(&self, message: ClipboardMessage) {
-        let _ = self.0.send(ClipboardOut::Request(message));
+        let _ = self.out.send(ClipboardOut::Request(message));
     }
 
     fn text_received(&self, text: String) {
-        let _ = self.0.send(ClipboardOut::Text(text));
+        let _ = self.out.send(ClipboardOut::Text(text));
+    }
+}
+
+impl RelaySink for ClientClipboardSink {
+    fn send(&self, message: ClipboardMessage) -> bool {
+        self.out.send(ClipboardOut::Request(message)).is_ok()
+    }
+
+    fn relay(&self, message: RelayMessage) -> bool {
+        self.relay
+            .as_ref()
+            .is_some_and(|relay| relay.send(message).is_ok())
+    }
+}
+
+enum ClientClipboard {
+    Text(Clipboard<ClientClipboardSink>),
+    Relay(RelayClipboard<ClientClipboardSink>),
+}
+
+impl ClientClipboard {
+    fn backend(&self) -> Box<dyn CliprdrBackend> {
+        match self {
+            Self::Text(clipboard) => Box::new(clipboard.backend()),
+            Self::Relay(clipboard) => Box::new(clipboard.backend()),
+        }
+    }
+
+    fn offer(&self, text: String) {
+        match self {
+            Self::Text(clipboard) => clipboard.offer(text),
+            Self::Relay(clipboard) => clipboard.offer_text(text),
+        }
+    }
+
+    fn acks(&self) -> OfferAcks {
+        match self {
+            Self::Text(clipboard) => clipboard.acks(),
+            Self::Relay(clipboard) => clipboard.acks(),
+        }
+    }
+
+    fn handle(&self, message: RelayMessage) {
+        if let Self::Relay(clipboard) = self {
+            clipboard.handle(message);
+        }
     }
 }
 
 /// Connect to `options` and pump the session until it ends or is aborted.
 pub async fn run(
+    options: TargetRdpOptions,
+    size: (u16, u16),
+    event_tx: Sender<DesktopEvent>,
+    input_rx: Receiver<DesktopInput>,
+    abort_rx: UnboundedReceiver<()>,
+    logon: LogonWatcher,
+    secrets: Arc<dyn SecretResolver>,
+) -> Result<(), DesktopConnectionError> {
+    run_inner(
+        options, size, event_tx, input_rx, abort_rx, logon, secrets, None,
+    )
+    .await
+}
+
+/// Native RDP viewer sessions use the private binary clipboard relay. Browser and VNC
+/// sessions continue through `run` and its String-only DesktopEvent/Input model.
+#[expect(clippy::too_many_arguments)]
+pub async fn run_native(
+    options: TargetRdpOptions,
+    size: (u16, u16),
+    event_tx: Sender<DesktopEvent>,
+    input_rx: Receiver<DesktopInput>,
+    abort_rx: UnboundedReceiver<()>,
+    logon: LogonWatcher,
+    secrets: Arc<dyn SecretResolver>,
+    relay_tx: UnboundedSender<RelayMessage>,
+    relay_rx: UnboundedReceiver<RelayMessage>,
+) -> Result<(), DesktopConnectionError> {
+    run_inner(
+        options,
+        size,
+        event_tx,
+        input_rx,
+        abort_rx,
+        logon,
+        secrets,
+        Some((relay_tx, relay_rx)),
+    )
+    .await
+}
+
+#[expect(clippy::too_many_arguments)]
+async fn run_inner(
     options: TargetRdpOptions,
     (width, height): (u16, u16),
     event_tx: Sender<DesktopEvent>,
@@ -92,6 +188,10 @@ pub async fn run(
     mut abort_rx: UnboundedReceiver<()>,
     logon: LogonWatcher,
     secrets: Arc<dyn SecretResolver>,
+    native_relay: Option<(
+        UnboundedSender<RelayMessage>,
+        UnboundedReceiver<RelayMessage>,
+    )>,
 ) -> Result<(), DesktopConnectionError> {
     event_tx
         .send(DesktopEvent::State(DesktopState::Connecting))
@@ -113,7 +213,16 @@ pub async fn run(
     );
 
     let (clipboard_tx, clipboard_rx) = unbounded_channel();
-    let clipboard = Clipboard::deferred(ClientClipboardSink(clipboard_tx));
+    let (relay_tx, relay_rx) = native_relay.unzip();
+    let sink = ClientClipboardSink {
+        out: clipboard_tx,
+        relay: relay_tx,
+    };
+    let clipboard = if relay_rx.is_some() {
+        ClientClipboard::Relay(RelayClipboard::deferred(sink, RelaySide::Target))
+    } else {
+        ClientClipboard::Text(Clipboard::deferred(sink))
+    };
 
     let (connection_result, framed) = within_deadline(
         DESKTOP_HANDSHAKE_TIMEOUT,
@@ -143,6 +252,7 @@ pub async fn run(
         &mut abort_rx,
         &clipboard,
         clipboard_rx,
+        relay_rx,
         &logon,
     )
     .await
@@ -157,8 +267,9 @@ async fn active_loop(
     mut input_rx: Receiver<DesktopInput>,
     event_tx: &Sender<DesktopEvent>,
     abort_rx: &mut UnboundedReceiver<()>,
-    clipboard: &Clipboard<ClientClipboardSink>,
+    clipboard: &ClientClipboard,
     mut clipboard_rx: UnboundedReceiver<ClipboardOut>,
+    mut relay_rx: Option<UnboundedReceiver<RelayMessage>>,
     logon: &LogonWatcher,
 ) -> Result<()> {
     let activation_factory = connection_result.activation_factory;
@@ -170,8 +281,10 @@ async fn active_loop(
         refresh_rect: connection_result.refresh_rect_support,
         suppress_output: connection_result.suppress_output_support,
     };
+    let mut static_channels = connection_result.static_channels;
+    static_channels.set_max_message_size(MAX_STATIC_CHANNEL_MESSAGE_SIZE);
     let mut active_stage = ActiveStageBuilder {
-        static_channels: connection_result.static_channels,
+        static_channels,
         user_channel_id: connection_result.user_channel_id,
         io_channel_id: connection_result.io_channel_id,
         message_channel_id: connection_result.message_channel_id,
@@ -194,6 +307,8 @@ async fn active_loop(
     let mut input_hold = InputHold::new(clipboard.acks(), CLIPBOARD_ACK_TIMEOUT);
     let mut deferred = DeferredFrames::new();
     let mut reported_size = None;
+    let mut clipboard_timeouts = tokio::time::interval(CLIPBOARD_TIMEOUT_SWEEP);
+    clipboard_timeouts.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     if report_size(image, &mut reported_size, None, event_tx, abort_rx)
         .await
         .is_err()
@@ -279,6 +394,22 @@ async fn active_loop(
                 {
                     return Ok(());
                 }
+                continue;
+            }
+            message = async {
+                match relay_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let Some(message) = message else {
+                    return Ok(());
+                };
+                clipboard.handle(message);
+                continue;
+            }
+            _ = clipboard_timeouts.tick() => {
+                drive_clipboard_timeouts(&mut framed, &mut active_stage).await?;
                 continue;
             }
             // This arm precedes `read_pdu` to keep the target's frames in arrival order
@@ -422,11 +553,17 @@ async fn send_clipboard(
     };
     let encoded = match message {
         ClipboardMessage::SendInitiateCopy(formats) => cliprdr.initiate_copy(&formats),
+        ClipboardMessage::SendInitiateFileCopy(files) => cliprdr.initiate_file_copy(files),
         ClipboardMessage::SendInitiatePaste(format) => cliprdr.initiate_paste(format),
         ClipboardMessage::SendFormatData(data) => cliprdr.submit_format_data(data),
-        // file transfer not supported
-        other => {
-            warn!(?other, "unsupported clipboard operation");
+        ClipboardMessage::SendFileContentsRequest(request) => {
+            cliprdr.request_file_contents(request)
+        }
+        ClipboardMessage::SendFileContentsResponse(response) => {
+            cliprdr.submit_file_contents(response)
+        }
+        ClipboardMessage::Error(error) => {
+            warn!(%error, "clipboard backend error");
             return Ok(());
         }
     };
@@ -448,6 +585,37 @@ async fn send_clipboard(
         .write_all(&frame)
         .await
         .context("sending clipboard message")
+}
+
+async fn drive_clipboard_timeouts(
+    framed: &mut Framed,
+    active_stage: &mut ActiveStage,
+) -> Result<()> {
+    let Some(cliprdr) = active_stage.get_svc_processor_mut::<CliprdrClient>() else {
+        return Ok(());
+    };
+    let messages = match cliprdr.drive_timeouts() {
+        Ok(messages) => Vec::from(messages),
+        Err(error) => {
+            warn!(%error, "clipboard timeout cleanup failed");
+            return Ok(());
+        }
+    };
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let frame = match active_stage.process_svc_processor_messages::<CliprdrClient>(messages.into())
+    {
+        Ok(frame) => frame,
+        Err(error) => {
+            warn!(%error, "failed to frame clipboard timeout messages");
+            return Ok(());
+        }
+    };
+    framed
+        .write_all(&frame)
+        .await
+        .context("sending clipboard timeout messages")
 }
 
 /// MCS channel ids fixed for the life of the connection; a reactivation rebuilds the
@@ -941,7 +1109,7 @@ impl GraphicsPipelineHandler for GraphicsPipelineOutput {
 async fn connect(
     config: connector::Config,
     options: &TargetRdpOptions,
-    clipboard: TextClipboard<ClientClipboardSink>,
+    clipboard: Box<dyn CliprdrBackend>,
 ) -> Result<(ConnectionResult, Framed), DesktopConnectionError> {
     let server_name = options.host.clone();
     // Without a Kerberos config IronRDP runs CredSSP over NTLM only.
@@ -980,7 +1148,7 @@ async fn connect(
     }
     let mut connector = connector::ClientConnector::new(config, client_addr)
         .with_static_channel(drdynvc)
-        .with_static_channel(CliprdrClient::new(Box::new(clipboard)));
+        .with_static_channel(CliprdrClient::new(clipboard));
 
     let should_upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
         .await
