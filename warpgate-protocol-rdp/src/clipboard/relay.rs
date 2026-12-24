@@ -24,12 +24,12 @@ use super::{OfferAcks, truncate_for_wire};
 
 pub(crate) const MAX_STATIC_CHANNEL_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
 const MAX_FORMAT_DATA_BYTES: usize = 48 * 1024 * 1024;
-const MAX_FILE_RANGE_BYTES: u32 = 16 * 1024 * 1024;
-// One 48 MiB format response and four 16 MiB file chunks per endpoint bound the
-// application-level payload backlog; CLIPRDR is request/response-oriented and peers that
-// exceed these small pipelines receive errors instead of forcing unbounded allocation.
+const MAX_FILE_RANGE_BYTES: u32 = 48 * 1024 * 1024;
+// Match IronRDP's own pending-request bound. A smaller pipeline fails as soon as Explorer
+// issues parallel range reads for a large file; stream IDs and response maps already keep
+// those requests independent. Per-response caps still bound each allocation.
 const MAX_PENDING_FORMAT_REQUESTS: usize = 1;
-const MAX_PENDING_FILE_REQUESTS: usize = 4;
+const MAX_PENDING_FILE_REQUESTS: usize = 1000;
 
 /// Messages are private to a native viewer/target pair. Offer IDs make late, ID-less
 /// FormatData responses harmless; stream and lock IDs are endpoint-local and rewritten.
@@ -1424,6 +1424,59 @@ mod tests {
             response: OwnedFileContentsResponse::new_error(0xdead),
         });
         target.no_request();
+    }
+
+    #[test]
+    fn parallel_file_chunks_can_finish_out_of_order() {
+        let mut viewer = Endpoint::new(RelaySide::Viewer);
+        let mut target = Endpoint::new(RelaySide::Target);
+        let offer_id = offer_files(&mut viewer, &target, 41);
+        target.backend.on_lock(LockDataId(90));
+        let mut pending = Vec::new();
+
+        for original_stream in 1..=32_u32 {
+            target
+                .backend
+                .on_file_contents_request(range_request(original_stream, Some(90), 1));
+            let RelayMessage::FileContentsRequest { request, .. } = target.next_relay() else {
+                panic!("expected parallel range request");
+            };
+            let relay_stream = request.stream_id;
+            viewer
+                .clipboard
+                .handle(RelayMessage::FileContentsRequest { offer_id, request });
+            assert!(matches!(
+                viewer.requests.try_recv(),
+                Ok(ClipboardMessage::SendFileContentsRequest(_))
+            ));
+            pending.push((original_stream, relay_stream));
+        }
+
+        for (original_stream, relay_stream) in pending.into_iter().rev() {
+            viewer
+                .backend
+                .on_file_contents_response(OwnedFileContentsResponse::new_data_response(
+                    relay_stream,
+                    vec![original_stream as u8],
+                ));
+            let RelayMessage::FileContentsResponse { response, .. } = viewer.next_relay() else {
+                panic!("expected out-of-order range response");
+            };
+            target
+                .clipboard
+                .handle(RelayMessage::FileContentsResponse { offer_id, response });
+            let Ok(ClipboardMessage::SendFileContentsResponse(response)) =
+                target.requests.try_recv()
+            else {
+                panic!("expected restored out-of-order response");
+            };
+            assert!(!response.is_error());
+            assert_eq!(response.stream_id(), original_stream);
+            assert_eq!(response.data(), [original_stream as u8]);
+        }
+        target.no_relay();
+        target.no_request();
+        viewer.no_request();
     }
 
     #[test]
