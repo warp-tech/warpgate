@@ -157,6 +157,19 @@ jobs:
           files: dist/*
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Upload to the binary repository
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.BINARY_REPOSITORY_URL != '' }}
+        env:
+          BINARY_REPOSITORY_URL: ${{ vars.BINARY_REPOSITORY_URL }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          for file in dist/*; do
+            curl --fail-with-body --silent --show-error --location \
+              --user "$REGISTRY_USERNAME:$REGISTRY_PASSWORD" --upload-file "$file" \
+              "$BINARY_REPOSITORY_URL/${GITHUB_REF_NAME#v}/$(basename "$file")"
+          done
+
   build-windows:
     # Publishes no artifact. The tests cover the crates with OS-dependent
     # behaviour: file access, signals, sockets and SQLite files
