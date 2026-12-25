@@ -14,6 +14,7 @@
     import {
         makeCommonSelectorUsername,
         makeExampleKubectlCommand,
+        makeExampleMariaDBCommand,
         makeExampleMySQLCommand,
         makeExampleMySQLURI,
         makeExamplePostgreSQLCommand,
@@ -264,6 +265,10 @@
     >
         <div class="mt-3">
             <CopyableTextArea
+                label="Example MariaDB client command"
+                value={makeExampleMariaDBCommand(opts)}
+            />
+            <CopyableTextArea
                 label="Example database URL"
                 value={makeExampleMySQLURI(opts)}
             />
@@ -279,8 +284,9 @@
     </CollapsibleBlock>
 
     <Alert color="info" class="mt-3">
-        Make sure you've set your client to require TLS and allowed cleartext
-        password authentication.
+        The commands above already require TLS and allow cleartext password
+        authentication. Other clients (e.g. GUI tools) need both set up
+        explicitly.
     </Alert>
 {/if}
 

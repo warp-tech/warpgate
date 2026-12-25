@@ -97,23 +97,43 @@ export function makeMySQLUsername(opt: ConnectionOptions): string {
     return `${opt.username ?? 'username'}#${opt.targetName ?? 'target'}`
 }
 
-export function makeExampleMySQLCommand(opt: ConnectionOptions): string {
+// The MySQL client refuses cleartext passwords unless told otherwise, and
+// dropped `--ssl` in 8.0; the MariaDB client only knows `--ssl`, always
+// allows cleartext passwords, and since 11.4 verifies the server certificate
+// by default, which fails against a self-signed one. Neither command verifies
+// the certificate, the same as `--ssl-mode=REQUIRED`.
+function makeExampleMySQLClientCommand(
+    opt: ConnectionOptions,
+    client: 'mysql' | 'mariadb',
+): string {
     const dbName = opt.targetDefaultDatabaseName?.trim() || 'database-name'
+    const tlsArgs =
+        client === 'mysql'
+            ? ['--ssl-mode', 'REQUIRED', '--enable-cleartext-plugin']
+            : ['--ssl', '--disable-ssl-verify-server-cert']
     let cmd = shellEscape([
-        'mysql',
+        client,
         '-u',
         makeMySQLUsername(opt),
         '--host',
         protocolHost(opt, 'mysql'),
         '--port',
         protocolPortString(opt, 'mysql'),
-        '--ssl',
+        ...tlsArgs,
         dbName,
     ])
     if (!opt.ticketSecret) {
         cmd += ' -p'
     }
     return cmd
+}
+
+export function makeExampleMySQLCommand(opt: ConnectionOptions): string {
+    return makeExampleMySQLClientCommand(opt, 'mysql')
+}
+
+export function makeExampleMariaDBCommand(opt: ConnectionOptions): string {
+    return makeExampleMySQLClientCommand(opt, 'mariadb')
 }
 
 export function makeExampleMySQLURI(opt: ConnectionOptions): string {
