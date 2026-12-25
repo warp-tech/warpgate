@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.32.0-11-gcd331efa8-modified"
+    "version": "v0.32.0-15-gea26d649a-modified"
   },
   "servers": [
     {
@@ -9991,7 +9991,6 @@
           "inactivity_timeout_seconds": {
             "type": "integer",
             "format": "uint64",
-            "description": "A SOCKS connection or an SSH session that carried no data for this long\nis closed",
             "minimum": 1.0
           }
         }

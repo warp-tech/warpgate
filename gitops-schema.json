@@ -999,7 +999,6 @@
         },
         "inactivity_timeout_seconds": {
           "default": null,
-          "description": "A SOCKS connection or an SSH session that carried no data for this long\nis closed",
           "format": "uint64",
           "minimum": 1,
           "type": [
