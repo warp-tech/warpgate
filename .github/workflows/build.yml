@@ -2,7 +2,7 @@ name: Build
 permissions:
   contents: read
 
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -10,6 +10,7 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ !github.event.repository.private || startsWith(github.ref, 'refs/tags/') || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
     strategy:
       matrix:
         include:
@@ -106,7 +107,7 @@ jobs:
 
       - name: Attest build
         uses: actions/attest@v4.2.2
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && !github.event.repository.private }}
         with:
           subject-path: target/${{ matrix.target }}/release/warpgate
 
@@ -115,12 +116,14 @@ jobs:
         with:
           name: warpgate-${{ env.GITHUB_REF_SLUG }}-${{ matrix.arch }}
           path: target/${{ matrix.target }}/release/warpgate
+          retention-days: ${{ github.event.repository.private && 3 || 0 }}
 
       - name: Upload SBOM
         uses: actions/upload-artifact@v7.0.2
         with:
           name: warpgate-${{ env.GITHUB_REF_SLUG }}-${{ matrix.arch }}.cdx.xml
           path: cdx.xml
+          retention-days: ${{ github.event.repository.private && 3 || 0 }}
 
       - name: Rename artifacts
         run: |
@@ -158,6 +161,7 @@ jobs:
     # Publishes no artifact. The tests cover the crates with OS-dependent
     # behaviour: file access, signals, sockets and SQLite files
     name: Build (x86_64-windows)
+    if: ${{ !github.event.repository.private }}
     runs-on: windows-2025
     env:
       # openssl-src builds OpenSSL with Perl; the runner's Git Perl lacks modules it needs

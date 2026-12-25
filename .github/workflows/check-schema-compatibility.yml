@@ -30,10 +30,10 @@ jobs:
           mkdir warpgate-web/dist
           just openapi-all
 
-      - name: Checkout main branch to compare
+      - name: Checkout base branch to compare
         uses: actions/checkout@v7.0.1
         with:
-          ref: main
+          ref: ${{ github.base_ref }}
           path: main-branch
 
       - name: Check admin API

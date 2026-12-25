@@ -10,10 +10,11 @@ on:
     branches: [ '**' ]
 
 env:
-  REGISTRY: ghcr.io
+  REGISTRY: ${{ vars.REGISTRY || 'ghcr.io' }}
+  IMAGE_NAME: ${{ vars.IMAGE_NAME || github.repository }}
   CHART_NAME: warpgate
   CHART_PATH: helm/warpgate
-  OCI_REPO: oci://ghcr.io/warp-tech/helm-charts
+  OCI_REPO: oci://${{ vars.REGISTRY || 'ghcr.io' }}/${{ vars.CHART_REPOSITORY || (github.event.repository.private && format('{0}/charts', github.repository)) || 'warp-tech/helm-charts' }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -63,6 +64,8 @@ jobs:
       - name: Update Chart.yaml version
         run: |
           sed -i "s/^version:.*/version: ${{ steps.version.outputs.version }}/" ${{ env.CHART_PATH }}/Chart.yaml
+          sed -i "s|repository: ghcr.io/warp-tech/warpgate$|repository: ${REGISTRY}/${IMAGE_NAME}|" ${{ env.CHART_PATH }}/values.yaml
+          grep -q "repository: ${REGISTRY}/${IMAGE_NAME}$" ${{ env.CHART_PATH }}/values.yaml
           echo "--- Chart.yaml ---"
           cat ${{ env.CHART_PATH }}/Chart.yaml
 
@@ -70,8 +73,8 @@ jobs:
         uses: docker/login-action@v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ secrets.REGISTRY_USERNAME || github.actor }}
+          password: ${{ secrets.REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
 
       - name: Package chart
         run: helm package ${{ env.CHART_PATH }} --destination ${{ runner.temp }}
