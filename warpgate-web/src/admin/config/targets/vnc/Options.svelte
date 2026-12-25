@@ -12,9 +12,11 @@
 
     let { id, name, options = $bindable() }: Props = $props()
 
-    function setAuthKind(kind: 'None' | 'Password') {
+    function setAuthKind(kind: 'None' | 'Password' | 'Ard') {
         if (kind === 'Password') {
             options.auth = { kind: 'Password', password: '' }
+        } else if (kind === 'Ard') {
+            options.auth = { kind: 'Ard', username: '', password: '' }
         } else {
             options.auth = { kind: 'None' }
         }
@@ -52,15 +54,32 @@
                 setAuthKind(
                     (e.currentTarget as HTMLSelectElement).value as
                         | 'None'
-                        | 'Password',
+                        | 'Password'
+                        | 'Ard',
                 )}
         >
             <option value="None">None</option>
             <option value="Password">Password</option>
+            <option value="Ard">Apple Remote Desktop (ARD)</option>
         </select>
     </FormGroup>
 
     {#if options.auth.kind === 'Password'}
+        <SecretRefInput
+            bind:value={options.auth.password}
+            inlineLabel="Password"
+            intendedUsage={{
+                kind: 'Target',
+                id,
+                name,
+            }}
+        />
+    {/if}
+
+    {#if options.auth.kind === 'Ard'}
+        <FormGroup floating label="Username">
+            <input class="form-control" bind:value={options.auth.username}>
+        </FormGroup>
         <SecretRefInput
             bind:value={options.auth.password}
             inlineLabel="Password"

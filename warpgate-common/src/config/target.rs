@@ -495,6 +495,8 @@ pub enum VncTargetAuth {
     None(VncTargetNoneAuth),
     #[serde(rename = "password")]
     Password(VncTargetPasswordAuth),
+    #[serde(rename = "ard")]
+    Ard(VncTargetArdAuth),
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, Default, JsonSchema)]
@@ -502,6 +504,13 @@ pub struct VncTargetNoneAuth {}
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, JsonSchema)]
 pub struct VncTargetPasswordAuth {
+    pub password: MaybeSecretRef,
+}
+
+/// Apple Remote Desktop (security type 30). Uses Apple's Diffie-Hellman exchange, which is not TLS-protected.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, JsonSchema)]
+pub struct VncTargetArdAuth {
+    pub username: String,
     pub password: MaybeSecretRef,
 }
 
@@ -944,6 +953,7 @@ impl TargetSecrets for TargetVncOptions {
     fn secrets_mut(&mut self) -> Vec<&mut MaybeSecretRef> {
         match &mut self.auth {
             VncTargetAuth::Password(auth) => vec![&mut auth.password],
+            VncTargetAuth::Ard(auth) => vec![&mut auth.password],
             VncTargetAuth::None(_) => vec![],
         }
     }
@@ -1382,6 +1392,11 @@ mod tests {
             DatabaseTargetAuth::Password(DatabaseTargetPasswordAuth { password: secret() });
         let mut vnc: super::TargetVncOptions = serde_json::from_str(r#"{"host":"h"}"#).unwrap();
         vnc.auth = VncTargetAuth::Password(VncTargetPasswordAuth { password: secret() });
+        let mut vnc_ard: super::TargetVncOptions = serde_json::from_str(r#"{"host":"h"}"#).unwrap();
+        vnc_ard.auth = VncTargetAuth::Ard(super::VncTargetArdAuth {
+            username: "u".to_string(),
+            password: secret(),
+        });
         let mut rdp: TargetRdpOptions = serde_json::from_str("{}").unwrap();
         rdp.auth = RdpTargetAuth::Password(RdpTargetPasswordAuth { password: secret() });
         let mut k8s_token: TargetKubernetesOptions = serde_json::from_str("{}").unwrap();
@@ -1397,6 +1412,7 @@ mod tests {
             TargetOptions::MySql(mysql),
             TargetOptions::Postgres(postgres),
             TargetOptions::Vnc(vnc),
+            TargetOptions::Vnc(vnc_ard),
             TargetOptions::Rdp(rdp),
             TargetOptions::Kubernetes(k8s_token),
             TargetOptions::Kubernetes(k8s_cert),

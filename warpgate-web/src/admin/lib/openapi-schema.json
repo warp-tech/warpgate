@@ -10715,6 +10715,23 @@
           }
         }
       },
+      "VncTargetArdAuth": {
+        "type": "object",
+        "title": "VncTargetArdAuth",
+        "description": "Apple Remote Desktop (security type 30). Uses Apple's Diffie-Hellman exchange, which is not TLS-protected.",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        }
+      },
       "VncTargetAuth": {
         "type": "object",
         "oneOf": [
@@ -10723,15 +10740,41 @@
           },
           {
             "$ref": "#/components/schemas/VncTargetAuth_VncTargetPasswordAuth"
+          },
+          {
+            "$ref": "#/components/schemas/VncTargetAuth_VncTargetArdAuth"
           }
         ],
         "discriminator": {
           "propertyName": "kind",
           "mapping": {
             "None": "#/components/schemas/VncTargetAuth_VncTargetNoneAuth",
-            "Password": "#/components/schemas/VncTargetAuth_VncTargetPasswordAuth"
+            "Password": "#/components/schemas/VncTargetAuth_VncTargetPasswordAuth",
+            "Ard": "#/components/schemas/VncTargetAuth_VncTargetArdAuth"
           }
         }
+      },
+      "VncTargetAuth_VncTargetArdAuth": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Ard"
+                ],
+                "example": "Ard"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/VncTargetArdAuth"
+          }
+        ]
       },
       "VncTargetAuth_VncTargetNoneAuth": {
         "allOf": [

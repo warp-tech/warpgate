@@ -11,6 +11,9 @@ pub enum VncError {
     InvalidSecurityTyep(u8),
     #[error("Wrong password")]
     WrongPassword,
+    #[error("Invalid Apple ARD credentials: {0}")]
+    ArdInvalidCredentials(String),
+    /// Retained for compatibility; rejected type-30 logins return `WrongPassword`.
     #[error("Apple Remote Desktop authentication failed: {0}")]
     ArdAuthFailed(String),
     #[error("The server does not offer Apple Remote Desktop (ARD) authentication")]

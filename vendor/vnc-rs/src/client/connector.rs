@@ -80,15 +80,8 @@ where
                             )
                             .await?;
                             if let AuthResult::Failed = result {
-                                // In 3.8 the server appends a reason string; it may
-                                // also just close the connection instead.
-                                let reason = crate::limits::string(
-                                    &mut connector.stream,
-                                    crate::limits::MAX_NAME,
-                                )
-                                .await
-                                .unwrap_or_else(|_| "connection closed".to_owned());
-                                return Err(VncError::ArdAuthFailed(reason));
+                                // Apple may omit a reason without closing the socket.
+                                return Err(VncError::WrongPassword);
                             }
                             info!("Apple ARD auth done, client connected");
                             return Ok(VncState::Connected(
@@ -341,6 +334,18 @@ where
     /// limited the client to an older version, the connection to an Apple
     /// server fails with [VncError::ArdVersionConflict] instead of silently
     /// raising that limit.
+    ///
+    /// Each credential must be at most 63 UTF-8 bytes with no embedded NUL;
+    /// [Self::build] rejects invalid fields with [VncError::ArdInvalidCredentials].
+    /// Rejected logins return [VncError::WrongPassword].
+    ///
+    /// # Security
+    ///
+    /// This is an explicit opt-in to unauthenticated Diffie-Hellman: an active
+    /// man-in-the-middle can recover the macOS account password. The subsequent
+    /// RFB session is unencrypted. Use only a trusted network or an authenticated
+    /// tunnel (for example SSH or WireGuard); viewer-side TLS does not protect
+    /// this connection.
     pub fn set_ard_credentials(
         mut self,
         username: impl Into<String>,
@@ -413,6 +418,9 @@ where
         }
         if let Some(format) = &self.pixel_format {
             format.validate()?;
+        }
+        if let Some(credentials) = &self.ard {
+            credentials.validate()?;
         }
         Ok(VncState::Handshake(self))
     }
