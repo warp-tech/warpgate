@@ -24,6 +24,7 @@ use futures::future::BoxFuture;
 use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional};
 use tokio::sync::mpsc::{Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel};
 use tracing::{Instrument, debug, error, info, info_span, warn};
+use warpgate_common::consts::TICKET_SELECTOR_PREFIX;
 use warpgate_common::helpers::net::accept_loop;
 use warpgate_common::{ListenEndpoint, Protocol, TargetRdpOptions, WarpgateError};
 use warpgate_core::recordings::DesktopRecorder;
@@ -44,7 +45,7 @@ mod protocol;
 mod rdp;
 
 use bridge::connect_backend;
-use hold_screen::{hold_while, run_banner_screen, run_hold_screen};
+use hold_screen::{hold_while, run_banner_screen, run_hold_screen, run_password_screen};
 use protocol::{AuthVerdict, Event as ServerEvent, Input as ServerInput};
 use warpgate_desktop_auth::{
     AdmissionHold, DesktopAuthOutcome, admit_desktop_session, authenticate, finalize_user_auth,
@@ -202,6 +203,10 @@ async fn handle_connection(
     Ok(())
 }
 
+fn needs_password_prompt(username: &str, password: &str) -> bool {
+    password.is_empty() && !username.starts_with(TICKET_SELECTOR_PREFIX)
+}
+
 /// Read the RDP server's event stream: authenticate the viewer, connect to the target on
 /// success, and forward viewer input to the target client.
 async fn control_loop(
@@ -240,6 +245,25 @@ async fn control_loop(
                     // duplicate request by dropping its reply rather than answering twice.
                     continue;
                 }
+                let mut reply = Some(reply);
+                let password = if needs_password_prompt(&username, &password) {
+                    // mstsc can withhold a prompted password from ClientInfo unless the user
+                    // allows credential delegation. Let only the Warpgate prompt start, collect
+                    // the password there, and keep the target disconnected until it verifies.
+                    if let Some(reply) = reply.take()
+                        && reply.send(AuthVerdict::StartSession).is_err()
+                    {
+                        break;
+                    }
+                    let Some(password) =
+                        run_password_screen(&mut events, &server_in_tx, &mut screen).await?
+                    else {
+                        break;
+                    };
+                    password
+                } else {
+                    password
+                };
                 match authenticate::<TargetRdpOptions>(
                     &services,
                     &server_handle,
@@ -250,9 +274,11 @@ async fn control_loop(
                 .await
                 {
                     Ok(DesktopAuthOutcome::Authorized { authorization }) => {
-                        // Accept the NLA so the capability exchange proceeds and reports
-                        // the viewer's desktop size; defer the target dial to that `Size`.
-                        if reply.send(AuthVerdict::StartSession).is_err() {
+                        // Accept the viewer session so the capability exchange proceeds and
+                        // reports its desktop size; defer the target dial to that `Size`.
+                        if let Some(reply) = reply.take()
+                            && reply.send(AuthVerdict::StartSession).is_err()
+                        {
                             break;
                         }
                         pending_dial = Some(authorization);
@@ -283,10 +309,12 @@ async fn control_loop(
                         }
                     }
                     Ok(DesktopAuthOutcome::NeedsInteractive(interactive)) => {
-                        // Accept the NLA so the RDP session starts, then collect the second
-                        // factor (TOTP / web approval) on a Warpgate-rendered holding screen
-                        // before connecting to the target.
-                        if reply.send(AuthVerdict::StartSession).is_err() {
+                        // If not already accepted for the password prompt, start the viewer
+                        // session now; then collect the second factor on a Warpgate-rendered
+                        // holding screen before connecting to the target.
+                        if let Some(reply) = reply.take()
+                            && reply.send(AuthVerdict::StartSession).is_err()
+                        {
                             break;
                         }
                         match run_hold_screen(
@@ -358,11 +386,21 @@ async fn control_loop(
                     }
                     Ok(DesktopAuthOutcome::Failed) => {
                         warn!("Authentication failed");
-                        let _ = reply.send(AuthVerdict::Deny);
+                        if let Some(reply) = reply.take() {
+                            let _ = reply.send(AuthVerdict::Deny);
+                        } else {
+                            let _ = server_in_tx.send(ServerInput::Shutdown).await;
+                            break;
+                        }
                     }
                     Err(error) => {
                         warn!(%error, "Authentication error");
-                        let _ = reply.send(AuthVerdict::Deny);
+                        if let Some(reply) = reply.take() {
+                            let _ = reply.send(AuthVerdict::Deny);
+                        } else {
+                            let _ = server_in_tx.send(ServerInput::Shutdown).await;
+                            break;
+                        }
                     }
                 }
                 continue;

@@ -307,7 +307,14 @@ fn cursor_to_update(
 /// during the capability exchange, before the credential validator has run.
 fn clamp_desktop_size(requested: DesktopSize) -> DesktopSize {
     let (width, height) = bound_desktop_size(requested.width, requested.height);
-    DesktopSize { width, height }
+    // Display Control requires an even width. Keep the pre-target authentication screens
+    // under the same constraint as the target client and dynamic-layout paths.
+    let (width, height) =
+        MonitorLayoutEntry::adjust_display_size(u32::from(width), u32::from(height));
+    DesktopSize {
+        width: u16::try_from(width).unwrap_or(MAX_DESKTOP_DIM),
+        height: u16::try_from(height).unwrap_or(MAX_DESKTOP_DIM),
+    }
 }
 
 fn primary_monitor_size(layout: &DisplayControlMonitorLayout) -> Option<DesktopSize> {
@@ -623,6 +630,12 @@ mod desktop_size_tests {
     #[test]
     fn honours_a_reasonable_request() {
         assert_eq!(clamp_desktop_size(size(2560, 1440)), size(2560, 1440));
+    }
+
+    #[test]
+    fn normalizes_odd_initial_viewer_width() {
+        assert_eq!(clamp_desktop_size(size(1205, 798)), size(1204, 798));
+        assert_eq!(clamp_desktop_size(size(1025, 768)), size(1024, 768));
     }
 
     #[test]
