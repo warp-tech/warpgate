@@ -117,6 +117,11 @@
                     tlsSecurity: RdpTlsSecurity.Tls12,
                     compression: RdpTargetCompression.Remotefx,
                 },
+                Tcp: {
+                    kind: TargetKind.Tcp,
+                    host: '192.168.0.1',
+                    port: 80,
+                },
             }[params.kind]
             if (!options) {
                 return

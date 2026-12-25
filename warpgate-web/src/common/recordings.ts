@@ -55,6 +55,11 @@ export type RecordingMetadata =
           path: string
       }
     | {
+          type: 'socks-connect'
+          host: string
+          port: number
+      }
+    | {
           type: 'desktop'
           protocol: string
           target: string
@@ -89,6 +94,7 @@ export function recordingMetadataToFieldSet(
             break
         case 'ssh-direct-tcpip':
         case 'ssh-forwarded-tcpip':
+        case 'socks-connect':
             fieldSets.push(['Host', metadata.host])
             fieldSets.push(['Port', metadata.port.toString()])
             break
@@ -124,6 +130,8 @@ export function recordingTypeLabel(recording: Recording): string {
             return 'Remote TCP forward'
         case 'ssh-forwarded-socket':
             return 'Remote UNIX socket forward'
+        case 'socks-connect':
+            return 'SOCKS connection'
         case 'desktop':
             return 'Desktop session'
     }
@@ -151,6 +159,8 @@ export function recordingTypeIcon(recording: Recording): IconDefinition {
         case 'ssh-forwarded-tcpip':
             return faArrowRightArrowLeft
         case 'ssh-forwarded-socket':
+            return faArrowRightArrowLeft
+        case 'socks-connect':
             return faArrowRightArrowLeft
         case 'desktop':
             return faDesktop

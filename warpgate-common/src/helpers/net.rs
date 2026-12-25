@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::BytesMut;
 use futures::{Stream, StreamExt};
+use socket2::{SockRef, TcpKeepalive};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, oneshot, watch};
 use tokio::time::{Instant, timeout};
@@ -370,6 +373,59 @@ pub async fn accept_loop<S, F, Fut>(
     }
 }
 
+pub fn enable_tcp_keepalive(stream: &TcpStream) -> std::io::Result<()> {
+    let keepalive = TcpKeepalive::new()
+        .with_time(Duration::from_secs(60))
+        .with_interval(Duration::from_secs(10))
+        .with_retries(3);
+    SockRef::from(stream).set_tcp_keepalive(&keepalive)
+}
+
+/// A client that waits for an answer sends little or nothing. A stream with
+/// more unread data than this is no longer watched
+const MAX_UNREAD_WHILE_WAITING: usize = 4096;
+
+fn closed_by_peer_error() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::UnexpectedEof,
+        "the client closed the connection",
+    )
+}
+
+/// Keep reading into a buffer (bounded) while watching for connection close. Resolves only if connection closes early on
+pub async fn recv_waiting_for_connection_close<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    buffer: &mut BytesMut,
+) -> std::io::Error {
+    while buffer.len() <= MAX_UNREAD_WHILE_WAITING {
+        match stream.read_buf(buffer).await {
+            Ok(0) => return closed_by_peer_error(),
+            Ok(_) => {}
+            Err(error) => return error,
+        }
+    }
+    std::future::pending().await
+}
+
+pub struct ConnectionCloseWatcher(TcpStream);
+
+impl ConnectionCloseWatcher {
+    pub fn new(stream: &TcpStream) -> std::io::Result<Self> {
+        let socket = SockRef::from(stream).try_clone()?;
+        socket.set_nonblocking(true)?;
+        TcpStream::from_std(socket.into()).map(Self)
+    }
+
+    /// Completes when the connection dies and nothing was ever written
+    pub async fn wait_until_closed(&self) -> std::io::Error {
+        match self.0.peek(&mut [0]).await {
+            Ok(0) => closed_by_peer_error(),
+            Ok(_) => std::future::pending().await,
+            Err(error) => error,
+        }
+    }
+}
+
 fn log_failure(result: anyhow::Result<()>) {
     if let Err(error) = result {
         error!(%error, "Connection handling failed");
@@ -713,5 +769,64 @@ mod tests {
             open_for < APPROVAL_WINDOW + Duration::from_millis(900),
             "closed after {open_for:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn data_before_the_close_stays_buffered() {
+        let (mut ours, mut peer) = tokio::io::duplex(64);
+        peer.write_all(b"late").await.unwrap();
+        drop(peer);
+
+        let mut buffer = BytesMut::new();
+        let error = recv_waiting_for_connection_close(&mut ours, &mut buffer).await;
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert_eq!(&buffer[..], b"late");
+    }
+
+    #[tokio::test]
+    async fn a_talkative_peer_is_not_buffered_without_limit() {
+        let (mut ours, mut peer) = tokio::io::duplex(MAX_UNREAD_WHILE_WAITING * 4);
+        peer.write_all(&vec![0; MAX_UNREAD_WHILE_WAITING * 3])
+            .await
+            .unwrap();
+        drop(peer);
+
+        let mut buffer = BytesMut::new();
+        let watch = timeout(
+            Duration::from_millis(200),
+            recv_waiting_for_connection_close(&mut ours, &mut buffer),
+        );
+        assert!(watch.await.is_err());
+        assert!(buffer.len() < MAX_UNREAD_WHILE_WAITING * 3);
+    }
+
+    #[tokio::test]
+    async fn a_peer_watch_sees_the_close_and_takes_no_data() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut ours, _) = listener.accept().await.unwrap();
+        let watch = ConnectionCloseWatcher::new(&ours).unwrap();
+
+        let closed = timeout(Duration::from_millis(200), watch.wait_until_closed());
+        assert!(closed.await.is_err(), "the peer is still connected");
+
+        peer.shutdown().await.unwrap();
+        let error = timeout(Duration::from_secs(5), watch.wait_until_closed())
+            .await
+            .unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+
+        // The stream itself is intact, and the peer sees its close only
+        // after the watch is gone
+        ours.write_all(b"bye").await.unwrap();
+        drop(ours);
+        let mut received = [0; 3];
+        peer.read_exact(&mut received).await.unwrap();
+        let more = timeout(Duration::from_millis(200), peer.read(&mut received));
+        assert!(more.await.is_err(), "closed while the watch is alive");
+        drop(watch);
+        assert_eq!(peer.read(&mut received).await.unwrap(), 0);
     }
 }

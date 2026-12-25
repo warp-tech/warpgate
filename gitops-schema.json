@@ -697,6 +697,18 @@
             "rdp"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tcp": {
+              "$ref": "#/$defs/TargetTcpOptions"
+            }
+          },
+          "required": [
+            "tcp"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -978,6 +990,35 @@
         "spec"
       ],
       "type": "object"
+    },
+    "TargetTcpOptions": {
+      "properties": {
+        "host": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "inactivity_timeout_seconds": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "host",
+        "port"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
     },
     "TargetVncOptions": {
       "properties": {

@@ -133,8 +133,7 @@ impl RawRecordingWriter {
         })
     }
 
-    pub async fn write(&self, data: &[u8]) -> Result<()> {
-        let data = Bytes::from(data.to_vec());
+    pub async fn write(&self, data: Bytes) -> Result<()> {
         self.sender
             .send(data.clone())
             .await
@@ -172,9 +171,10 @@ impl NDJsonRecordingWriter {
         // as the largest line for as long as the writer lives
         let mut line = serde_json::to_vec(&value).map_err(Error::Serialization)?;
         line.push(b'\n');
+        let len = line.len();
         let _order = self.write_order.lock().await;
-        self.inner.write(&line).await?;
-        Ok(line.len())
+        self.inner.write(line.into()).await?;
+        Ok(len)
     }
 }
 

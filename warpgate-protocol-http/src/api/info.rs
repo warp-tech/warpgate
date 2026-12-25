@@ -32,6 +32,7 @@ pub struct PortsInfo {
     kubernetes: Option<u16>,
     vnc: Option<u16>,
     rdp: Option<u16>,
+    socks: Option<u16>,
 }
 
 #[derive(Serialize, Object)]
@@ -43,6 +44,7 @@ pub struct ExternalHostsInfo {
     kubernetes: Option<String>,
     vnc: Option<String>,
     rdp: Option<String>,
+    socks: Option<String>,
 }
 
 #[derive(Serialize, Object, Debug)]
@@ -306,6 +308,12 @@ impl Api {
                     .external_host
                     .clone()
                     .or_else(|| fallback_host.clone()),
+                socks: config
+                    .store
+                    .socks
+                    .external_host
+                    .clone()
+                    .or_else(|| fallback_host.clone()),
             })
         } else {
             None
@@ -400,6 +408,11 @@ impl Api {
                     } else {
                         None
                     },
+                    socks: config
+                        .store
+                        .socks
+                        .available()
+                        .then(|| config.store.socks.external_port()),
                 }
             } else {
                 PortsInfo {
@@ -410,6 +423,7 @@ impl Api {
                     kubernetes: None,
                     vnc: None,
                     rdp: None,
+                    socks: None,
                 }
             },
             control_plane_host: config

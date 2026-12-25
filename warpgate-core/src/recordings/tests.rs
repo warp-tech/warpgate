@@ -1,8 +1,10 @@
 //! Each failure test first asserts that the failure it injects actually fired,
 //! so a pass is not vacuous.
 
+use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 
+use bytes::Bytes;
 use poem::http::{Method, StatusCode};
 use poem::listener::{Acceptor, Listener, TcpListener};
 use poem::{Request, Response};
@@ -360,8 +362,16 @@ async fn a_failed_finalize_keeps_the_other_files_scratch() {
         .await
         .unwrap()
         .unwrap();
-    recording.data.write(b"data\n").await.unwrap();
-    recording.index.write(b"index\n").await.unwrap();
+    recording
+        .data
+        .write(Bytes::from_static(b"data\n"))
+        .await
+        .unwrap();
+    recording
+        .index
+        .write(Bytes::from_static(b"index\n"))
+        .await
+        .unwrap();
     drop(recording);
     h.wait_for_writers(0).await;
 
@@ -472,8 +482,8 @@ async fn a_failed_local_write_does_not_end() {
     .await
     .unwrap();
     let written = b"first\n".len() + b"second\n".len();
-    writer.write(b"first\n").await.unwrap();
-    writer.write(b"second\n").await.unwrap();
+    writer.write(Bytes::from_static(b"first\n")).await.unwrap();
+    writer.write(Bytes::from_static(b"second\n")).await.unwrap();
     drop(writer);
     h.wait_for_writers(0).await;
 
@@ -511,7 +521,7 @@ async fn a_failed_s3_part_does_not_end() {
         .unwrap()
         .unwrap();
     let data = vec![b'x'; 6 * 1024 * 1024];
-    recording.data.write(&data).await.unwrap();
+    recording.data.write(data.clone().into()).await.unwrap();
     drop(recording);
     h.wait_for_writers(0).await;
 
@@ -562,8 +572,16 @@ async fn a_failed_ended_update_keeps_the_scratch() {
         .await
         .unwrap()
         .unwrap();
-    recording.data.write(b"data\n").await.unwrap();
-    recording.index.write(b"index\n").await.unwrap();
+    recording
+        .data
+        .write(Bytes::from_static(b"data\n"))
+        .await
+        .unwrap();
+    recording
+        .index
+        .write(Bytes::from_static(b"index\n"))
+        .await
+        .unwrap();
     drop(recording.index);
     h.wait_for_writers(1).await;
 
@@ -649,4 +667,84 @@ async fn s3_reads_from_an_offset_and_reports_the_size() {
         .await
         .unwrap();
     assert_eq!(body, b"456789");
+}
+
+#[tokio::test]
+async fn connections_that_share_a_capture_keep_it_readable() {
+    let h = Harness::new(None).await;
+    let recorder: TrafficRecorder = h
+        .recordings
+        .start(&h.session_id, ())
+        .await
+        .unwrap()
+        .unwrap();
+    let recorder = Arc::new(recorder);
+
+    // `ssh -W` reports the same source port for every connection
+    let mut first = recorder.connection(TrafficConnectionParams::tcp(65535, 80));
+    first.write_connection_setup().await.unwrap();
+    let mut second = recorder.connection(TrafficConnectionParams::tcp(65535, 80));
+    second.write_connection_setup().await.unwrap();
+    first.write_tx(b"ping").await.unwrap();
+    // More than one IPv4 packet can hold
+    let large = vec![7; 100_000];
+    second.write_rx(&large).await.unwrap();
+    first.write_rx(b"pong").await.unwrap();
+
+    let folder = h
+        .recordings
+        .storage()
+        .await
+        .unwrap()
+        .recording_folder(&h.session_id, &h.recording().await.name);
+    drop((first, second, recorder));
+    h.wait_for_writers(0).await;
+
+    let capture = std::fs::read(folder.join(RecordingFile::TcpDumpData.filename())).unwrap();
+    let (file_header, records) = capture.split_at(24);
+    assert_eq!(&file_header[..4], [0xd4, 0xc3, 0xb2, 0xa1]);
+    assert_eq!(file_header[20..], 101u32.to_le_bytes(), "raw IP link type");
+    let packets = traffic::tests::packets(records);
+
+    let endpoint = |address: &str| address.parse::<SocketAddrV4>().unwrap();
+    let first_client = endpoint("10.0.0.1:65535");
+    let second_client = endpoint("10.0.0.2:65535");
+    let target = endpoint("192.168.0.1:80");
+
+    let [syn, syn_ack, ack, ..] = packets.as_slice() else {
+        panic!("no handshake");
+    };
+    let first_seq = syn.seq.wrapping_add(1);
+    assert_eq!((syn_ack.ack, ack.seq), (first_seq, first_seq));
+    assert_eq!(ack.ack, syn_ack.seq.wrapping_add(1));
+    let first_data = packets.iter().find(|p| !p.payload.is_empty()).unwrap();
+    assert_eq!((first_data.from, first_data.seq), (first_client, first_seq));
+
+    // The bytes that one endpoint sent to another, checked for sequence gaps
+    let stream = |from: SocketAddrV4, to: SocketAddrV4| {
+        let mut data = vec![];
+        let mut next_seq = None;
+        for packet in packets
+            .iter()
+            .filter(|p| p.from == from && p.to == to && !p.payload.is_empty())
+        {
+            assert_eq!(next_seq.unwrap_or(packet.seq), packet.seq);
+            next_seq = Some(packet.seq.wrapping_add(packet.payload.len() as u32));
+            data.extend_from_slice(&packet.payload);
+        }
+        data
+    };
+    assert_eq!(stream(first_client, target), b"ping");
+    assert_eq!(stream(target, first_client), b"pong");
+    assert_eq!(stream(target, second_client), large);
+
+    // Each data packet is followed by an acknowledgement of all of it
+    for pair in packets.windows(2) {
+        if let [data, ack] = pair
+            && !data.payload.is_empty()
+        {
+            assert_eq!((ack.from, ack.to), (data.to, data.from));
+            assert_eq!(ack.ack, data.seq.wrapping_add(data.payload.len() as u32));
+        }
+    }
 }

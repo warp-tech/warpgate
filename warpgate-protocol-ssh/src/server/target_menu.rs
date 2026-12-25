@@ -569,7 +569,7 @@ async fn run_target_menu_loop(
                     break;
                 }
             }
-            Event::Command(_)
+            Event::AbortRequested
             | Event::ServerHandler(_)
             | Event::ServiceOutput(_)
             | Event::Client(_)

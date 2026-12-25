@@ -3,6 +3,7 @@ mod channel_direct_tcpip;
 mod channel_session;
 mod error;
 mod handler;
+mod tcp_target;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +21,7 @@ use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKey};
 use russh::{MethodKind, Preferred, Sig, kex, mac};
 use serde::Serialize;
+pub use tcp_target::TcpTargetClient;
 use tokio::sync::mpsc::{
     Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel,
 };
@@ -89,6 +91,9 @@ pub enum ConnectionError {
     #[error("SSH handshake timed out after {timeout:?}")]
     HandshakeTimeout { timeout: Duration },
 
+    #[error("A TCP target supports TCP port forwarding only")]
+    NotSupportedByTcpTarget,
+
     #[error(transparent)]
     Warpgate(#[from] WarpgateError),
 }
@@ -102,6 +107,7 @@ impl UserFacingReason for ConnectionError {
             | Self::Aborted
             | Self::Authentication
             | Self::HandshakeTimeout { .. }
+            | Self::NotSupportedByTcpTarget
             | Self::JumpHostTargetNotFound => self.to_string(),
             Self::CertificateRefusedLocally(_) => "Certificate refused by Warpgate".into(),
             Self::Io(e) | Self::Ssh(russh::Error::IO(e)) => io_connect_reason(e).into(),
@@ -177,10 +183,9 @@ async fn resolve_ssh_chain(
         let Some(t) = targets.iter().find(|t| t.id == id) else {
             return Err(unresolvable_jump_host(id));
         };
-        let Some(opts) = TargetSSHOptions::extract(&t.options) else {
+        let Some(mut opts) = TargetSSHOptions::extract(&t.options) else {
             return Err(unresolvable_jump_host(id));
         };
-        let mut opts = opts.clone();
 
         // Forward username from the authenticated user to the target, if target has no username
         if let Some(logged_in_username) = logged_in_username
@@ -210,9 +215,9 @@ pub async fn resolve_ssh_chain_for_admin(
 
 /// Resolve the target-side connection plan while consuming the capability
 /// minted for this target session.
-pub async fn resolve_approved_ssh_chain(
+pub async fn resolve_approved_ssh_chain<O>(
     services: &Services,
-    admitted: AdmittedTarget<TargetSSHOptions>,
+    admitted: AdmittedTarget<O>,
 ) -> Result<Vec<ResolvedSshChainHost>, WarpgateError> {
     resolve_ssh_chain(
         services,
@@ -354,7 +359,7 @@ struct Connector {
     requested_by: Option<String>,
 }
 
-pub struct RemoteClient {
+pub struct SshTargetClient {
     id: UserSessionId,
     tx: Sender<RCEvent>,
     session: Option<Arc<Handle<ClientHandler>>>,
@@ -378,7 +383,7 @@ pub struct RemoteClientHandles {
     pub abort_tx: UnboundedSender<()>,
 }
 
-impl RemoteClient {
+impl SshTargetClient {
     pub fn create(id: UserSessionId, services: Services) -> io::Result<RemoteClientHandles> {
         let (event_tx, event_rx) = channel(1024);
         let (command_tx, mut command_rx) = unbounded_channel();
@@ -1317,7 +1322,7 @@ impl Connector {
     }
 }
 
-impl RemoteClient {
+impl SshTargetClient {
     /// open a channel and run it in a separate task
     async fn open_channel(
         &mut self,
@@ -1510,7 +1515,7 @@ async fn run_forward_requests(
     Ok(())
 }
 
-impl Drop for RemoteClient {
+impl Drop for SshTargetClient {
     fn drop(&mut self) {
         if let Some(attempt) = self.connecting.take() {
             attempt.abort();

@@ -1,3 +1,4 @@
+mod connection_log;
 mod from_client;
 mod from_target;
 use std::net::SocketAddr;
@@ -18,7 +19,7 @@ use uuid::Uuid;
 use warpgate_common::auth::{AuthStateUserInfo, RememberApprovalBy};
 use warpgate_common::eventhub::{EventHub, EventSender};
 use warpgate_common::helpers::net::PreAuth;
-use warpgate_common::{TargetId, TargetSSHOptions, UserSessionId, WarpgateError};
+use warpgate_common::{TargetId, TargetTcpOptions, UserSessionId, WarpgateError};
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::approvals::{GateOutcome, GatedConnection};
 use warpgate_core::recordings::TrafficConnectionParams;
@@ -27,19 +28,23 @@ use warpgate_core::{
     TargetSessionStart, WarpgateServerHandle, authorize_for_target,
 };
 
+use self::connection_log::ConnectionLog;
+pub(super) use self::connection_log::LoggedConnection;
 use super::auth::Authenticator;
 use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
 use super::client_link::ClientLink;
 use super::event_intake::EventIntake;
 use super::russh_handler::ServerHandlerEvent;
 use super::service_output::ServiceOutput;
-use super::session_handle::SessionHandleCommand;
-use super::target_phase::{NextStep, TargetPhase};
-use crate::server::service_output::{VisualConnectionChainItem, paint_fg};
+use super::target_phase::{NextStep, SessionTarget, TargetPhase};
+use crate::server::service_output::{
+    VisualConnectionChainItem, VisualConnectionChainState, paint_fg, render_connection_chain,
+};
 use crate::server::target_menu::MenuEvent;
 use crate::{
-    ChannelOperation, RCCommand, RCCommandReply, RCEvent, RemoteClient, ResolvedSshChainHost,
-    ServerChannelId, SshClientError, SshRecordingMetadata, resolve_approved_ssh_chain,
+    ChannelOperation, RCCommand, RCCommandReply, RCEvent, RemoteClientHandles,
+    ResolvedSshChainHost, ServerChannelId, SshClientError, SshRecordingMetadata, SshTargetClient,
+    TcpTargetClient, resolve_approved_ssh_chain,
 };
 
 const EVENT_QUEUE_CAPACITY: usize = 128;
@@ -61,7 +66,7 @@ enum CloseReason<'a> {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum Event {
-    Command(SessionHandleCommand),
+    AbortRequested,
     ServerHandler(ServerHandlerEvent),
     ConsoleInput(Bytes),
     ServiceOutput(Bytes),
@@ -74,7 +79,7 @@ pub enum Event {
     ServerChannelOpenResult(Uuid, Result<ServerChannelId, russh::Error>),
     AdminApprovalPending,
     AdminApprovalResolved {
-        approved: Option<ApprovedTarget<TargetSSHOptions>>,
+        approved: Option<ApprovedTarget<SessionTarget>>,
     },
 }
 
@@ -94,8 +99,9 @@ pub struct ServerSession {
     /// the client id (and thus the owning channel) is unknown, so unlike
     /// target-side events they can't be held on the channel itself.
     deferred_server_events: Vec<ServerHandlerEvent>,
-    rc_tx: UnboundedSender<(RCCommand, Option<RCCommandReply>)>,
-    rc_abort_tx: UnboundedSender<()>,
+    /// `None` until a login. The login decides which kind of target the
+    /// session is for, and the client cannot open a channel before it
+    target_client: Option<TargetClient>,
     remote_address: SocketAddr,
     services: Services,
     server_handle: Arc<Mutex<WarpgateServerHandle>>,
@@ -104,11 +110,24 @@ pub struct ServerSession {
     event_sender: EventSender<Event>,
     intake: EventIntake<Event>,
     service_output: ServiceOutput,
+    connection_log: ConnectionLog,
     client: ClientLink,
     auth: Authenticator,
     remember_approval_by: RememberApprovalBy,
     /// A disconnect event used for the approval waiter
     disconnect_token: CancellationToken,
+}
+
+struct TargetClient {
+    commands: UnboundedSender<(RCCommand, Option<RCCommandReply>)>,
+    abort: UnboundedSender<()>,
+}
+
+impl Drop for TargetClient {
+    /// The SSH target client only stops when told to
+    fn drop(&mut self) {
+        let _ = self.abort.send(());
+    }
 }
 
 fn session_debug_tag(id: &UserSessionId, remote_address: &SocketAddr) -> String {
@@ -121,6 +140,30 @@ pub(super) type TrafficRecording = (
     TrafficConnectionParams,
 );
 
+/// The shells of a TCP target show this once its port forwards are served
+fn tcp_target_notice() -> String {
+    let chain = render_connection_chain(
+        &VisualConnectionChainState {
+            items: vec![
+                VisualConnectionChainItem::Text("You".into()),
+                VisualConnectionChainItem::Text("Warpgate TCP forwarder".into()),
+            ],
+            connected_hops: 1,
+        },
+        0,
+    );
+    let hint = paint_fg(Color::White, true, "Ctrl-C to disconnect");
+    format!("{chain}\r\nListening for local port forwards now\r\n\n{hint}\r\n\n")
+}
+
+fn service_message_line(message: &str) -> String {
+    format!(
+        "{} {}\r\n",
+        paint_fg(Color::Blue, false, "● Warpgate:"),
+        message.replace('\n', "\r\n")
+    )
+}
+
 impl std::fmt::Debug for ServerSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", session_debug_tag(&self.id, &self.remote_address))
@@ -132,7 +175,7 @@ impl ServerSession {
         remote_address: SocketAddr,
         services: &Services,
         server_handle: Arc<Mutex<WarpgateServerHandle>>,
-        mut session_handle_rx: UnboundedReceiver<SessionHandleCommand>,
+        mut session_handle_rx: UnboundedReceiver<()>,
         mut handler_event_rx: UnboundedReceiver<ServerHandlerEvent>,
         protocol_task: AbortOnDropHandle<Result<()>>,
         pre_auth: PreAuth,
@@ -142,8 +185,6 @@ impl ServerSession {
 
         let span_ = info_span!("SSH", session=%id);
         let _enter = span_.enter();
-
-        let mut rc_handles = RemoteClient::create(id, services.clone())?;
 
         let (hub, event_sender) = EventHub::setup(EVENT_QUEUE_CAPACITY);
         let control_events = hub
@@ -158,8 +199,7 @@ impl ServerSession {
             user_info: None,
             channels: ChannelRegistry::new(),
             deferred_server_events: vec![],
-            rc_tx: rc_handles.command_tx.clone(),
-            rc_abort_tx: rc_handles.abort_tx,
+            target_client: None,
             remote_address,
             services: services.clone(),
             server_handle,
@@ -168,6 +208,7 @@ impl ServerSession {
             event_sender: event_sender.clone(),
             intake,
             service_output: ServiceOutput::new(),
+            connection_log: ConnectionLog::new(),
             client,
             auth: Authenticator::new(id, remote_address.ip(), services, pre_auth).await?,
             remember_approval_by: RememberApprovalBy::Nothing,
@@ -199,27 +240,13 @@ impl ServerSession {
             let sender = event_sender.clone();
             let disconnect_token = this.disconnect_token.clone();
             async move {
-                while let Some(command) = session_handle_rx.recv().await {
-                    if matches!(command, SessionHandleCommand::Close) {
-                        disconnect_token.cancel();
-                    }
-                    if sender.send_once(Event::Command(command)).await.is_err() {
+                while session_handle_rx.recv().await.is_some() {
+                    disconnect_token.cancel();
+                    if sender.send_once(Event::AbortRequested).await.is_err() {
                         break;
                     }
                 }
                 disconnect_token.cancel();
-            }
-        })?;
-
-        let name = format!("SSH {id} client events");
-        tokio::task::Builder::new().name(&name).spawn({
-            let sender = event_sender.clone();
-            async move {
-                while let Some(e) = rc_handles.event_rx.recv().await {
-                    if sender.send_once(Event::Client(e)).await.is_err() {
-                        break;
-                    }
-                }
             }
         })?;
 
@@ -269,6 +296,36 @@ impl ServerSession {
         })
     }
 
+    pub(super) fn start_target_client(
+        &mut self,
+        tcp_target: Option<&TargetTcpOptions>,
+    ) -> Result<()> {
+        let RemoteClientHandles {
+            mut event_rx,
+            command_tx,
+            abort_tx,
+        } = match tcp_target {
+            Some(options) => TcpTargetClient::create(self.id, options.clone())?,
+            None => SshTargetClient::create(self.id, self.services.clone())?,
+        };
+
+        let name = format!("SSH {} client events", self.id);
+        let sender = self.event_sender.clone();
+        tokio::task::Builder::new().name(&name).spawn(async move {
+            while let Some(e) = event_rx.recv().await {
+                if sender.send_once(Event::Client(e)).await.is_err() {
+                    break;
+                }
+            }
+        })?;
+
+        self.target_client = Some(TargetClient {
+            commands: command_tx,
+            abort: abort_tx,
+        });
+        Ok(())
+    }
+
     pub fn make_logging_span(&self) -> tracing::Span {
         let client_ip = self.remote_address.ip().to_string();
         if let Some(user_info) = &self.user_info {
@@ -278,14 +335,23 @@ impl ServerSession {
         }
     }
 
-    pub fn emit_pty_output(&self, data: &[u8]) -> Result<()> {
-        let channels = self
-            .channels
+    /// A forwarded connection gets its closing line here
+    fn remove_channel(&mut self, id: Uuid) {
+        if let Some(connection) = self.channels.close(id) {
+            self.log_connection_closed(connection);
+        }
+    }
+
+    fn pty_channels(&self) -> Vec<ServerChannelId> {
+        self.channels
             .values()
             .filter(|c| c.has_pty())
             .filter_map(Channel::server_id)
-            .collect::<Vec<_>>();
-        for channel in channels {
+            .collect()
+    }
+
+    pub fn emit_pty_output(&self, data: &[u8]) -> Result<()> {
+        for channel in self.pty_channels() {
             self.client.write(channel.0, data, None)?;
         }
         Ok(())
@@ -295,12 +361,7 @@ impl ServerSession {
         debug!("Service message: {}", msg);
 
         let _ = self.emit_pty_output(self.service_output.erase_display().as_bytes());
-        let output = format!(
-            "{} {}\r\n",
-            paint_fg(Color::Blue, false, "● Warpgate:"),
-            msg.replace('\n', "\r\n")
-        );
-        self.emit_pty_output(output.as_bytes())
+        self.emit_pty_output(service_message_line(msg).as_bytes())
     }
 
     pub fn emit_pty_error(&self, msg: &str) -> Result<()> {
@@ -346,7 +407,15 @@ impl ServerSession {
                 Ok(())
             }
             NextStep::Dial(admitted) => {
-                let dialed = self.connect_remote(admitted).await;
+                let dialed = match admitted.options() {
+                    SessionTarget::Ssh(_) => self.connect_remote(admitted).await,
+                    // Each port forward dials the target
+                    SessionTarget::Tcp(_) => {
+                        self.target.connected();
+                        let _ = self.emit_pty_output(tcp_target_notice().as_bytes());
+                        Ok(())
+                    }
+                };
                 if let Err(error) = &dialed {
                     error!(?error, "Failed to connect to the target");
                     self.close(CloseReason::Notice("Target connection failed"))
@@ -358,7 +427,7 @@ impl ServerSession {
     }
 
     /// Wait for approval in a background task, report back via Event::AdminApprovalResolved
-    fn spawn_admin_approval_gate(&self, authorization: TargetAuthorization<TargetSSHOptions>) {
+    fn spawn_admin_approval_gate(&self, authorization: TargetAuthorization<SessionTarget>) {
         let services = self.services.clone();
         let session_id = self.id;
         let remote_ip = self.remote_address.ip();
@@ -398,7 +467,7 @@ impl ServerSession {
     }
 
     /// The dial consumes the capability minted when the target session started.
-    async fn connect_remote(&self, admitted: AdmittedTarget<TargetSSHOptions>) -> Result<()> {
+    async fn connect_remote(&self, admitted: AdmittedTarget<SessionTarget>) -> Result<()> {
         let ssh_chain = resolve_approved_ssh_chain(&self.services, admitted).await?;
 
         let visual_chain = self.make_visual_connection_chain(&ssh_chain[..]).await?;
@@ -468,7 +537,8 @@ impl ServerSession {
         let authorization = match config_provider.get_target_by_id(target_id).await? {
             Some(target) => authorize_for_target(config_provider, identity, target)
                 .await?
-                .and_then(|a| a.narrow::<TargetSSHOptions>().ok()),
+                .and_then(|a| a.narrow::<SessionTarget>().ok())
+                .filter(|a| matches!(a.options(), SessionTarget::Ssh(_))),
             None => None,
         };
         let Some(authorization) = authorization else {
@@ -556,12 +626,10 @@ impl ServerSession {
                         // break;
                     }
                 }
-                Event::Command(command) => {
-                    debug!(?command, "Session control");
-                    if let Err(err) = self.handle_session_control(command).await {
-                        error!("Command handler error: {:?}", err);
-                        // break;
-                    }
+                Event::AbortRequested => {
+                    info!("Session closed by admin");
+                    self.close(CloseReason::Notice("Session closed by admin"))
+                        .await;
                 }
                 Event::ServiceOutput(data) => {
                     if let Some(frame) = self.service_output.take_frame(&data) {
@@ -615,7 +683,7 @@ impl ServerSession {
                             // with the open they were waiting on, and the
                             // target's eventual Close reply must find no
                             // Opening entry to be deferred onto.
-                            self.channels.close(id);
+                            self.remove_channel(id);
                             let _ =
                                 self.send_command(RCCommand::Channel(id, ChannelOperation::Close));
                             self.replay_deferred_server_events().await?;
@@ -631,7 +699,7 @@ impl ServerSession {
 
     async fn enter_approved_target(
         &mut self,
-        approved: ApprovedTarget<TargetSSHOptions>,
+        approved: ApprovedTarget<SessionTarget>,
     ) -> Result<()> {
         let admitted = self
             .server_handle
@@ -644,7 +712,7 @@ impl ServerSession {
 
     async fn enter_target_session(
         &mut self,
-        started: TargetSessionStart<TargetSSHOptions>,
+        started: TargetSessionStart<SessionTarget>,
     ) -> Result<()> {
         match started {
             TargetSessionStart::Started(admitted) => self.stamp_approved_target(admitted).await,
@@ -656,7 +724,7 @@ impl ServerSession {
 
     async fn stamp_approved_target(
         &mut self,
-        admitted: AdmittedTarget<TargetSSHOptions>,
+        admitted: AdmittedTarget<SessionTarget>,
     ) -> Result<()> {
         let parked = self.target.admit(admitted)?;
         for (channel_id, metadata) in parked.recordings {
@@ -693,21 +761,11 @@ impl ServerSession {
         Ok(())
     }
 
-    pub async fn handle_session_control(&mut self, command: SessionHandleCommand) -> Result<()> {
-        match command {
-            SessionHandleCommand::Close => {
-                info!("Session closed by admin");
-                self.close(CloseReason::Notice("Session closed by admin"))
-                    .await;
-            }
-        }
-        Ok(())
-    }
-
     fn send_command(&self, command: RCCommand) -> Result<(), SshClientError> {
-        self.rc_tx
-            .send((command, None))
-            .map_err(|_| SshClientError::MpscError)
+        self.target_client
+            .as_ref()
+            .and_then(|client| client.commands.send((command, None)).ok())
+            .ok_or(SshClientError::MpscError)
     }
 
     /// Send a command and pass its result to `on_reply` in a separate task.
@@ -723,7 +781,9 @@ impl ServerSession {
     {
         let (tx, rx) = oneshot::channel();
         // A failed send drops `tx`, so `on_reply` gets an error
-        let _ = self.rc_tx.send((command, Some(tx)));
+        if let Some(client) = &self.target_client {
+            let _ = client.commands.send((command, Some(tx)));
+        }
         tokio::spawn(
             async move {
                 on_reply(rx.await.unwrap_or(Err(SshClientError::MpscError))).await;
@@ -734,7 +794,9 @@ impl ServerSession {
 
     fn stop_target(&self) {
         debug!("Disconnecting");
-        let _ = self.rc_abort_tx.send(());
+        if let Some(client) = &self.target_client {
+            let _ = client.abort.send(());
+        }
         if self.target.has_connection() {
             let _ = self.send_command(RCCommand::Disconnect);
         }
@@ -772,7 +834,6 @@ impl ServerSession {
 
 impl Drop for ServerSession {
     fn drop(&mut self) {
-        let _ = self.rc_abort_tx.send(());
         info!("Closed session");
         debug!("Dropped");
     }

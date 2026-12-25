@@ -8,7 +8,6 @@ mod middleware;
 mod path_matcher;
 pub mod proxy;
 mod session;
-mod session_handle;
 mod session_storage;
 
 use std::fmt::Debug;

@@ -5,6 +5,7 @@ use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::{DecodeContext, PgWireBackendMessage, PgWireFrontendMessage};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing::trace;
+use warpgate_common::helpers::net::recv_waiting_for_connection_close;
 use warpgate_tls::{MaybeTlsStream, MaybeTlsStreamError, UpgradableStream};
 
 #[derive(thiserror::Error, Debug)]
@@ -126,6 +127,11 @@ where
         trace!(?message, "sending");
         message.encode(&mut self.outbound_buffer)?;
         Ok(())
+    }
+
+    /// See [`recv_waiting_for_connection_close`]
+    pub(crate) async fn closed(&mut self) -> std::io::Error {
+        recv_waiting_for_connection_close(&mut self.stream, &mut self.inbound_buffer).await
     }
 
     pub async fn flush(&mut self) -> std::io::Result<()> {

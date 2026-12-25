@@ -1,4 +1,5 @@
 import json
+import socket
 import subprocess
 
 from .api_client import admin_client, sdk
@@ -111,3 +112,36 @@ def test_http_clients_cannot_lock_themselves_out(shared_wg: WarpgateProcess):
 
     with admin_client(url) as api:
         assert sdk.Protocol.HTTP not in api.get_parameters().post_quantum_only_clients
+
+
+def test_socks_is_refused_while_the_client_policy_lists_it(
+    processes: ProcessManager, timeout
+):
+    wg = processes.start_wg()
+    wait_port(wg.http_port, recv=False)
+    wait_port(wg.socks_port, recv=False)
+    url = f"https://localhost:{wg.http_port}"
+
+    def answers():
+        """Whether the listener answers a SOCKS greeting"""
+        try:
+            with socket.create_connection(
+                ("127.0.0.1", wg.socks_port), timeout=timeout
+            ) as sock:
+                sock.sendall(b"\x05\x01\x02")
+                return sock.recv(2) == b"\x05\x02"
+        except OSError:
+            return False
+
+    def set_clients(protocols):
+        with admin_client(url) as api:
+            api.update_parameters(
+                sdk.ParameterUpdate(post_quantum_only_clients=protocols)
+            )
+
+    assert answers()
+    # SOCKS has no key exchange that could meet the policy
+    set_clients([sdk.Protocol.SOCKS])
+    assert poll(lambda: not answers(), POLICY_DEADLINE)
+    set_clients([])
+    assert poll(answers, POLICY_DEADLINE)

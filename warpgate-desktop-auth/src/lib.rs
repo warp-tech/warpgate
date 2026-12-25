@@ -26,7 +26,8 @@ use warpgate_common::auth::{
     AuthCredential, AuthResult, AuthSelector, AuthState, CredentialKind, RememberApprovalBy,
 };
 use warpgate_common::{
-    FromTargetOptions, Secret, TargetOptionsVariant, TargetSessionId, UserSessionId, WarpgateError,
+    FromTargetOptions, Protocol, Secret, TargetRdpOptions, TargetSessionId, TargetVncOptions,
+    UserSessionId, WarpgateError,
 };
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::approvals::{GatedConnection, admit_target_session};
@@ -37,6 +38,18 @@ use warpgate_core::{
     authorize_and_spend_ticket, authorize_for_target_by_name,
 };
 use warpgate_desktop_ui::AuthPrompt;
+
+pub trait DesktopTargetOptions: FromTargetOptions {
+    const PROTOCOL: Protocol;
+}
+
+impl DesktopTargetOptions for TargetVncOptions {
+    const PROTOCOL: Protocol = Protocol::Vnc;
+}
+
+impl DesktopTargetOptions for TargetRdpOptions {
+    const PROTOCOL: Protocol = Protocol::Rdp;
+}
 
 /// A session awaiting its interactive second factor after a valid password.
 pub struct InteractiveAuth {
@@ -67,7 +80,7 @@ pub enum DesktopAuthOutcome<O> {
 /// A password-only policy (or a ticket) authorises immediately; a policy that additionally
 /// needs a factor the holding screen can collect (TOTP / web approval) — and *only* such
 /// factors — returns [`DesktopAuthOutcome::NeedsInteractive`]. Anything else fails.
-pub async fn authenticate<O: TargetOptionsVariant>(
+pub async fn authenticate<O: DesktopTargetOptions>(
     services: &Services,
     server_handle: &Arc<Mutex<WarpgateServerHandle>>,
     selector: &str,
@@ -191,7 +204,7 @@ pub async fn authenticate<O: TargetOptionsVariant>(
 /// protocol's options variant. Used after the holding screen completes the
 /// interactive factor; taking the sealed [`AuthorizedIdentity`] means the
 /// authentication behind it happened by construction.
-pub async fn finalize_user_auth<O: TargetOptionsVariant>(
+pub async fn finalize_user_auth<O: DesktopTargetOptions>(
     services: &Services,
     identity: &AuthorizedIdentity,
     target_name: &str,

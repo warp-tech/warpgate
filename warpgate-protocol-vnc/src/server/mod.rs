@@ -2,7 +2,6 @@ mod bridge;
 mod hold_screen;
 mod protocol;
 mod rfb;
-mod session_handle;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -16,7 +15,9 @@ use tracing::{Instrument, debug, error, info, info_span, warn};
 use warpgate_common::helpers::net::accept_loop;
 use warpgate_common::{ListenEndpoint, Protocol, TargetVncOptions};
 use warpgate_core::recordings::DesktopRecorder;
-use warpgate_core::{Services, State, UserSessionStateInit, WarpgateServerHandle};
+use warpgate_core::{
+    AbortSessionHandle, Services, State, UserSessionStateInit, WarpgateServerHandle,
+};
 use warpgate_desktop_auth::{DesktopAuthOutcome, authenticate, finalize_user_auth};
 use warpgate_desktop_ui as ui;
 use warpgate_tls::{PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey};
@@ -31,7 +32,6 @@ use self::rfb::{
     SecurityType, server_apple_dh_auth, server_negotiate_security, server_read_client_init,
     server_read_plain_credentials, server_vencrypt_sub_negotiate, server_write_security_result,
 };
-use self::session_handle::VncSessionHandle;
 use crate::PROTOCOL_NAME;
 
 pub async fn bind_server(
@@ -57,7 +57,7 @@ pub async fn bind_server(
                 let tls_config = tls_config.clone();
                 let services = services.clone();
                 async move {
-                    let (session_handle, mut abort_rx) = VncSessionHandle::new();
+                    let (session_handle, mut abort_rx) = AbortSessionHandle::new();
 
                     let (server_handle, viewer_stream) = State::register_user_session_with_stream(
                         &services.state,

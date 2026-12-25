@@ -59,6 +59,25 @@ export function makeExampleSSHCommand(opt: ConnectionOptions): string {
     ])
 }
 
+export function makeExampleSSHForwardCommand(opt: ConnectionOptions): string {
+    return shellEscape([
+        'ssh',
+        '-N',
+        '-L',
+        `local-port:${opt.targetName ?? 'target'}:1`,
+        `${makeCommonSelectorUsername(opt)}@${protocolHost(opt, 'ssh')}`,
+        '-p',
+        protocolPortString(opt, 'ssh'),
+    ])
+}
+
+export function makeSocksProxyURL(opt: ConnectionOptions): string {
+    const password = opt.ticketSecret ? 'x' : '<password>'
+    // A bare `:` in the username would end it
+    const username = encodeURIComponent(makeCommonSelectorUsername(opt))
+    return `socks5://${username}:${password}@${protocolHost(opt, 'socks')}:${protocolPortString(opt, 'socks')}`
+}
+
 export function makeExampleSCPCommand(opt: ConnectionOptions): string {
     return shellEscape([
         'scp',
@@ -170,6 +189,7 @@ export const possibleCredentials: Record<string, Set<CredentialKind>> = {
         CredentialKind.Totp,
         CredentialKind.WebUserApproval,
     ]),
+    socks: new Set([CredentialKind.Password]),
 }
 
 export function abbreviatePublicKey(key: string): string {
@@ -318,6 +338,7 @@ export const PROTOCOL_PROPERTIES: Record<string, ProtocolProperties> = {
     Kubernetes: { sessionsCanBeClosed: false },
     VNC: { sessionsCanBeClosed: true },
     RDP: { sessionsCanBeClosed: true },
+    SOCKS: { sessionsCanBeClosed: true },
 }
 
 export type ProtocolID =
@@ -328,6 +349,7 @@ export type ProtocolID =
     | 'kubernetes'
     | 'vnc'
     | 'rdp'
+    | 'socks'
 
 // Get effective possible credentials for a protocol, considering global SSH auth settings
 export function getEffectivePossibleCredentials(

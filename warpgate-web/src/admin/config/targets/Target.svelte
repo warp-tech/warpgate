@@ -47,6 +47,7 @@
     import ProtocolDocs from './ProtocolDocs.svelte'
     import TargetRdpOptions from './rdp/Options.svelte'
     import TargetSshOptions from './ssh/Options.svelte'
+    import TargetTcpOptions from './tcp/Options.svelte'
     import TargetVncOptions from './vnc/Options.svelte'
 
     interface Props {
@@ -285,6 +286,10 @@
                                 name={target.name}
                                 options={target.options}
                             />
+                        {/if}
+
+                        {#if target.options.kind === 'Tcp'}
+                            <TargetTcpOptions bind:options={target.options} />
                         {/if}
 
                         {#if target.options.kind === 'Vnc'}

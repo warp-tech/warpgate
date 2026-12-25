@@ -2,46 +2,14 @@ use warpgate_common::TargetGroupId;
 use warpgate_common::TargetId;
 use std::collections::HashMap;
 
-use poem_openapi::{Enum, Object};
+use poem_openapi::Object;
 use sea_orm::entity::prelude::*;
 use serde::Serialize;
 use warpgate_common::fuzzy::fuzzy_rank;
+pub use warpgate_common::TargetKind;
 use warpgate_common::{ProviderId, Target, TargetOptions};
 
 use crate::TargetGroup;
-
-#[derive(Debug, PartialEq, Eq, Serialize, Clone, Copy, Enum, EnumIter, DeriveActiveEnum)]
-#[sea_orm(rs_type = "String", db_type = "String(StringLen::N(16))")]
-pub enum TargetKind {
-    #[sea_orm(string_value = "http")]
-    Http,
-    #[sea_orm(string_value = "kubernetes")]
-    Kubernetes,
-    #[sea_orm(string_value = "mysql")]
-    MySql,
-    #[sea_orm(string_value = "ssh")]
-    Ssh,
-    #[sea_orm(string_value = "postgres")]
-    Postgres,
-    #[sea_orm(string_value = "vnc")]
-    Vnc,
-    #[sea_orm(string_value = "rdp")]
-    Rdp,
-}
-
-impl From<&TargetOptions> for TargetKind {
-    fn from(options: &TargetOptions) -> Self {
-        match options {
-            TargetOptions::Http(_) => Self::Http,
-            TargetOptions::Kubernetes(_) => Self::Kubernetes,
-            TargetOptions::MySql(_) => Self::MySql,
-            TargetOptions::Postgres(_) => Self::Postgres,
-            TargetOptions::Ssh(_) => Self::Ssh,
-            TargetOptions::Vnc(_) => Self::Vnc,
-            TargetOptions::Rdp(_) => Self::Rdp,
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Object)]
 #[sea_orm(table_name = "targets")]

@@ -14,7 +14,11 @@ import pytest
 
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager, WarpgateProcess
-from .approval_util import wait_for_pending_approval, wait_for_recording
+from .approval_util import (
+    assert_request_disappears as _assert_request_disappears,
+    wait_for_pending_approval,
+    wait_for_recording,
+)
 from .test_recordings_index import _get
 from .util import alloc_port, wait_port
 
@@ -529,17 +533,3 @@ def _wait_for_control_socket(path, client, deadline=15):
     raise AssertionError("the multiplexing master never opened its control socket")
 
 
-def _assert_request_disappears(url, user, target):
-    """The request must clear on its own — no admin decision, and well inside
-    the approval window."""
-    with admin_client(url) as api:
-        for _ in range(40):
-            pending = [
-                a
-                for a in api.get_session_approvals()
-                if a.target == target.name and a.username == user.username
-            ]
-            if not pending:
-                return
-            time.sleep(0.25)
-    raise AssertionError("approval request outlived the session")

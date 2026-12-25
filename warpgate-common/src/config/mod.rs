@@ -11,7 +11,8 @@ use defaults::{
     _default_audit_retention, _default_cookie_max_age, _default_database_url, _default_false,
     _default_http_listen, _default_kubernetes_listen, _default_mysql_advertised_version,
     _default_mysql_listen, _default_postgres_listen, _default_rdp_listen, _default_recordings_path,
-    _default_retention, _default_session_max_age, _default_ssh_listen, _default_vnc_listen,
+    _default_retention, _default_session_max_age, _default_socks_listen, _default_ssh_listen,
+    _default_vnc_listen,
 };
 use poem::http::uri::Authority;
 use poem_openapi::{Object, Union};
@@ -109,6 +110,8 @@ pub struct UserRequireCredentialsPolicy {
     pub vnc: Option<Vec<CredentialKind>>,
     #[serde(skip_serializing_if = "credential_entry_is_unset")]
     pub rdp: Option<Vec<CredentialKind>>,
+    #[serde(skip_serializing_if = "credential_entry_is_unset")]
+    pub socks: Option<Vec<CredentialKind>>,
 }
 
 impl UserRequireCredentialsPolicy {
@@ -872,6 +875,52 @@ impl VncConfig {
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
+pub struct SocksConfig {
+    #[serde(default = "_default_false")]
+    pub enable: bool,
+
+    #[serde(default = "_default_socks_listen")]
+    pub listen: ListenEndpoint,
+
+    /// Accept HAProxy PROXY protocol v1/v2 headers from the listener's peer.
+    #[serde(default)]
+    pub proxy_protocol: bool,
+
+    #[serde(default)]
+    pub external_port: Option<u16>,
+
+    #[serde(default)]
+    pub external_host: Option<String>,
+
+    /// Required to listen on anything except a loopback address
+    #[serde(default = "_default_false")]
+    pub allow_cleartext: bool,
+}
+
+impl Default for SocksConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            listen: _default_socks_listen(),
+            proxy_protocol: false,
+            external_port: None,
+            external_host: None,
+            allow_cleartext: false,
+        }
+    }
+}
+
+impl SocksConfig {
+    pub fn external_port(&self) -> u16 {
+        self.external_port.unwrap_or_else(|| self.listen.port())
+    }
+
+    pub const fn available(&self) -> bool {
+        self.enable && (self.allow_cleartext || self.listen.address().ip().is_loopback())
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 pub struct RdpConfig {
     #[serde(default = "_default_false")]
     pub enable: bool,
@@ -1007,6 +1056,9 @@ pub struct WarpgateConfigStore {
     pub rdp: RdpConfig,
 
     #[serde(default)]
+    pub socks: SocksConfig,
+
+    #[serde(default)]
     pub log: LogConfig,
 }
 
@@ -1023,6 +1075,7 @@ impl Default for WarpgateConfigStore {
             mysql: <_>::default(),
             postgres: <_>::default(),
             vnc: <_>::default(),
+            socks: <_>::default(),
             rdp: <_>::default(),
             log: <_>::default(),
         }
@@ -1059,6 +1112,14 @@ impl WarpgateConfig {
     }
 
     pub fn validate(&self) {
+        let socks = &self.store.socks;
+        if socks.enable && !socks.available() {
+            emit_config_warning(format!(
+                "The SOCKS listener is off: SOCKS is not encrypted, and `socks.listen` is set to the non-loopback address `{}`. Set `socks.allow_cleartext: true` to listen there.",
+                socks.listen.address()
+            ));
+        }
+
         let Some(ext) = self.store.external_host.as_deref() else {
             return;
         };
@@ -1081,6 +1142,28 @@ mod tests {
         CredentialKind, Secret, UserAuthCredential, UserPasswordCredential,
         UserPublicKeyCredential, UserRequireCredentialsPolicy, WarpgateConfig, WarpgateConfigStore,
     };
+
+    #[test]
+    fn socks_needs_allow_cleartext_off_loopback() {
+        let listens = |socks: serde_json::Value| {
+            let store: WarpgateConfigStore =
+                serde_json::from_value(serde_json::json!({ "socks": socks })).unwrap();
+            store.socks.available()
+        };
+        let json = |text: &str| serde_json::from_str(text).unwrap();
+        assert!(!listens(json("{}")));
+        assert!(listens(json(r#"{"enable": true}"#)));
+        assert!(listens(json(r#"{"enable": true, "listen": "[::1]:1080"}"#)));
+        assert!(!listens(json(
+            r#"{"enable": true, "listen": "0.0.0.0:1080"}"#
+        )));
+        assert!(listens(json(
+            r#"{"enable": true, "listen": "0.0.0.0:1080", "allow_cleartext": true}"#
+        )));
+        assert!(!listens(json(
+            r#"{"enable": false, "listen": "0.0.0.0:1080", "allow_cleartext": true}"#
+        )));
+    }
 
     #[test]
     fn default_config_store_omits_recordings() {
