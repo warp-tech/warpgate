@@ -11,7 +11,8 @@ use warpgate_db_entities::Parameters;
 use warpgate_db_entities::Parameters::SshHostKeyVerificationMode;
 use warpgate_db_entities::Target::TargetKind;
 use warpgate_protocol_ssh::{
-    RCEvent, RCState, SshTargetClient, RemoteClientHandles, SshClientError, resolve_approved_ssh_chain,
+    RCEvent, RCState, RemoteClientHandles, SshClientError, SshTargetClient,
+    resolve_approved_ssh_chain,
 };
 use warpgate_web_clients_common::{
     ClientManager, LiveSessionPhase, register_provisional_web_client_session,

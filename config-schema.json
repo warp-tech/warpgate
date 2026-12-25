@@ -471,11 +471,10 @@
       ]
     },
     "SocksConfig": {
-      "description": "SOCKS5 is not encrypted. Passwords and traffic are sent in the clear",
       "type": "object",
       "properties": {
         "allow_cleartext": {
-          "description": "Required to listen on anything but a loopback address",
+          "description": "Required to listen on anything except a loopback address",
           "type": "boolean",
           "default": false
         },

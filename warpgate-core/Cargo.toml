@@ -13,12 +13,12 @@ async-trait.workspace = true
 bytes.workspace = true
 data-encoding.workspace = true
 enum_dispatch.workspace = true
+etherparse = "0.21"
 futures.workspace = true
 governor.workspace = true
 humantime-serde = { version = "1.1", default-features = false }
 ipnet.workspace = true
 ldap3.workspace = true
-etherparse = "0.21"
 percent-encoding = { version = "2.1", default-features = false, features = ["alloc"] }
 png = "0.18"
 poem.workspace = true

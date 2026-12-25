@@ -261,3 +261,14 @@ spec:
       auth:
         kind: password
         password: secret://vault/kv/rdp#password
+---
+apiVersion: warpgate/v1
+kind: Target
+metadata:
+  name: tcp
+spec:
+  options:
+    tcp:
+      host: legacy.internal
+      port: 9000
+      inactivity_timeout_seconds: 600
