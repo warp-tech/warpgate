@@ -532,6 +532,57 @@ class TestHTTPUserAuthOIDC:
                 )
             assert err.value.status == 400, err.value.body
 
+    def test_mfa_exemption_covers_only_sso_logins(
+        self,
+        processes: ProcessManager,
+    ):
+        wg_http_port = alloc_port()
+        oidc_port = processes.start_oidc_server(wg_http_port)
+        wg = _start_wg_with_oidc(processes, wg_http_port, oidc_port)
+        wg_url = f"https://127.0.0.1:{wg.http_port}"
+
+        with admin_client(wg_url) as api:
+            user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
+            api.create_password_credential(
+                user.id, sdk.NewPasswordCredential(password="123")
+            )
+            api.create_sso_credential(
+                user.id,
+                sdk.NewSsoCredential(
+                    email="sam.tailor@gmail.com",
+                    provider="test-oidc",
+                ),
+            )
+            api.update_parameters(
+                sdk.ParameterUpdate(
+                    mfa_enforcement=sdk.MfaEnforcement.REQUIRE,
+                    mfa_policy_exempt_sso_users=True,
+                )
+            )
+
+        def needs_mfa_setup(session):
+            info = session.get(f"{wg_url}/@warpgate/api/info").json()
+            assert info["username"] == user.username
+            return info["needs_mfa_setup"]
+
+        def targets_status(session):
+            return session.get(f"{wg_url}/@warpgate/api/targets").status_code
+
+        password_session = requests.Session()
+        password_session.verify = False
+        resp = password_session.post(
+            f"{wg_url}/@warpgate/api/auth/login",
+            json={"username": user.username, "password": "123"},
+        )
+        assert resp.status_code // 100 == 2, resp.text
+        assert needs_mfa_setup(password_session)
+        assert targets_status(password_session) == 403
+
+        sso_session, resp = _do_oidc_login(wg_url, oidc_port)
+        assert resp.status_code in (302, 307), resp.text[:500]
+        assert not needs_mfa_setup(sso_session)
+        assert targets_status(sso_session) == 200
+
     @pytest.mark.parametrize(
         "credential, accepted",
         [

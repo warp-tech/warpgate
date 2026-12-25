@@ -1,4 +1,5 @@
 use http::StatusCode;
+use poem::session::Session;
 use poem::web::Data;
 use poem::{Endpoint, EndpointExt, FromRequest, IntoResponse};
 use poem_openapi::param::Path;
@@ -23,7 +24,7 @@ use warpgate_db_entities::{
 
 use crate::api::auth_scheme::{FullUser, WebSessionUser};
 use crate::api::common::audit_own_credential;
-use crate::common::endpoint_auth;
+use crate::common::{SessionExt, endpoint_auth};
 
 pub struct Api;
 
@@ -438,6 +439,7 @@ impl Api {
     )]
     async fn api_create_otp(
         &self,
+        session: &Session,
         ctx: WebSessionUser,
         body: Json<NewOtpCredential>,
     ) -> Result<CreateOtpCredentialResponse, WarpgateError> {
@@ -449,7 +451,7 @@ impl Api {
         if !parameters.allow_own_credential_management
             && !ctx
                 .services()
-                .mfa_setup_required(parameters, user.id)
+                .mfa_setup_required(parameters, user.id, session.logged_in_via_sso())
                 .await?
         {
             return Ok(CreateOtpCredentialResponse::Forbidden);
@@ -488,6 +490,7 @@ impl Api {
     )]
     async fn api_delete_otp(
         &self,
+        session: &Session,
         ctx: WebSessionUser,
         id: Path<Uuid>,
     ) -> Result<DeleteCredentialResponse, WarpgateError> {
@@ -495,9 +498,9 @@ impl Api {
         let user = &ctx.user;
 
         let enforced = ctx
-            .services()
-            .effective_mfa_enforcement(ctx.parameters().await?, user.id)
+            .parameters()
             .await?
+            .mfa_enforcement_for_login(session.logged_in_via_sso())
             != MfaEnforcement::Off;
 
         {

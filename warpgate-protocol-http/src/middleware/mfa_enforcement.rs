@@ -14,6 +14,8 @@ use warpgate_common_http::auth::{
 use warpgate_common_http::ext::is_navigation_request;
 use warpgate_db_entities::Parameters::MfaEnforcement;
 
+use crate::common::SessionExt;
+
 pub static MFA_SETUP_REQUIRED_HEADER: HeaderName =
     HeaderName::from_static("x-warpgate-mfa-setup-required");
 
@@ -149,7 +151,7 @@ pub async fn assert_mfa_setup_gate(
 
     if actx
         .services()
-        .mfa_setup_required(parameters, user_id)
+        .mfa_setup_required(parameters, user_id, session.logged_in_via_sso())
         .await?
     {
         return Err(MfaSetupRequiredError::for_request(req).into());

@@ -710,13 +710,14 @@ impl ConfigProvider for DatabaseConfigProvider {
         };
 
         let parameters = entities::Parameters::Entity::get(db).await?;
-        let mfa_factors = parameters.mfa_required_factors(&user.credentials);
+        let mfa_factors = parameters.mfa_required_factors(&user.credentials, false);
         if mfa_factors.is_empty() {
             Ok(Some(policy))
         } else {
             Ok(Some(Box::new(MfaEnforcementPolicy {
                 inner: policy,
                 required: mfa_factors,
+                required_with_sso: parameters.mfa_required_factors(&user.credentials, true),
             })))
         }
     }

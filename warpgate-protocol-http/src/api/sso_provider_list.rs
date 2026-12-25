@@ -405,7 +405,7 @@ impl Api {
         });
 
         if let Ok(user_info) = outcome.into_accepted() {
-            authorize_session(req, &ctx, user_info).await?;
+            authorize_session(req, &ctx, user_info, &state).await?;
             state.emit_authenticated_event_once();
             if let Some(ip) = client_ip {
                 let _ = services

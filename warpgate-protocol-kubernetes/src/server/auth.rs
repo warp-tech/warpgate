@@ -53,6 +53,12 @@ impl TransportCredential {
             Self::ClientCertificate(id) => format!("cert:{id}"),
         }
     }
+
+    /// The identity provider authenticated this request. A token or
+    /// certificate that Warpgate issued earlier does not count
+    pub const fn is_sso(&self) -> bool {
+        matches!(self, Self::OidcToken { .. })
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -199,6 +205,7 @@ pub async fn authenticate_kubernetes_user(
 pub async fn authorize_kubernetes_target(
     req: &Request,
     user: &User,
+    credential: &TransportCredential,
     target: Target,
     session_id: UserSessionId,
     services: &Services,
@@ -207,8 +214,15 @@ pub async fn authorize_kubernetes_target(
 
     // When the user has a Kubernetes credential policy, enforce its web-approval
     // factor on top of the transport identity; otherwise use the identity directly.
-    let identity =
-        authorize_kubernetes_identity(services, user, client_ip, &target.name, session_id).await?;
+    let identity = authorize_kubernetes_identity(
+        services,
+        user,
+        credential,
+        client_ip,
+        &target.name,
+        session_id,
+    )
+    .await?;
     authorize_k8s_target(services.config_provider.as_ref(), target, &identity).await
 }
 
@@ -261,6 +275,7 @@ pub async fn resolve_kubernetes_target(
 async fn authorize_kubernetes_identity(
     services: &Services,
     user: &User,
+    credential: &TransportCredential,
     client_ip: Option<IpAddr>,
     target_name: &str,
     session_id: UserSessionId,
@@ -276,7 +291,12 @@ async fn authorize_kubernetes_identity(
             .await
             .map_err(WarpgateError::from)?;
         if services
-            .mfa_required_factor(&parameters, user.id, Protocol::Kubernetes)
+            .mfa_required_factor(
+                &parameters,
+                user.id,
+                Protocol::Kubernetes,
+                credential.is_sso(),
+            )
             .await?
             .is_none()
         {

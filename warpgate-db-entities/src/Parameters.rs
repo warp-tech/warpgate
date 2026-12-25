@@ -508,11 +508,8 @@ impl ActiveModelBehavior for ActiveModel {}
 pub enum Relation {}
 
 impl Model {
-    pub const fn effective_mfa_enforcement_for_user(
-        &self,
-        has_sso_credential: bool,
-    ) -> MfaEnforcement {
-        if self.mfa_policy_exempt_sso_users && has_sso_credential {
+    pub const fn mfa_enforcement_for_login(&self, via_sso: bool) -> MfaEnforcement {
+        if self.mfa_policy_exempt_sso_users && via_sso {
             MfaEnforcement::Off
         } else {
             self.mfa_enforcement
@@ -522,10 +519,10 @@ impl Model {
     pub const fn mfa_required_factor(
         &self,
         protocol: Protocol,
-        has_sso: bool,
+        via_sso: bool,
         has_totp: bool,
     ) -> Option<CredentialKind> {
-        match (self.effective_mfa_enforcement_for_user(has_sso), protocol) {
+        match (self.mfa_enforcement_for_login(via_sso), protocol) {
             (MfaEnforcement::Off, _) => None,
             (_, Protocol::Http) => {
                 if has_totp {
@@ -555,13 +552,14 @@ impl Model {
     pub fn mfa_required_factors(
         &self,
         credentials: &[UserAuthCredential],
+        via_sso: bool,
     ) -> HashMap<Protocol, CredentialKind> {
-        let has = |kind| credentials.iter().any(|c| c.kind() == kind);
-        let has_sso = has(CredentialKind::Sso);
-        let has_totp = has(CredentialKind::Totp);
+        let has_totp = credentials
+            .iter()
+            .any(|c| c.kind() == CredentialKind::Totp);
         Protocol::all()
             .filter_map(|protocol| {
-                self.mfa_required_factor(protocol, has_sso, has_totp)
+                self.mfa_required_factor(protocol, via_sso, has_totp)
                     .map(|factor| (protocol, factor))
             })
             .collect()
@@ -760,18 +758,19 @@ mod tests {
     #[test]
     fn mfa_required_factors_off_is_empty() {
         let params = parameters(MfaEnforcement::Off, false);
-        assert!(params.mfa_required_factors(&[totp_credential()]).is_empty());
+        assert!(params.mfa_required_factors(&[totp_credential()], false).is_empty());
     }
 
     #[test]
-    fn mfa_required_factors_exempts_sso_users() {
+    fn mfa_required_factors_exempts_only_sso_logins() {
+        let credentials = [sso_credential(), totp_credential()];
+
         let params = parameters(MfaEnforcement::Require, true);
-        assert!(
-            params
-                .mfa_required_factors(&[sso_credential(), totp_credential()])
-                .is_empty()
-        );
-        assert!(!params.mfa_required_factors(&[totp_credential()]).is_empty());
+        assert!(params.mfa_required_factors(&credentials, true).is_empty());
+        assert!(!params.mfa_required_factors(&credentials, false).is_empty());
+
+        let params = parameters(MfaEnforcement::Require, false);
+        assert!(!params.mfa_required_factors(&credentials, true).is_empty());
     }
 
     #[test]
@@ -779,9 +778,9 @@ mod tests {
         let params = parameters(MfaEnforcement::Enroll, false);
 
         // Unenrolled users must be able to log in to reach the setup flow
-        assert!(params.mfa_required_factors(&[]).is_empty());
+        assert!(params.mfa_required_factors(&[], false).is_empty());
 
-        let factors = params.mfa_required_factors(&[totp_credential()]);
+        let factors = params.mfa_required_factors(&[totp_credential()], false);
         assert_eq!(factors.len(), 1);
         assert_eq!(factors.get(&Protocol::Http), Some(&CredentialKind::Totp));
     }
@@ -790,7 +789,7 @@ mod tests {
     fn mfa_required_factors_require_covers_all_protocols() {
         let params = parameters(MfaEnforcement::Require, false);
 
-        let factors = params.mfa_required_factors(&[totp_credential()]);
+        let factors = params.mfa_required_factors(&[totp_credential()], false);
         for protocol in Protocol::all() {
             assert!(factors.contains_key(&protocol), "{protocol}");
         }
@@ -807,7 +806,7 @@ mod tests {
 
         // No OTP: HTTP lets the user in to enroll; every other protocol
         // requires a factor, with web approval standing in for the missing OTP
-        let factors = params.mfa_required_factors(&[]);
+        let factors = params.mfa_required_factors(&[], false);
         assert_eq!(factors.get(&Protocol::Http), None);
         for protocol in Protocol::all().filter(|p| *p != Protocol::Http) {
             assert_eq!(

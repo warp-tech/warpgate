@@ -182,7 +182,7 @@
             <Input
                 class="mb-0 me-2"
                 type="switch"
-                label="Exempt SSO users from MFA enforcement"
+                label="Exempt SSO logins from MFA enforcement"
                 bind:checked={parameters.mfaPolicyExemptSsoUsers}
             />
             <HelpText>

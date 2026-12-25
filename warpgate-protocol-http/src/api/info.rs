@@ -237,19 +237,17 @@ impl Api {
             }
             _ => None,
         });
+        let via_sso = session.logged_in_via_sso();
         let (needs_mfa_setup, otp_setup_enforced) = match live_user_id {
-            Some(user_id) if parameters.mfa_enforcement != Parameters::MfaEnforcement::Off => {
-                let enforced = ctx
+            Some(user_id)
+                if parameters.mfa_enforcement_for_login(via_sso)
+                    != Parameters::MfaEnforcement::Off =>
+            {
+                let needs_setup = ctx
                     .services()
-                    .effective_mfa_enforcement(parameters, user_id)
-                    .await?
-                    != Parameters::MfaEnforcement::Off;
-                let needs_setup = enforced
-                    && ctx
-                        .services()
-                        .mfa_setup_required(parameters, user_id)
-                        .await?;
-                (needs_setup, enforced)
+                    .mfa_setup_required(parameters, user_id, via_sso)
+                    .await?;
+                (needs_setup, true)
             }
             _ => (false, false),
         };

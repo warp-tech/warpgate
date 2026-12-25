@@ -608,9 +608,14 @@ async fn open_session(
 
     let resolved = match identity {
         // Closing the session cancels a pending web approval.
-        KubernetesIdentity::User { user, .. } => closed
+        KubernetesIdentity::User { user, credential } => closed
             .run_until_cancelled(Box::pin(authorize_kubernetes_target(
-                request, &user, target, session_id, services,
+                request,
+                &user,
+                &credential,
+                target,
+                session_id,
+                services,
             )))
             .await
             .unwrap_or_else(|| Err(unauthorized())),

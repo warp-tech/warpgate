@@ -437,6 +437,12 @@ impl AuthState {
         self.state_change_signal.subscribe()
     }
 
+    pub fn authenticated_with(&self, kind: CredentialKind) -> bool {
+        self.valid_credentials
+            .iter()
+            .any(|credential| credential.kind() == kind)
+    }
+
     fn valid_credential_kinds(&self) -> HashSet<CredentialKind> {
         self.valid_credentials
             .iter()

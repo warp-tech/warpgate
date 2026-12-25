@@ -109,15 +109,9 @@
         },
     )
 
-    // see Parameters::Model::mfa_required_factor
+    // see Parameters::Model::mfa_required_factor, for a login without SSO
     function mfaEnforcedFactor(protocolId: ProtocolID): CredentialKind | null {
         if (!globalParameters || globalParameters.mfaEnforcement === 'Off') {
-            return null
-        }
-        const hasSso =
-            existingCredentials?.some(x => x.kind === CredentialKind.Sso) ??
-            false
-        if (globalParameters.mfaPolicyExemptSsoUsers && hasSso) {
             return null
         }
         const hasTotp =
@@ -214,18 +208,13 @@
 </script>
 
 {#if globalParameters && globalParameters.mfaEnforcement !== 'Off'}
-    {#if globalParameters.mfaPolicyExemptSsoUsers &&
-        existingCredentials?.some(x => x.kind === CredentialKind.Sso)}
-        <InfoBox>
-            MFA enforcement is on, but is set to exempt this user from MFA
-            requirements because they have an SSO credential.
-        </InfoBox>
-    {:else}
-        <InfoBox>
-            MFA enforcement is on: an OTP or an in-browser approval will be
-            required in addition to this policy
-        </InfoBox>
-    {/if}
+    <InfoBox>
+        MFA enforcement is on: an OTP or an in-browser approval will be required
+        in addition to this policy.
+        {#if globalParameters.mfaPolicyExemptSsoUsers}
+            SSO logins are exempt.
+        {/if}
+    </InfoBox>
 {/if}
 
 <div class="list-group list-group-flush mb-3">

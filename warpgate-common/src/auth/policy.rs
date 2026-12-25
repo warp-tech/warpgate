@@ -34,6 +34,8 @@ pub struct PerProtocolCredentialPolicy {
 pub struct MfaEnforcementPolicy {
     pub inner: Box<dyn CredentialPolicy + Send + Sync>,
     pub required: HashMap<Protocol, CredentialKind>,
+    /// Replaces `required` for a login that includes an SSO credential
+    pub required_with_sso: HashMap<Protocol, CredentialKind>,
 }
 
 impl CredentialPolicy for AnySingleCredentialPolicy {
@@ -102,7 +104,12 @@ impl CredentialPolicy for MfaEnforcementPolicy {
         valid_credentials: &HashSet<CredentialKind>,
     ) -> CredentialPolicyResponse {
         let response = self.inner.is_sufficient(protocol, valid_credentials);
-        let Some(&factor) = self.required.get(&protocol) else {
+        let required = if valid_credentials.contains(&CredentialKind::Sso) {
+            &self.required_with_sso
+        } else {
+            &self.required
+        };
+        let Some(&factor) = required.get(&protocol) else {
             return response;
         };
         if valid_credentials.contains(&factor) {
@@ -128,6 +135,7 @@ mod tests {
         MfaEnforcementPolicy {
             inner,
             required: required.iter().copied().collect(),
+            required_with_sso: HashMap::new(),
         }
     }
 
@@ -159,6 +167,24 @@ mod tests {
             panic!("expected Need");
         };
         assert_eq!(needed, [CredentialKind::Totp].into_iter().collect());
+    }
+
+    #[test]
+    fn mfa_policy_exempts_only_logins_made_with_sso() {
+        let policy = wrapper(
+            Box::new(any_single(&[CredentialKind::Password, CredentialKind::Sso])),
+            &[(Protocol::Http, CredentialKind::Totp)],
+        );
+        assert!(matches!(
+            policy.is_sufficient(Protocol::Http, &kinds(&[CredentialKind::Sso])),
+            CredentialPolicyResponse::Ok
+        ));
+        let CredentialPolicyResponse::Need(needed) =
+            policy.is_sufficient(Protocol::Http, &kinds(&[CredentialKind::Password]))
+        else {
+            panic!("expected Need");
+        };
+        assert_eq!(needed, kinds(&[CredentialKind::Totp]));
     }
 
     #[test]

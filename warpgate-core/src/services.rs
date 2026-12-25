@@ -22,8 +22,7 @@ use warpgate_common::{
 };
 use warpgate_db_entities::Parameters::MfaEnforcement;
 use warpgate_db_entities::{
-    OtpCredential, Parameters, SsoCredential, TargetSession, Ticket, TicketRequest, UserSession,
-    begin_write,
+    OtpCredential, Parameters, TargetSession, Ticket, TicketRequest, UserSession, begin_write,
 };
 use warpgate_tls::{HandshakeFuture, TlsCryptoLevel};
 
@@ -434,14 +433,6 @@ impl Services {
         session.lock().await.pre_auth().cloned()
     }
 
-    async fn user_has_sso_credential(&self, user_id: UserId) -> Result<bool, WarpgateError> {
-        Ok(SsoCredential::Entity::find()
-            .filter(SsoCredential::Column::UserId.eq(user_id))
-            .count(&self.db)
-            .await?
-            > 0)
-    }
-
     async fn user_has_otp_credential(&self, user_id: UserId) -> Result<bool, WarpgateError> {
         Ok(OtpCredential::Entity::find()
             .filter(OtpCredential::Column::UserId.eq(user_id))
@@ -450,37 +441,29 @@ impl Services {
             > 0)
     }
 
-    /// User's SSO credential can override MFA enforcement if configured
-    pub async fn effective_mfa_enforcement(
-        &self,
-        parameters: &Parameters::Model,
-        user_id: UserId,
-    ) -> Result<MfaEnforcement, WarpgateError> {
-        let has_sso = self.user_has_sso_credential(user_id).await?;
-        Ok(parameters.effective_mfa_enforcement_for_user(has_sso))
-    }
-
     pub async fn mfa_required_factor(
         &self,
         parameters: &Parameters::Model,
         user_id: UserId,
         protocol: Protocol,
+        via_sso: bool,
     ) -> Result<Option<CredentialKind>, WarpgateError> {
-        if parameters.mfa_enforcement == MfaEnforcement::Off {
+        if parameters.mfa_enforcement_for_login(via_sso) == MfaEnforcement::Off {
             // quick exit without querying for creds
             return Ok(None);
         }
-        let has_sso = self.user_has_sso_credential(user_id).await?;
         let has_totp = self.user_has_otp_credential(user_id).await?;
-        Ok(parameters.mfa_required_factor(protocol, has_sso, has_totp))
+        Ok(parameters.mfa_required_factor(protocol, via_sso, has_totp))
     }
 
+    /// `via_sso`: see [`Parameters::Model::mfa_enforcement_for_login`]
     pub async fn mfa_setup_required(
         &self,
         parameters: &Parameters::Model,
         user_id: UserId,
+        via_sso: bool,
     ) -> Result<bool, WarpgateError> {
-        if self.effective_mfa_enforcement(parameters, user_id).await? == MfaEnforcement::Off {
+        if parameters.mfa_enforcement_for_login(via_sso) == MfaEnforcement::Off {
             return Ok(false);
         }
         Ok(!self.user_has_otp_credential(user_id).await?)

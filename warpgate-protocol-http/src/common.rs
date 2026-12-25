@@ -41,6 +41,7 @@ pub const PROTOCOL_NAME: Protocol = Protocol::Http;
 static TARGET_SESSION_KEY: &str = "target_name";
 static AUTH_SESSION_KEY: &str = "auth";
 static AUTH_SSO_LOGIN_STATE: &str = "auth_sso_login_state";
+static AUTH_VIA_SSO_SESSION_KEY: &str = "auth_via_sso";
 pub static SESSION_COOKIE_NAME: &str = "warpgate-http-session";
 
 /// The session cookie's shape — name and (absence of) signing — defined once:
@@ -202,6 +203,11 @@ pub trait SessionExt {
 
     fn get_sso_login_state(&self) -> Option<SsoLoginState>;
     fn set_sso_login_state(&self, token: SsoLoginState);
+
+    /// The login that authorized this session included an SSO credential.
+    /// [`Self::get_sso_login_state`] is no substitute. It is set as soon as an
+    /// SSO credential validates, even if another user ends up authorized
+    fn logged_in_via_sso(&self) -> bool;
 }
 
 impl SessionExt for Session {
@@ -233,6 +239,10 @@ impl SessionExt for Session {
         if let Ok(json) = serde_json::to_string(&state) {
             self.set(AUTH_SSO_LOGIN_STATE, json);
         }
+    }
+
+    fn logged_in_via_sso(&self) -> bool {
+        self.get(AUTH_VIA_SSO_SESSION_KEY) == Some(true)
     }
 }
 
@@ -393,6 +403,7 @@ pub async fn authorize_session(
     req: &Request,
     ctx: &UnauthenticatedRequestContext,
     user_info: AuthStateUserInfo,
+    login: &AuthState,
 ) -> Result<(), WarpgateError> {
     let session_middleware = Data::<&Arc<Mutex<SessionStore>>>::from_request_without_body(req)
         .await
@@ -453,6 +464,10 @@ pub async fn authorize_session(
         user_id: user_info.id,
         username: user_info.username,
     });
+    session.set(
+        AUTH_VIA_SSO_SESSION_KEY,
+        login.authenticated_with(CredentialKind::Sso),
+    );
     warpgate_common_http::auth::stamp_session_auth_time(session);
 
     Ok(())
@@ -663,7 +678,12 @@ pub async fn inject_request_authorization<E: Endpoint + 'static>(
         };
         // build context and attach it instead of raw authorization
         let actx = ctx.to_authenticated(auth);
-        assert_mfa_setup_gate(&actx, &req, session).await?;
+        // The node that received a forwarded request from the browser has
+        // already applied the gate. This node cannot tell whether that
+        // session logged in via SSO
+        if !is_cluster_peer {
+            assert_mfa_setup_gate(&actx, &req, session).await?;
+        }
         Ok(ep.data(actx).data(ctx).call(req).instrument(span).await?)
     } else {
         Ok(ep.data(ctx).call(req).await?)
