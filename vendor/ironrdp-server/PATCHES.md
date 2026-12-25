@@ -44,6 +44,16 @@ acceptance; the vendored `ironrdp-acceptor` release has no setter for it.
 Upstream added the same builder methods in #2430 (`5baa5e1d0`), past the snapshot; there an
 oversized dynamic channel message closes only its channel, here it ends the session.
 
+## Auto-reconnect attempts without a cookie
+
+The server verifies a Client Auto-Reconnect Packet in `client_accepted`, after capability
+exchange and finalization, and the acceptor skips the credential check for a client that
+sent one. A client could therefore reach finalization unauthenticated by attaching a packet
+to bogus credentials, even on a server that never issued a cookie (GHSA-38vq-c9v3-255x).
+`accept_finalize` now tells the acceptor to honor such a packet only while the server holds
+a cookie it could verify against (`auto_reconnect_cookies`); see the `ironrdp-acceptor`
+fork's PATCHES.md. Not upstream.
+
 ## TLS config picked per client
 
 `RdpServerSecurity::TlsPerClient` (`RdpServerBuilder::with_tls_config_per_client`) takes a

@@ -2436,15 +2436,16 @@ impl RdpServer {
         )
     }
 
-    fn verify_auto_reconnect_cookie(&self, reconnect: &rdp::client_info::ClientAutoReconnect) -> bool {
-        if !self.supports_auto_reconnect() {
-            return false;
-        }
-
+    /// The cookies a Client Auto-Reconnect Packet may verify against.
+    fn auto_reconnect_cookies(&self) -> impl Iterator<Item = &rdp::session_info::ServerAutoReconnect> {
         [&self.auto_reconnect_cookie, &self.previous_auto_reconnect_cookie]
             .into_iter()
             .flatten()
-            .any(|cookie| reconnect.verify(cookie))
+            .filter(|_| self.supports_auto_reconnect())
+    }
+
+    fn verify_auto_reconnect_cookie(&self, reconnect: &rdp::client_info::ClientAutoReconnect) -> bool {
+        self.auto_reconnect_cookies().any(|cookie| reconnect.verify(cookie))
     }
 
     fn generate_auto_reconnect_cookie(logon_id: u32) -> rdp::session_info::ServerAutoReconnect {
@@ -5799,6 +5800,10 @@ impl RdpServer {
     where
         S: AsyncRead + AsyncWrite + Sync + Send + Unpin,
     {
+        // An honored auto-reconnect attempt is only verified in
+        // `client_accepted`, after the client has been through capability
+        // exchange and finalization with its credentials unchecked.
+        acceptor.set_honor_auto_reconnect(self.auto_reconnect_cookies().next().is_some());
         let mut conn = self.attach_channels(&mut acceptor).await;
         let udp_bind_addr = self
             .opts

@@ -238,7 +238,7 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
              client_name.into(),
              pub_key.clone(),
              None,
-@@ -2392,7 +2432,7 @@
+@@ -2392,19 +2432,20 @@
      fn supports_auto_reconnect(&self) -> bool {
          matches!(
              &self.opts.security,
@@ -247,7 +247,26 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
          )
      }
  
-@@ -2763,6 +2803,10 @@
+-    fn verify_auto_reconnect_cookie(&self, reconnect: &rdp::client_info::ClientAutoReconnect) -> bool {
+-        if !self.supports_auto_reconnect() {
+-            return false;
+-        }
+-
++    /// The cookies a Client Auto-Reconnect Packet may verify against.
++    fn auto_reconnect_cookies(&self) -> impl Iterator<Item = &rdp::session_info::ServerAutoReconnect> {
+         [&self.auto_reconnect_cookie, &self.previous_auto_reconnect_cookie]
+             .into_iter()
+             .flatten()
+-            .any(|cookie| reconnect.verify(cookie))
++            .filter(|_| self.supports_auto_reconnect())
++    }
++
++    fn verify_auto_reconnect_cookie(&self, reconnect: &rdp::client_info::ClientAutoReconnect) -> bool {
++        self.auto_reconnect_cookies().any(|cookie| reconnect.verify(cookie))
+     }
+ 
+     fn generate_auto_reconnect_cookie(logon_id: u32) -> rdp::session_info::ServerAutoReconnect {
+@@ -2763,6 +2804,10 @@
              dvc
          };
  
@@ -258,7 +277,7 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
          acceptor.attach_static_channel(dvc);
  
          for factory in &self.static_channel_factories {
-@@ -5183,6 +5227,9 @@
+@@ -5183,6 +5228,9 @@
              server.set_client_frame_ack_limit(core_limit);
          }
          conn.static_channels = result.static_channels;
@@ -268,7 +287,18 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
          conn.client_supports_heartbeat = result
              .client_early_capability_flags
              .contains(ironrdp_pdu::gcc::ClientEarlyCapabilityFlags::SUPPORT_HEART_BEAT_PDU);
-@@ -6303,6 +6350,8 @@
+@@ -5752,6 +5800,10 @@
+     where
+         S: AsyncRead + AsyncWrite + Sync + Send + Unpin,
+     {
++        // An honored auto-reconnect attempt is only verified in
++        // `client_accepted`, after the client has been through capability
++        // exchange and finalization with its credentials unchecked.
++        acceptor.set_honor_auto_reconnect(self.auto_reconnect_cookies().next().is_some());
+         let mut conn = self.attach_channels(&mut acceptor).await;
+         let udp_bind_addr = self
+             .opts
+@@ -6303,6 +6355,8 @@
                  remotefx_quant: Quant::default(),
                  remotefx_entropy_coder: None,
                  udp_bind_addr: None,

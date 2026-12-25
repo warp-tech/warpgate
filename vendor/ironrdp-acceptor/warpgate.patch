@@ -1,0 +1,219 @@
+diff -ru ironrdp-acceptor-0.12.0/src/connection.rs base/ironrdp-acceptor/src/connection.rs
+--- ironrdp-acceptor-0.12.0/src/connection.rs	2026-12-25 16:18:41.318180804 +0100
++++ base/ironrdp-acceptor/src/connection.rs	2026-12-25 16:18:41.322059257 +0100
+@@ -66,6 +66,7 @@
+     received_credentials: Option<ReceivedCredentials>,
+     credentials_handled: bool,
+     received_auto_reconnect: Option<ClientAutoReconnect>,
++    honor_auto_reconnect: bool,
+     reactivation: bool,
+     honor_client_desktop_size: Option<DesktopSize>,
+     /// UDP multitransport flags to advertise to the client and, if it
+@@ -314,6 +315,7 @@
+             received_credentials: None,
+             credentials_handled: false,
+             received_auto_reconnect: None,
++            honor_auto_reconnect: true,
+             reactivation: false,
+             honor_client_desktop_size: None,
+             offer_multitransport: None,
+@@ -375,6 +377,17 @@
+         self.honor_client_desktop_size = max;
+     }
+ 
++    /// Whether a Client Auto-Reconnect Packet defers the client's credentials
++    /// to the server's check of its verifier. Enabled by default.
++    ///
++    /// A deferred client goes through capability exchange and finalization
++    /// before anything about it has been checked, so a server that holds no
++    /// cookie to verify against should disable this: the packet is then
++    /// dropped and the credentials are handled as for any other logon.
++    pub fn set_honor_auto_reconnect(&mut self, honor: bool) {
++        self.honor_auto_reconnect = honor;
++    }
++
+     /// Advertise UDP multitransport support (MS-RDPBCGR 2.2.1.4.6) and offer
+     /// it to clients that reciprocate.
+     ///
+@@ -554,6 +567,7 @@
+             received_credentials: consumed.received_credentials,
+             credentials_handled: consumed.credentials_handled,
+             received_auto_reconnect: consumed.received_auto_reconnect,
++            honor_auto_reconnect: consumed.honor_auto_reconnect,
+             reactivation: true,
+             honor_client_desktop_size: consumed.honor_client_desktop_size,
+             offer_multitransport: consumed.offer_multitransport,
+@@ -1256,6 +1270,7 @@
+                     .extra_info
+                     .optional_data
+                     .auto_reconnect()
++                    .filter(|_| self.honor_auto_reconnect)
+                     .cloned();
+                 debug!(
+                     has_auto_reconnect = auto_reconnect.is_some(),
+@@ -1691,4 +1706,83 @@
+         assert!(acceptor.is_auto_reconnect_attempt());
+         assert!(!acceptor.credentials_need_handling());
+     }
++
++    /// A Client Info PDU with credentials and an Auto-Reconnect Packet.
++    fn client_info_with_auto_reconnect() -> Vec<u8> {
++        use ironrdp_pdu::rdp::client_info::{
++            AddressFamily, ClientInfo, ClientInfoFlags, CompressionType, ExtendedClientInfo,
++            ExtendedClientOptionalInfo, PerformanceFlags, TimezoneInfo,
++        };
++        use ironrdp_pdu::rdp::headers::{BasicSecurityHeader, BasicSecurityHeaderFlags};
++
++        let reconnect = ClientAutoReconnect {
++            logon_id: 7,
++            security_verifier: [0; 16],
++        };
++        let client_info = rdp::ClientInfoPdu {
++            security_header: BasicSecurityHeader {
++                flags: BasicSecurityHeaderFlags::INFO_PKT,
++            },
++            client_info: ClientInfo {
++                credentials: credentials("reconnect-user"),
++                password_cookie: None,
++                code_page: 0,
++                flags: ClientInfoFlags::UNICODE,
++                compression_type: CompressionType::K8,
++                alternate_shell: String::new(),
++                work_dir: String::new(),
++                extra_info: ExtendedClientInfo {
++                    address_family: AddressFamily::INET,
++                    address: String::new(),
++                    dir: String::new(),
++                    optional_data: ExtendedClientOptionalInfo::builder()
++                        .timezone(TimezoneInfo::default())
++                        .session_id(0)
++                        .performance_flags(PerformanceFlags::empty())
++                        .reconnect_cookie(reconnect.to_bytes())
++                        .build(),
++                },
++            },
++        };
++        let user_data = ironrdp_core::encode_vec(&client_info).expect("encode Client Info");
++        ironrdp_core::encode_vec(&X224(mcs::SendDataRequest {
++            initiator_id: USER_CHANNEL_ID,
++            channel_id: IO_CHANNEL_ID,
++            user_data: user_data.into(),
++        }))
++        .expect("encode Send Data Request")
++    }
++
++    fn acceptor_after_client_info(honor_auto_reconnect: bool) -> Acceptor {
++        let mut acceptor = Acceptor::new(
++            SecurityProtocol::SSL,
++            DesktopSize {
++                width: 1024,
++                height: 768,
++            },
++            Vec::new(),
++            None,
++        );
++        acceptor.set_honor_auto_reconnect(honor_auto_reconnect);
++        acceptor.state = AcceptorState::SecureSettingsExchange {
++            protocol: SecurityProtocol::SSL,
++            early_capability: None,
++            channels: Vec::new(),
++        };
++        acceptor
++            .step(&client_info_with_auto_reconnect(), None, &mut WriteBuf::new())
++            .expect("Client Info step");
++        acceptor
++    }
++
++    #[test]
++    fn unhonored_auto_reconnect_leaves_credentials_to_handle() {
++        let acceptor = acceptor_after_client_info(true);
++        assert!(acceptor.is_auto_reconnect_attempt());
++        assert!(!acceptor.credentials_need_handling());
++
++        let acceptor = acceptor_after_client_info(false);
++        assert!(!acceptor.is_auto_reconnect_attempt());
++        assert!(acceptor.credentials_need_handling());
++    }
+ }
+diff -ru ironrdp-acceptor-0.12.0/src/finalization.rs base/ironrdp-acceptor/src/finalization.rs
+--- ironrdp-acceptor-0.12.0/src/finalization.rs	2026-12-25 16:18:41.316703139 +0100
++++ base/ironrdp-acceptor/src/finalization.rs	2026-12-25 16:18:41.320640468 +0100
+@@ -8,6 +8,14 @@
+ 
+ use crate::util::{self, wrap_share_data};
+ 
++/// How much input a client may send ahead of its Font List PDU.
++const MAX_INPUT_BACKLOG_BYTES: usize = 16 * 1024 * 1024;
++
++/// Charged for each backlog entry on top of its length: an entry is its own
++/// allocation, so a client sending minimal PDUs would otherwise hold many
++/// times the limit.
++const INPUT_BACKLOG_ENTRY_COST: usize = 64;
++
+ /// Server side of the Connection Finalization phase of the [1.3.1.1] Connection Sequence.
+ ///
+ /// Once a step fails, or once the finalization is finished, further steps return an error.
+@@ -21,6 +29,8 @@
+     io_channel_id: u16,
+ 
+     input_events: Vec<Vec<u8>>,
++    /// INVARIANT: `input_backlog_bytes <= MAX_INPUT_BACKLOG_BYTES`.
++    input_backlog_bytes: usize,
+ }
+ 
+ #[derive(Default, Debug)]
+@@ -125,7 +135,7 @@
+                 }
+ 
+                 Err(()) => {
+-                    self.input_events.push(input.to_vec());
++                    self.buffer_input(input)?;
+ 
+                     (Written::Nothing, FinalizationState::WaitFontList)
+                 }
+@@ -208,7 +218,19 @@
+             user_channel_id,
+             io_channel_id,
+             input_events: Vec::new(),
++            input_backlog_bytes: 0,
++        }
++    }
++
++    fn buffer_input(&mut self, input: &[u8]) -> ConnectorResult<()> {
++        let cost = input.len().saturating_add(INPUT_BACKLOG_ENTRY_COST);
++        // Per invariant: input_backlog_bytes <= MAX_INPUT_BACKLOG_BYTES, so this subtraction does not underflow.
++        if MAX_INPUT_BACKLOG_BYTES - self.input_backlog_bytes < cost {
++            return Err(general_err!("too much input before the Font List PDU"));
+         }
++        self.input_backlog_bytes += cost;
++        self.input_events.push(input.to_vec());
++        Ok(())
+     }
+ 
+     pub fn into_input_events(self) -> Vec<Vec<u8>> {
+@@ -268,3 +290,25 @@
+ 
+     Ok(font_pdu)
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn input_backlog_charges_each_entry() {
++        let mut sequence = FinalizationSequence::new(1002, 1003);
++        sequence.state = FinalizationState::WaitFontList;
++        let mut output = WriteBuf::new();
++
++        // The shortest PDU the framing lets through.
++        let pdu = [0, 2];
++        let limit = MAX_INPUT_BACKLOG_BYTES / (pdu.len() + INPUT_BACKLOG_ENTRY_COST);
++        let accepted = (0..=limit)
++            .take_while(|_| sequence.step(&pdu, None, &mut output).is_ok())
++            .count();
++
++        assert_eq!(accepted, limit);
++        assert_eq!(sequence.into_input_events().len(), accepted);
++    }
++}

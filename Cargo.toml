@@ -37,8 +37,10 @@ members = [
 # describing the fork and a warpgate.patch reproducing it. ironrdp-server is a git snapshot
 # (no release builds against the current crate generation); ironrdp-async/-connector add the
 # credential-less CredSSP mode interactive-logon targets need; ironrdp-svc/-dvc bound client
-# channel message sizes. vnc-rs adds an end-of-update event
+# channel message sizes; ironrdp-acceptor bounds what a client can send before it is accepted.
+# vnc-rs adds an end-of-update event
 exclude = [
+    "vendor/ironrdp-acceptor",
     "vendor/ironrdp-async",
     "vendor/ironrdp-connector",
     "vendor/ironrdp-dvc",
@@ -50,6 +52,7 @@ default-members = ["warpgate"]
 resolver = "2"
 
 [patch.crates-io]
+ironrdp-acceptor = { path = "vendor/ironrdp-acceptor" }
 ironrdp-async = { path = "vendor/ironrdp-async" }
 ironrdp-connector = { path = "vendor/ironrdp-connector" }
 ironrdp-dvc = { path = "vendor/ironrdp-dvc" }
