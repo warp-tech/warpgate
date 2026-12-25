@@ -1,8 +1,13 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use mongo_common::auth::plain::parse_client_payload;
 use mongo_common::bson::{Binary, BinarySubtype};
+use mongowire::MessageBody;
+use mongowire::api::response::op_msg;
+use mongowire::api::{handshake_reply, ping_reply, query_handshake_reply};
+use mongowire::messages::{Header, MsgFlags, OpReply, Opcode};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 use tracing::{error, info, info_span, warn};
@@ -16,14 +21,14 @@ use warpgate_core::{
 };
 use wirebson::{Bson, Document, RawBsonRef, RawDocument};
 
-use mongowire::MessageBody;
-use mongowire::api::response::op_msg;
-use mongowire::api::{handshake_reply, ping_reply, query_handshake_reply};
-use mongowire::messages::{Header, MsgFlags, Opcode, OpReply};
-
 use crate::client::MongoClient;
+use crate::command_log::CommandLogger;
 use crate::error::MongoError;
-use crate::stream::{MongoStream, MAX_MESSAGE_SIZE};
+use crate::relay::{
+    COMPRESSION_ERROR_CODE, COMPRESSION_ERROR_MESSAGE, COMPRESSION_ERROR_NAME, relay,
+    warn_compressed,
+};
+use crate::stream::{MAX_MESSAGE_SIZE, MongoStream};
 
 /// Which reply shape the outcome of a login has to travel in. Drivers either
 /// attach PLAIN credentials to the first `hello` (`speculativeAuthenticate`)
@@ -69,6 +74,9 @@ pub struct MongoSession<S: AsyncRead + AsyncWrite + Send + Unpin> {
     /// Request-id counter for the replies this session builds itself.
     next_request_id: i32,
     auth_reply_mode: AuthReplyMode,
+    /// The client connected without TLS while `mongo.require_client_tls` is
+    /// set: refuse it at its first message, before it sends credentials.
+    reject_plaintext: bool,
 }
 
 impl<S: AsyncRead + AsyncWrite + Send + Unpin> DbAuthTransport for MongoSession<S> {
@@ -142,7 +150,14 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
             pending_request_id: 0,
             next_request_id: 1,
             auth_reply_mode: AuthReplyMode::Sasl,
+            reject_plaintext: false,
         }
+    }
+
+    /// Refuse this (plaintext) client with a "TLS is required" error.
+    pub fn reject_plaintext(mut self) -> Self {
+        self.reject_plaintext = true;
+        self
     }
 
     pub fn make_logging_span(&self) -> tracing::Span {
@@ -155,11 +170,49 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
     }
 
     pub async fn run(mut self) -> Result<(), MongoError> {
+        if self.reject_plaintext {
+            return self.refuse_plaintext_client().await;
+        }
         let Some(approved) = self.run_authorization().await? else {
             // Denied or disconnected; the client has already been told.
             return Ok(());
         };
         self.run_authorized(approved).await
+    }
+
+    /// Answers the client's first message (its `hello`, before any
+    /// credentials) with a "TLS is required" error and closes the connection.
+    async fn refuse_plaintext_client(&mut self) -> Result<(), MongoError> {
+        warn!("Refusing a MongoDB client that connected without TLS (mongo.require_client_tls)");
+        let Some((header, body)) = self.stream.recv().await? else {
+            return Ok(());
+        };
+        match body {
+            MessageBody::Query(_) => {
+                // Legacy drivers read `$err`; modern ones (pymongo) read
+                // `errmsg` when `ok` is 0, so send both.
+                let mut doc = Document::new();
+                doc.add("ok", 0.0_f64);
+                doc.add("errmsg", TLS_REQUIRED_MESSAGE);
+                doc.add("code", TLS_REQUIRED_CODE);
+                doc.add("codeName", "WarpgateTLSRequired");
+                doc.add("$err", TLS_REQUIRED_MESSAGE);
+                let reply = query_handshake_reply(doc.encode()?);
+                self.send_op_reply(header.request_id, reply).await?;
+            }
+            _ => {
+                self.send_error(
+                    header.request_id,
+                    AuthFailure::new(
+                        TLS_REQUIRED_CODE,
+                        "WarpgateTLSRequired",
+                        TLS_REQUIRED_MESSAGE,
+                    ),
+                )
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     /// Handles handshake and authentication traffic until the login completes.
@@ -266,11 +319,18 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
                         "unexpected OP_REPLY from client".into(),
                     ));
                 }
-                MessageBody::Compressed(_) => {
-                    return Err(MongoError::ProtocolError(
-                        "compressed messages are not supported; disable compression on the client"
-                            .into(),
-                    ));
+                MessageBody::Compressed(message) => {
+                    warn_compressed(&message);
+                    self.send_error(
+                        header.request_id,
+                        AuthFailure::new(
+                            COMPRESSION_ERROR_CODE,
+                            COMPRESSION_ERROR_NAME,
+                            COMPRESSION_ERROR_MESSAGE,
+                        ),
+                    )
+                    .await?;
+                    return Err(MongoError::CompressedMessage);
                 }
             }
         }
@@ -353,7 +413,11 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
         }
     }
 
-    async fn send_error(&mut self, request_id: i32, failure: AuthFailure) -> Result<(), MongoError> {
+    async fn send_error(
+        &mut self,
+        request_id: i32,
+        failure: AuthFailure,
+    ) -> Result<(), MongoError> {
         let mut doc = Document::new();
         doc.add("ok", 0.0_f64);
         doc.add("errmsg", failure.message);
@@ -417,70 +481,58 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MongoSession<S> {
         mut self,
         admitted: AdmittedTarget<TargetMongoOptions>,
     ) -> Result<(), MongoError> {
-        let mut client = match MongoClient::connect(admitted, &*self.services.secret_backends).await
-        {
+        let client = match MongoClient::connect(admitted, &*self.services.secret_backends).await {
             Ok(client) => client,
             Err(error) => {
                 error!(%error, "Target connection failed");
-                self.send_error(
-                    self.pending_request_id,
-                    AuthFailure::new(
-                        9001,
-                        "WarpgateTargetError",
-                        "Failed to connect to the target database",
-                    ),
-                )
-                .await?;
+                // The login was already acknowledged by `send_auth_ok`, which
+                // answered `pending_request_id`. A second reply to that request
+                // has a `responseTo` the driver is no longer waiting for, so
+                // answer the client's following requests with the error
+                // instead (drivers may pipeline a few before reading).
+                for _ in 0..TARGET_FAILURE_MAX_REPLIES {
+                    let Ok(Ok(Some((header, _)))) =
+                        tokio::time::timeout(TARGET_FAILURE_REPLY_WAIT, self.stream.recv()).await
+                    else {
+                        break;
+                    };
+                    self.send_error(
+                        header.request_id,
+                        AuthFailure::new(
+                            9001,
+                            "WarpgateTargetError",
+                            "Failed to connect to the target database",
+                        ),
+                    )
+                    .await?;
+                }
                 return Err(error);
             }
         };
+        let command_log = self.services.config.lock().await.store.mongo.command_log;
         info!("Relay started");
 
-        loop {
-            tokio::select! {
-                c2s = self.stream.recv() => match c2s? {
-                    Some((header, body)) => {
-                        Self::log_client_msg(&body);
-                        client.push(&header, &body)?;
-                        client.flush().await?;
-                    }
-                    None => break,
-                },
-                s2c = client.recv() => match s2c? {
-                    Some((header, body)) => {
-                        self.stream.push(&header, &body)?;
-                        self.stream.flush().await?;
-                    }
-                    None => break,
-                },
-            }
-        }
-
-        Ok(())
-    }
-
-    fn log_client_msg(body: &MessageBody) {
-        let MessageBody::Msg(msg) = body else {
-            return;
-        };
-        let doc = msg.document();
-        match doc.command() {
-            Ok(command) => {
-                let db = doc
-                    .get("$db")
-                    .ok()
-                    .flatten()
-                    .and_then(|value| match value {
-                        RawBsonRef::String(db) => Some(db.to_owned()),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                info!(%command, %db, "Mongo command");
-            }
-            Err(error) => warn!(%error, "Unparseable client command"),
-        }
+        // `self.server_handle` stays alive until the relay ends, which keeps
+        // the session registered.
+        let add_read_preference = client.is_replica_set_member();
+        relay(
+            self.stream,
+            client.into_stream(),
+            CommandLogger::new(command_log),
+            add_read_preference,
+        )
+        .await
     }
 }
+
+const TLS_REQUIRED_CODE: i32 = 9002;
+const TLS_REQUIRED_MESSAGE: &str = "TLS is required: this Warpgate MongoDB listener does not accept plaintext connections (the PLAIN password would be sent unencrypted). Connect with tls=true (mongosh --tls).";
+
+/// How long to wait for the client's next request to report a target
+/// connection failure on, after the login itself was already acknowledged.
+const TARGET_FAILURE_REPLY_WAIT: Duration = Duration::from_secs(30);
+/// Upper bound on error replies sent before closing such a connection.
+const TARGET_FAILURE_MAX_REPLIES: usize = 16;
 
 /// The outcome of inspecting a hello for speculative authentication.
 enum SpeculativeAuth {
@@ -492,7 +544,10 @@ enum SpeculativeAuth {
 
 /// Extracts PLAIN credentials from a SASL command document.
 fn plain_credentials(doc: &RawDocument) -> Result<(String, String), AuthFailure> {
-    let mechanism = match doc.get("mechanism").map_err(|e| auth_failure(e.to_string()))? {
+    let mechanism = match doc
+        .get("mechanism")
+        .map_err(|e| auth_failure(e.to_string()))?
+    {
         Some(RawBsonRef::String(name)) => name.to_owned(),
         _ => return Err(auth_failure("missing SASL mechanism")),
     };
@@ -506,13 +561,15 @@ fn plain_credentials(doc: &RawDocument) -> Result<(String, String), AuthFailure>
             ),
         ));
     }
-    let payload = match doc.get("payload").map_err(|e| auth_failure(e.to_string()))? {
+    let payload = match doc
+        .get("payload")
+        .map_err(|e| auth_failure(e.to_string()))?
+    {
         Some(RawBsonRef::Binary(binary)) => binary.bytes,
         Some(RawBsonRef::String(payload)) => payload.as_bytes().to_vec(),
         _ => return Err(auth_failure("missing SASL payload")),
     };
-    let message =
-        parse_client_payload(&payload).map_err(|e| auth_failure(e.to_string()))?;
+    let message = parse_client_payload(&payload).map_err(|e| auth_failure(e.to_string()))?;
     Ok((message.authc_id, message.password))
 }
 

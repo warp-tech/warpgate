@@ -51,6 +51,20 @@
         "send_to": null
       }
     },
+    "mongo": {
+      "$ref": "#/$defs/MongoConfig",
+      "default": {
+        "certificate": "",
+        "command_log": "full",
+        "enable": false,
+        "external_host": null,
+        "external_port": null,
+        "key": "",
+        "listen": "[::]:37017",
+        "proxy_protocol": false,
+        "require_client_tls": true
+      }
+    },
     "mysql": {
       "$ref": "#/$defs/MySqlConfig",
       "default": {
@@ -133,6 +147,26 @@
     }
   },
   "$defs": {
+    "CommandLogMode": {
+      "description": "How much of a session's traffic a database-protocol listener writes to\nthe log (and so to the admin log view and the database log table).",
+      "oneOf": [
+        {
+          "description": "One log line per command, like PostgreSQL's `Query` lines (default).\nEvery line is also a row in the database log table, so bulk traffic\n(`--pipe` imports, benchmarks) grows the database and costs\nthroughput.",
+          "type": "string",
+          "const": "full"
+        },
+        {
+          "description": "Per session, a burst of 20 commands then 5 per second are logged\nindividually; the rest are only counted by command name in a periodic\nsummary line. Not suitable when every command must be audited.",
+          "type": "string",
+          "const": "sampled"
+        },
+        {
+          "description": "Commands are not logged (session start/end and authentication still\nare).",
+          "type": "string",
+          "const": "off"
+        }
+      ]
+    },
     "HttpConfig": {
       "type": "object",
       "properties": {
@@ -271,6 +305,59 @@
         "text",
         "json"
       ]
+    },
+    "MongoConfig": {
+      "type": "object",
+      "properties": {
+        "certificate": {
+          "type": "string",
+          "default": ""
+        },
+        "command_log": {
+          "description": "Command audit logging: `full` (default) logs every command with its\narguments (secrets masked, long values truncated), `sampled` logs a\nrate-limited sample plus per-command counts, `off` logs no commands.",
+          "$ref": "#/$defs/CommandLogMode",
+          "default": "full"
+        },
+        "enable": {
+          "type": "boolean",
+          "default": false
+        },
+        "external_host": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "external_port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "key": {
+          "type": "string",
+          "default": ""
+        },
+        "listen": {
+          "$ref": "#/$defs/ListenEndpoint",
+          "default": "[::]:37017"
+        },
+        "proxy_protocol": {
+          "description": "Accept HAProxy PROXY protocol v1/v2 headers from the listener's peer.",
+          "type": "boolean",
+          "default": false
+        },
+        "require_client_tls": {
+          "description": "Reject clients that connect without TLS. MongoDB clients send their\nWarpgate password with SASL PLAIN, i.e. in clear text unless the\nconnection is encrypted. When enabled (the default), a plaintext\nclient is refused at its first message, before it can send\ncredentials. Set to `false` to also accept plaintext clients.",
+          "type": "boolean",
+          "default": true
+        }
+      }
     },
     "MySqlConfig": {
       "type": "object",

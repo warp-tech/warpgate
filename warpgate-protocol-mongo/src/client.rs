@@ -3,6 +3,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 use mongo_common::auth::scram::{ScramClient, ScramMechanism};
 use mongo_common::bson::{Binary, BinarySubtype};
+use mongowire::MessageBody;
+use mongowire::api::response::op_msg;
+use mongowire::messages::{Header, MsgFlags};
 use tokio::net::TcpStream;
 use tracing::{debug, info};
 use warpgate_common::{DatabaseTargetAuth, SecretResolver, TargetMongoOptions};
@@ -10,17 +13,16 @@ use warpgate_core::AdmittedTarget;
 use warpgate_tls::{MaybeTlsStream, TlsMode, configure_tls_connector};
 use wirebson::{Bson, Document};
 
-use mongowire::MessageBody;
-use mongowire::api::response::op_msg;
-use mongowire::messages::{Header, MsgFlags};
-
 use crate::error::MongoError;
 use crate::stream::MongoStream;
 
+type TargetStream =
+    MongoStream<MaybeTlsStream<TcpStream, warpgate_tls::ClientTlsStream<TcpStream>>>;
+
 pub struct MongoClient {
-    stream:
-        MongoStream<MaybeTlsStream<TcpStream, warpgate_tls::ClientTlsStream<TcpStream>>>,
+    stream: TargetStream,
     request_id: i32,
+    replica_set_member: bool,
 }
 
 impl MongoClient {
@@ -57,21 +59,21 @@ impl MongoClient {
         let mut client = Self {
             stream: MongoStream::new(maybe),
             request_id: 0,
+            replica_set_member: false,
         };
         client.authenticate(&target, secrets).await?;
         Ok(client)
     }
 
-    pub fn push(&mut self, header: &Header, body: &MessageBody) -> Result<(), MongoError> {
-        self.stream.push(header, body)
+    /// Whether the target is a member of a replica set, as opposed to a
+    /// standalone server or a mongos.
+    pub const fn is_replica_set_member(&self) -> bool {
+        self.replica_set_member
     }
 
-    pub async fn recv(&mut self) -> Result<Option<(Header, MessageBody)>, MongoError> {
-        self.stream.recv().await
-    }
-
-    pub async fn flush(&mut self) -> Result<(), MongoError> {
-        Ok(self.stream.flush().await?)
+    /// The authenticated connection, for relaying.
+    pub fn into_stream(self) -> TargetStream {
+        self.stream
     }
 
     /// Authenticates against the target with SCRAM-SHA-256 — the standard
@@ -109,7 +111,11 @@ impl MongoClient {
         let (_, reply) = self.round_trip(hello).await?;
         let doc = reply_doc(&reply)?;
         require_ok(&doc, "hello")?;
-        debug!("Target hello ok");
+        self.replica_set_member = doc.get("setName").is_some();
+        debug!(
+            replica_set_member = self.replica_set_member,
+            "Target hello ok"
+        );
 
         let mut scram = ScramClient::new(ScramMechanism::Sha256, &target.username, &password)?;
         let client_first = scram.client_first_message()?;
@@ -238,7 +244,9 @@ fn payload_str(doc: &Document) -> Result<String, MongoError> {
         Some(Bson::Binary(binary)) => String::from_utf8(binary.bytes.clone())
             .map_err(|_| MongoError::InvalidAuthPayload("non-UTF-8 SASL payload".into())),
         Some(Bson::String(payload)) => Ok(payload.clone()),
-        _ => Err(MongoError::InvalidAuthPayload("missing SASL payload".into())),
+        _ => Err(MongoError::InvalidAuthPayload(
+            "missing SASL payload".into(),
+        )),
     }
 }
 
