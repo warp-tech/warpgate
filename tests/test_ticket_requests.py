@@ -1,9 +1,12 @@
+import time
+
 import pytest
 import requests
 from uuid import uuid4
 
 from .api_client import admin_client, sdk
 from .conftest import WarpgateProcess
+from .test_api import _create_user_api_token
 from .test_http_common import *  # noqa
 
 
@@ -27,6 +30,16 @@ def _disable_self_service(url):
     """Reset self-service to disabled state."""
     with admin_client(url) as api:
         api.update_parameters(_default_params(ticket_self_service_enabled=False))
+
+
+def _clear_reauth_policy(url):
+    # The SDK leaves out a None, and a parameter that is left out keeps its value
+    requests.put(
+        f"{url}/@warpgate/admin/api/parameters",
+        json={**_default_params().to_dict(), "web_auth_max_age_seconds": None},
+        headers={"X-Warpgate-Token": "token-value"},
+        verify=False,
+    ).raise_for_status()
 
 
 class TestTicketRequests:
@@ -244,6 +257,70 @@ class TestTicketRequests:
             assert resp.status_code // 100 == 2
         finally:
             _disable_self_service(url)
+
+    def test_issuing_a_ticket_needs_a_recent_login(
+        self,
+        echo_server_port,
+        shared_wg: WarpgateProcess,
+    ):
+        url = f"https://localhost:{shared_wg.http_port}"
+        requests_url = f"{url}/@warpgate/api/ticket-requests"
+        max_age = 3
+        with admin_client(url) as api:
+            user, target, role = self._setup_user_and_target(api, echo_server_port)
+            api.update_parameters(_default_params(
+                ticket_self_service_enabled=True,
+                ticket_auto_approve_existing_access=False,
+                web_auth_max_age_seconds=max_age,
+            ))
+
+        def request_ticket(client):
+            return client.post(requests_url, json={"target_name": target.name})
+
+        try:
+            by_token = requests.Session()
+            by_token.verify = False
+            by_token.headers["X-Warpgate-Token"] = _create_user_api_token(
+                url, user.username, "123"
+            )
+            stale = self._login(url, user.username)
+            time.sleep(max_age + 1)
+
+            # A request that waits for approval issues nothing
+            resp = request_ticket(stale)
+            assert resp.status_code == 201, resp.text
+            assert resp.json()["request"]["status"] == "Pending"
+            request_id = resp.json()["request"]["id"]
+            with admin_client(url) as api:
+                api.approve_ticket_request(request_id)
+
+            for client in [stale, by_token]:
+                resp = client.post(f"{requests_url}/{request_id}/activate")
+                assert resp.status_code == 401, resp.text
+            resp = self._login(url, user.username).post(
+                f"{requests_url}/{request_id}/activate"
+            )
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["secret"]
+
+            with admin_client(url) as api:
+                api.update_parameters(_default_params(
+                    ticket_self_service_enabled=True,
+                    ticket_auto_approve_existing_access=True,
+                    web_auth_max_age_seconds=max_age,
+                ))
+            for client in [stale, by_token]:
+                resp = request_ticket(client)
+                assert resp.status_code == 401, resp.text
+            resp = request_ticket(self._login(url, user.username))
+            assert resp.status_code == 201, resp.text
+            assert resp.json()["auto_approved_ticket_secret"]
+
+            # The refused attempts left nothing behind
+            resp = stale.get(requests_url)
+            assert len(resp.json()) == 2, resp.text
+        finally:
+            _clear_reauth_policy(url)
 
     def test_activate_double_rejected(
         self,

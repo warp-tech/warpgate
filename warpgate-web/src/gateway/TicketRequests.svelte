@@ -20,6 +20,7 @@
     import InfoBox from 'common/InfoBox.svelte'
     import Loadable from 'common/Loadable.svelte'
     import RelativeDate from 'common/RelativeDate.svelte'
+    import { handleReauthError } from 'common/reauth'
     import { statusColor, statusIcon } from 'common/ticketRequestStatus'
     import {
         type ActivatedTicketTargetInfo,
@@ -185,6 +186,9 @@
             descriptionTouched = false
             await load()
         } catch (err) {
+            if (await handleReauthError(err)) {
+                return
+            }
             error = await stringifyError(err)
             throw err
         }
@@ -214,6 +218,9 @@
             showForm = false
             await load()
         } catch (err) {
+            if (await handleReauthError(err)) {
+                return
+            }
             error = await stringifyError(err)
             throw err
         }

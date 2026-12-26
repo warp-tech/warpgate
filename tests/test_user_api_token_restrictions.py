@@ -6,7 +6,7 @@ import requests
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager, WarpgateProcess
 from .test_api import _create_user_api_token, _create_user_with_role
-from .test_ticket_requests import _default_params
+from .test_ticket_requests import _clear_reauth_policy, _default_params
 from .util import wait_port
 
 
@@ -119,5 +119,4 @@ def test_token_never_satisfies_login_age_policy(shared_wg: WarpgateProcess):
         assert start_web_ssh(by_token) == 401
         assert start_web_ssh(by_session) == 404
     finally:
-        with admin_client(url) as api:
-            api.update_parameters(_default_params(web_auth_max_age_seconds=None))
+        _clear_reauth_policy(url)

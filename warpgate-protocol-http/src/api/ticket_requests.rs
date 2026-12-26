@@ -1,3 +1,4 @@
+use poem::session::Session;
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
@@ -6,11 +7,11 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use warpgate_common::{Secret, Target as TargetConfig, TargetId, UserId, WarpgateError};
 use warpgate_common_http::SessionAuthorization;
-use warpgate_common_http::auth::AuthenticatedRequestContext;
+use warpgate_common_http::auth::{AuthenticatedRequestContext, web_reauth_required};
 use warpgate_common_http::errors::bad_request;
 use warpgate_core::ticket_requests::{
     ActivateTicketRequestError, CreateTicketRequestError, CreateTicketRequestParams,
-    activate_ticket_request, create_ticket_request,
+    activate_ticket_request, validate_ticket_request,
 };
 use warpgate_db_entities::{Target, Ticket, TicketRequest};
 
@@ -143,6 +144,8 @@ enum GetMyTicketsResponse {
 enum ActivateTicketRequestResponse {
     #[oai(status = 200)]
     Ok(Json<ActivatedTicketModel>),
+    #[oai(status = 401)]
+    ReauthRequired,
     #[oai(status = 404)]
     NotFound,
     #[oai(status = 409)]
@@ -169,6 +172,7 @@ impl Api {
     async fn api_create_ticket_request(
         &self,
         ctx: AuthedSession,
+        session: &Session,
         body: Json<CreateTicketRequestBody>,
     ) -> Result<CreateTicketRequestResponse, WarpgateError> {
         if is_ticket_session(&ctx) {
@@ -192,8 +196,8 @@ impl Api {
             )));
         }
 
-        let result = create_ticket_request(
-            &ctx.services().db,
+        let request = match validate_ticket_request(
+            db,
             &ctx.services().config_provider,
             CreateTicketRequestParams {
                 user_id: user_model.id,
@@ -203,19 +207,25 @@ impl Api {
                 description: body.description.clone().unwrap_or_default(),
             },
         )
-        .await;
-
-        match result {
-            Ok(result) => Ok(CreateTicketRequestResponse::Created(Json(CreatedRequest {
-                request: result.request,
-                target: result.target.try_into()?,
-                auto_approved_ticket_secret: result.auto_approved_secret,
-            }))),
+        .await
+        {
+            Ok(request) => request,
             Err(CreateTicketRequestError::InvalidInput(msg)) => {
-                Ok(CreateTicketRequestResponse::BadRequest(bad_request(msg)))
+                return Ok(CreateTicketRequestResponse::BadRequest(bad_request(msg)));
             }
-            Err(CreateTicketRequestError::Internal(e)) => Err(e),
+            Err(CreateTicketRequestError::Internal(e)) => return Err(e),
+        };
+
+        if request.issues_ticket() && web_reauth_required(&ctx, session).await? {
+            return Ok(CreateTicketRequestResponse::Unauthorized);
         }
+
+        let result = request.create(db).await?;
+        Ok(CreateTicketRequestResponse::Created(Json(CreatedRequest {
+            request: result.request,
+            target: result.target.try_into()?,
+            auto_approved_ticket_secret: result.auto_approved_secret,
+        })))
     }
 
     #[oai(
@@ -296,8 +306,13 @@ impl Api {
     async fn api_activate_ticket_request(
         &self,
         ctx: FullUser,
+        session: &Session,
         id: Path<Uuid>,
     ) -> Result<ActivateTicketRequestResponse, WarpgateError> {
+        if web_reauth_required(&ctx, session).await? {
+            return Ok(ActivateTicketRequestResponse::ReauthRequired);
+        }
+
         match activate_ticket_request(&ctx.services().db, id.0, ctx.user.id).await {
             Ok(activated) => Ok(ActivateTicketRequestResponse::Ok(Json(
                 ActivatedTicketModel {

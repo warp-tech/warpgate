@@ -39,6 +39,15 @@ pub struct CreateTicketRequestParams {
     pub description: String,
 }
 
+/// A ticket request that passed the policy checks and is not stored yet
+pub struct ValidatedTicketRequest {
+    params: CreateTicketRequestParams,
+    target: Target::Model,
+    duration_seconds: Option<i64>,
+    uses: Option<i16>,
+    auto_approve: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CreateTicketRequestError {
     #[error("{0}")]
@@ -53,11 +62,11 @@ impl From<sea_orm::DbErr> for CreateTicketRequestError {
     }
 }
 
-pub async fn create_ticket_request(
+pub async fn validate_ticket_request(
     db: &sea_orm::DatabaseConnection,
     config_provider: &Arc<ConfigProviderEnum>,
     params: CreateTicketRequestParams,
-) -> Result<TicketRequestResult, CreateTicketRequestError> {
+) -> Result<ValidatedTicketRequest, CreateTicketRequestError> {
     let db_conn = db;
 
     let policy = Parameters::Entity::get(db_conn).await?;
@@ -156,81 +165,108 @@ pub async fn create_ticket_request(
     let auto_approve =
         has_access && policy.ticket_auto_approve_existing_access && !target.ticket_require_approval;
 
-    if auto_approve {
-        let txn = begin_write(db_conn).await?;
+    Ok(ValidatedTicketRequest {
+        params,
+        target,
+        duration_seconds: effective_duration,
+        uses: effective_uses,
+        auto_approve,
+    })
+}
 
-        let (ticket_id, secret) = insert_self_service_ticket(
-            &txn,
-            params.user_id,
-            target.id,
-            effective_duration,
-            effective_uses,
-            &params.description,
-            TicketOrigin::RoleAccess,
-        )
-        .await?;
+impl ValidatedTicketRequest {
+    /// `create` issues a ticket at once, without an approval
+    pub const fn issues_ticket(&self) -> bool {
+        self.auto_approve
+    }
 
-        let request_id = Uuid::new_v4();
-        let request = TicketRequest::ActiveModel {
-            id: Set(request_id),
-            user_id: Set(params.user_id),
-            target_id: Set(target.id),
-            requested_duration_seconds: Set(effective_duration),
-            description: Set(params.description),
-            status: Set(TicketRequestStatus::Approved),
-            resolved_by_user_id: Set(None),
-            ticket_id: Set(Some(ticket_id)),
-            created: Set(OffsetDateTime::now_utc()),
-            resolved_at: Set(Some(OffsetDateTime::now_utc())),
-            deny_reason: Set(None),
-        };
-        let request_model = request.insert(&txn).await?;
-
-        txn.commit().await?;
-
-        audit_self_service_ticket(
-            ticket_id,
-            params.user_id,
-            params.username.clone(),
-            params.target_name.clone(),
-        );
-        info!(
-            "Auto-approved ticket request {} for user {} to target {}",
-            request_id, params.username, params.target_name
-        );
-
-        Ok(TicketRequestResult {
-            request: request_model,
+    pub async fn create(
+        self,
+        db: &sea_orm::DatabaseConnection,
+    ) -> Result<TicketRequestResult, WarpgateError> {
+        let Self {
+            params,
             target,
-            auto_approved_secret: Some(secret),
-        })
-    } else {
+            duration_seconds,
+            uses,
+            auto_approve,
+        } = self;
         let request_id = Uuid::new_v4();
-        let request = TicketRequest::ActiveModel {
-            id: Set(request_id),
-            user_id: Set(params.user_id),
-            target_id: Set(target.id),
-            requested_duration_seconds: Set(effective_duration),
-            description: Set(params.description),
-            status: Set(TicketRequestStatus::Pending),
-            resolved_by_user_id: Set(None),
-            ticket_id: Set(None),
-            created: Set(OffsetDateTime::now_utc()),
-            resolved_at: Set(None),
-            deny_reason: Set(None),
-        };
-        let request_model = request.insert(db_conn).await?;
 
-        info!(
-            "Created pending ticket request {} for user {} to target {}",
-            request_id, params.username, params.target_name
-        );
+        if auto_approve {
+            let txn = begin_write(db).await?;
 
-        Ok(TicketRequestResult {
-            request: request_model,
-            target,
-            auto_approved_secret: None,
-        })
+            let (ticket_id, secret) = insert_self_service_ticket(
+                &txn,
+                params.user_id,
+                target.id,
+                duration_seconds,
+                uses,
+                &params.description,
+                TicketOrigin::RoleAccess,
+            )
+            .await?;
+
+            let request = TicketRequest::ActiveModel {
+                id: Set(request_id),
+                user_id: Set(params.user_id),
+                target_id: Set(target.id),
+                requested_duration_seconds: Set(duration_seconds),
+                description: Set(params.description),
+                status: Set(TicketRequestStatus::Approved),
+                resolved_by_user_id: Set(None),
+                ticket_id: Set(Some(ticket_id)),
+                created: Set(OffsetDateTime::now_utc()),
+                resolved_at: Set(Some(OffsetDateTime::now_utc())),
+                deny_reason: Set(None),
+            };
+            let request_model = request.insert(&txn).await?;
+
+            txn.commit().await?;
+
+            audit_self_service_ticket(
+                ticket_id,
+                params.user_id,
+                params.username.clone(),
+                params.target_name.clone(),
+            );
+            info!(
+                "Auto-approved ticket request {} for user {} to target {}",
+                request_id, params.username, params.target_name
+            );
+
+            Ok(TicketRequestResult {
+                request: request_model,
+                target,
+                auto_approved_secret: Some(secret),
+            })
+        } else {
+            let request = TicketRequest::ActiveModel {
+                id: Set(request_id),
+                user_id: Set(params.user_id),
+                target_id: Set(target.id),
+                requested_duration_seconds: Set(duration_seconds),
+                description: Set(params.description),
+                status: Set(TicketRequestStatus::Pending),
+                resolved_by_user_id: Set(None),
+                ticket_id: Set(None),
+                created: Set(OffsetDateTime::now_utc()),
+                resolved_at: Set(None),
+                deny_reason: Set(None),
+            };
+            let request_model = request.insert(db).await?;
+
+            info!(
+                "Created pending ticket request {} for user {} to target {}",
+                request_id, params.username, params.target_name
+            );
+
+            Ok(TicketRequestResult {
+                request: request_model,
+                target,
+                auto_approved_secret: None,
+            })
+        }
     }
 }
 
