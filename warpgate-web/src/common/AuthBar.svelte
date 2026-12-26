@@ -8,7 +8,10 @@
         DropdownToggle,
     } from '@sveltestrap/sveltestrap'
 
-    import { navigateToExternalUrl } from 'common/helpers'
+    import {
+        controlPlaneOriginForRedirect,
+        ssoLogout,
+    } from 'common/controlPlane'
     import { api } from 'gateway/lib/api'
     import { reloadServerInfo, serverInfo } from 'gateway/lib/store'
     import Fa from 'svelte-fa'
@@ -19,9 +22,8 @@
         location.href = '/@warpgate'
     }
 
-    async function singleLogout() {
-        const response = await api.initiateSsoLogout()
-        navigateToExternalUrl(response.url)
+    function singleLogout() {
+        ssoLogout(controlPlaneOriginForRedirect($serverInfo))
     }
 </script>
 

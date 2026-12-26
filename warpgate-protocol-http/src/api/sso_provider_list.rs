@@ -27,7 +27,8 @@ use crate::SsoLoginState;
 use crate::api::auth_scheme::AuthedSession;
 use crate::api::common::{emit_unknown_authentication_failed_event, logout};
 use crate::common::{
-    SessionExt, authorize_session, get_or_create_auth_state_for_request, session_id_for_request,
+    SessionExt, authorize_session, get_or_create_auth_state_for_request,
+    is_request_from_session_host, session_id_for_request,
 };
 use crate::session::SessionStore;
 
@@ -65,31 +66,42 @@ enum ReturnToSsoResponse {
 
 #[allow(clippy::large_enum_variant)]
 #[derive(ApiResponse)]
-enum ReturnToSsoPostResponse {
+enum HtmlRedirectResponse {
     #[oai(status = 200)]
     Redirect(Html<String>),
+}
+
+/// A page that navigates to `url`. Chrome applies the submitting page's
+/// `form-action` policy to a 3xx answer to a form POST
+fn html_redirect(url: &str) -> Result<Response<HtmlRedirectResponse>, WarpgateError> {
+    let csp_nonce = Uuid::new_v4().simple().to_string();
+    let serialized_url = html_escape::encode_script(&serde_json::to_string(url)?).to_string();
+    let attr_url = html_escape::encode_double_quoted_attribute(url);
+    let text_url = html_escape::encode_text(url);
+    Ok(
+        Response::new(HtmlRedirectResponse::Redirect(poem_openapi::payload::Html(
+            format!(
+                "<!doctype html>\n
+                <html>
+                    <script nonce=\"{csp_nonce}\">location.href = {serialized_url};</script>
+                    <body>
+                        Redirecting to <a href=\"{attr_url}\">{text_url}</a>...
+                    </body>
+                </html>
+            "
+            ),
+        )))
+        .header(
+            "content-security-policy",
+            warpgate_csp_with_script_nonce(&csp_nonce),
+        ),
+    )
 }
 
 #[derive(Deserialize)]
 pub struct ReturnToSsoFormData {
     pub code: Option<String>,
     pub state: Option<String>,
-}
-
-#[derive(Object)]
-struct StartSloResponseParams {
-    url: String,
-}
-
-#[allow(clippy::large_enum_variant)]
-#[derive(ApiResponse)]
-enum StartSloResponse {
-    #[oai(status = 200)]
-    Ok(Json<StartSloResponseParams>),
-    #[oai(status = 400)]
-    NotInSsoSession,
-    #[oai(status = 404)]
-    NotFound,
 }
 
 #[derive(Object)]
@@ -218,7 +230,7 @@ impl Api {
         ctx: Data<&UnauthenticatedRequestContext>,
         data: Form<ReturnToSsoFormData>,
         state: Query<Option<String>>,
-    ) -> Result<Response<ReturnToSsoPostResponse>, WarpgateError> {
+    ) -> Result<Response<HtmlRedirectResponse>, WarpgateError> {
         let url = self
             .api_return_to_sso_get_common(
                 req,
@@ -230,26 +242,7 @@ impl Api {
             .await?
             .unwrap_or_else(|x| make_redirect_url(&x));
 
-        let csp_nonce = Uuid::new_v4().simple().to_string();
-        let serialized_url = html_escape::encode_script(&serde_json::to_string(&url)?).to_string();
-        let attr_url = html_escape::encode_double_quoted_attribute(&url);
-        let text_url = html_escape::encode_text(&url);
-        Ok(Response::new(ReturnToSsoPostResponse::Redirect(
-            poem_openapi::payload::Html(format!(
-                "<!doctype html>\n
-                <html>
-                    <script nonce=\"{csp_nonce}\">location.href = {serialized_url};</script>
-                    <body>
-                        Redirecting to <a href=\"{attr_url}\">{text_url}</a>...
-                    </body>
-                </html>
-            "
-            )),
-        ))
-        .header(
-            "content-security-policy",
-            warpgate_csp_with_script_nonce(&csp_nonce),
-        ))
+        html_redirect(&url)
     }
 
     async fn api_return_to_sso_get_common(
@@ -429,21 +422,29 @@ impl Api {
         )))
     }
 
+    // It being a form POST prevents target JS from snooping on the token in the SLO redirect URL
     #[oai(
-        path = "/sso/logout",
+        path = "/sso/logout/redirect",
         method = "post",
-        operation_id = "initiate_sso_logout"
+        operation_id = "sso_logout"
     )]
-    async fn api_start_slo(
+    async fn api_slo(
         &self,
         req: &Request,
         session: &Session,
         ctx: Data<&UnauthenticatedRequestContext>,
         session_middleware: Data<&Arc<Mutex<SessionStore>>>,
-    ) -> Result<StartSloResponse, WarpgateError> {
+    ) -> Result<Response<HtmlRedirectResponse>, WarpgateError> {
+        let home = "/@warpgate";
+
+        if !is_request_from_session_host(&ctx, req).await {
+            warn!("SSO logout refused for a request from another site");
+            return html_redirect(home);
+        }
+
         let Some(state) = session.get_sso_login_state() else {
             warn!("SSO logout requested for a session that did not log in via SSO");
-            return Ok(StartSloResponse::NotInSsoSession);
+            return html_redirect(home);
         };
 
         let config = ctx.services().config.lock().await;
@@ -458,7 +459,7 @@ impl Api {
             .find(|p| p.name == state.provider)
         else {
             warn!(provider = %state.provider, "SSO logout requested for a provider that is no longer configured");
-            return Ok(StartSloResponse::NotFound);
+            return html_redirect(home);
         };
 
         let client = SsoClient::new(
@@ -471,9 +472,7 @@ impl Api {
 
         logout(session, &mut *session_middleware.lock().await);
 
-        Ok(StartSloResponse::Ok(Json(StartSloResponseParams {
-            url: logout_url.to_string(),
-        })))
+        html_redirect(logout_url.as_str())
     }
 
     #[oai(

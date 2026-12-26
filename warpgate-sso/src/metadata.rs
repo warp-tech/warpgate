@@ -65,9 +65,9 @@ fn check_endpoint_scheme(endpoint: &str, url: &Url) -> Result<(), SsoError> {
 /// `openidconnect` parses endpoints as generic URLs and puts no constraint on
 /// their scheme, so a hostile or compromised provider can advertise something
 /// like `javascript:...` as its `authorization_endpoint` or
-/// `end_session_endpoint`. Both of those reach the browser as a URL to
-/// navigate to (`GET /sso/providers/:name/start` and `POST /sso/logout` return
-/// them to the frontend, which assigns them to `location.href`), so a
+/// `end_session_endpoint`. Both end up assigned to `location.href`: the
+/// frontend does it with the answer of `GET /sso/providers/:name/start`, and
+/// the page that `POST /sso/logout/redirect` answers with does it too. A
 /// `javascript:` URL there would execute on the gateway's own origin. The
 /// remaining endpoints are only ever fetched server-side, but there is no
 /// legitimate non-HTTP value for any of them either.
@@ -288,7 +288,7 @@ pub mod tests {
 
     #[test]
     fn javascript_end_session_endpoint_is_rejected() {
-        // This one is handed to the browser by `POST /sso/logout`.
+        // This one is handed to the browser by `POST /sso/logout/redirect`.
         assert_eq!(
             rejected_endpoint(&json!({
                 "end_session_endpoint": "javascript:alert(document.cookie)",

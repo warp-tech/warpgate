@@ -11,14 +11,38 @@ export function routeQueryParams(): URLSearchParams {
 
 /**
  * Navigate to a URL that originates outside Warpgate - currently the
- * `authorization_endpoint` / `end_session_endpoint` an OIDC provider
- * advertises in its discovery document.
+ * `authorization_endpoint` an OIDC provider advertises in its discovery
+ * document.
  *
  * Assigning e.g. a `javascript:` URL to `location.href` runs it on our own
  * origin, so only http(s) is allowed through. The backend rejects such
  * endpoints at discovery time; this is the second line of defence.
  */
 export function navigateToExternalUrl(url: string): void {
+    location.href = checkedExternalUrl(url)
+}
+
+/**
+ * Leaves the page with a form POST to `url`. `blocked` runs if the page's
+ * CSP refuses the form. A target's page can do that to the embedded menu
+ */
+export function postToExternalUrl(url: string, blocked?: () => void): void {
+    const form = document.createElement('form')
+    form.method = 'post'
+    form.action = checkedExternalUrl(url)
+    form.hidden = true
+    if (blocked) {
+        document.addEventListener('securitypolicyviolation', e => {
+            if (e.effectiveDirective === 'form-action') {
+                blocked()
+            }
+        })
+    }
+    document.body.append(form)
+    form.submit()
+}
+
+function checkedExternalUrl(url: string): string {
     let parsed: URL
     try {
         parsed = new URL(url, location.href)
@@ -28,7 +52,7 @@ export function navigateToExternalUrl(url: string): void {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         throw new Error(`Refusing to navigate to a non-HTTP URL: ${url}`)
     }
-    location.href = url
+    return url
 }
 
 /** `values` with `value` added or removed */

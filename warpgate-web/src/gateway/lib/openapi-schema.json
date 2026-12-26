@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.32.0-18-g216126502-modified"
+    "version": "v0.32.0-14-g5912cb3ff-modified"
   },
   "servers": [
     {
@@ -433,27 +433,21 @@
         "operationId": "return_to_sso_with_form_data"
       }
     },
-    "/sso/logout": {
+    "/sso/logout/redirect": {
       "post": {
         "responses": {
           "200": {
             "description": "",
             "content": {
-              "application/json; charset=utf-8": {
+              "text/html; charset=utf-8": {
                 "schema": {
-                  "$ref": "#/components/schemas/StartSloResponseParams"
+                  "type": "string"
                 }
               }
             }
-          },
-          "400": {
-            "description": ""
-          },
-          "404": {
-            "description": ""
           }
         },
-        "operationId": "initiate_sso_logout"
+        "operationId": "sso_logout"
       }
     },
     "/sso/kubernetes-configs": {
@@ -2596,18 +2590,6 @@
           "Azure",
           "Custom"
         ]
-      },
-      "StartSloResponseParams": {
-        "type": "object",
-        "title": "StartSloResponseParams",
-        "required": [
-          "url"
-        ],
-        "properties": {
-          "url": {
-            "type": "string"
-          }
-        }
       },
       "StartSsoResponseParams": {
         "type": "object",

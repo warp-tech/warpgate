@@ -21,7 +21,7 @@ use warpgate_common::helpers::username::username_eq_ci;
 use warpgate_common::{Protocol, UserSessionId, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 pub use warpgate_common_http::auth::is_localhost_host;
-use warpgate_common_http::ext::{construct_external_url, is_navigation_request};
+use warpgate_common_http::ext::is_navigation_request;
 use warpgate_common_http::logging::get_client_ip_addr;
 use warpgate_common_http::{
     AuthenticatedRequestContext, RequestAuthorization, SessionAuthorization,
@@ -32,7 +32,7 @@ use warpgate_core::{ConfigProvider, vet_credential_bearer};
 use warpgate_db_entities::User;
 use warpgate_sso::WarpgateIdToken;
 
-use crate::middleware::{assert_mfa_setup_gate, is_session_bootstrap_path, warpgate_surface_path};
+use crate::middleware::{SurfacePath, assert_mfa_setup_gate};
 use crate::path_matcher::endpoint_pattern_matches;
 use crate::session::SessionStore;
 use crate::session_storage::SharedSessionStorage;
@@ -109,24 +109,11 @@ fn session_host_is_authorized(request_host: Option<&str>, base_host: &str) -> bo
         || (is_localhost_host(host) && !is_localhost_host(base_host))
 }
 
-/// Whether a state-changing (or WebSocket) request to Warpgate's own endpoints
-/// came from a page on any other origin, so the session cookie it carries must
-/// not count. The cookie is `SameSite=None` on HTTPS and shared with every
-/// target subdomain, so the browser attaches it to requests from other sites
-/// and from target pages alike - hence `same-site` is no better than
-/// `cross-site`. Target traffic is left alone; targets do their own CSRF
-/// checks. A request without `Origin`, `Referer` or `Sec-Fetch-Site` did not
-/// come from a browser page.
-///
-/// Only the host is compared. The listener speaks TLS only, so the scheme
-/// adds nothing, and the port is routinely stripped or rewritten by reverse
-/// proxies while Warpgate serves nothing on another port of the same host.
-fn is_cross_origin_api_request(req: &Request, request_host: Option<&str>) -> bool {
+/// A state-changing or WebSocket request came from a page on another origin.
+/// The authorization in its session must not count. The cookie is
+/// `SameSite=None` on HTTPS and applies to all subdomains
+fn is_cross_origin_request(req: &Request, request_host: Option<&str>) -> bool {
     let headers = req.headers();
-
-    if warpgate_surface_path(req.uri().path()).is_none() {
-        return false;
-    }
 
     let is_websocket = headers
         .get(http::header::UPGRADE)
@@ -150,16 +137,49 @@ fn is_cross_origin_api_request(req: &Request, request_host: Option<&str>) -> boo
         return false;
     };
 
-    // An opaque ("null") or unparsable origin is never ours.
-    let source = source
-        .to_str()
-        .ok()
-        .and_then(|s| url::Url::parse(s).ok())
-        .and_then(|url| url.host_str().map(str::to_owned));
-    match (source, request_host) {
+    // Only the host is compared. The listener speaks TLS only, so the scheme
+    // adds nothing, and the port is routinely stripped or rewritten by reverse
+    // proxies while Warpgate serves nothing on another port of the same host.
+    match (header_url_host(source), request_host) {
         (Some(host), Some(request_host)) => !host.eq_ignore_ascii_case(request_host),
+        // An opaque ("null") or unparsable origin is never ours.
         _ => true,
     }
+}
+
+fn header_url_host(value: &http::HeaderValue) -> Option<String> {
+    let url = url::Url::parse(value.to_str().ok()?).ok()?;
+    url.host_str().map(str::to_owned)
+}
+
+/// A state-changing request passes if its page is on this host, the base
+/// host or one of its subdomains. That includes a target's page. Use this
+/// only for what a target may do to the session anyway. A request without
+/// `Origin`, `Referer` or `Sec-Fetch-Site` passes too.
+///
+/// `Origin: null` is refused. A browser sends it under a `no-referrer` or
+/// `same-origin` referrer policy
+pub async fn is_request_from_session_host(
+    ctx: &UnauthenticatedRequestContext,
+    req: &Request,
+) -> bool {
+    let request_host = ctx.trusted_hostname(req);
+    if !is_cross_origin_request(req, request_host.as_deref()) {
+        return true;
+    }
+    let Some(origin_host) = req
+        .headers()
+        .get(http::header::ORIGIN)
+        .and_then(header_url_host)
+    else {
+        return false;
+    };
+    ctx.services()
+        .config
+        .lock()
+        .await
+        .external_host_name()
+        .is_some_and(|base_host| host_is_subdomain_of_or_equal(&origin_host, &base_host))
 }
 
 /// restricted sessions are only allowed to access the API parts needed for login/logout and captive MFA flow
@@ -167,6 +187,44 @@ fn is_session_restricted_on_host(request_host: Option<&str>, control_plane_host:
     request_host.is_none_or(|host| {
         !host.eq_ignore_ascii_case(control_plane_host) && !is_localhost_host(host)
     })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SessionUse {
+    Full,
+    /// The authorization in the session does not count
+    WithoutAuth,
+    /// Handlers get an empty session
+    Hidden,
+    /// The stored session is cleared
+    Revoked,
+}
+
+/// Target traffic only gets the host check. Targets do their own CSRF checks
+fn session_use(
+    authorized: bool,
+    surface: Option<SurfacePath>,
+    request_host: Option<&str>,
+    base_host: Option<&str>,
+    control_plane_host: Option<&str>,
+    cross_origin: bool,
+) -> SessionUse {
+    if authorized && base_host.is_some_and(|host| !session_host_is_authorized(request_host, host)) {
+        return SessionUse::Revoked;
+    }
+    let Some(surface) = surface else {
+        return SessionUse::Full;
+    };
+    // A session that is not authorized yet can already hold an SSO login
+    if surface != SurfacePath::Bootstrap
+        && control_plane_host.is_some_and(|host| is_session_restricted_on_host(request_host, host))
+    {
+        return SessionUse::Hidden;
+    }
+    if authorized && cross_origin {
+        return SessionUse::WithoutAuth;
+    }
+    SessionUse::Full
 }
 
 #[derive(Serialize, Deserialize)]
@@ -547,63 +605,115 @@ async fn user_for_api_token(
     Ok(Some(user))
 }
 
+async fn token_authorization(
+    ctx: &UnauthenticatedRequestContext,
+    req: &Request,
+) -> poem::Result<Option<RequestAuthorization>> {
+    let Some(token) = req.headers().get(&X_WARPGATE_TOKEN) else {
+        return Ok(None);
+    };
+    let token = token.to_str().map_err(poem::error::BadRequest)?;
+
+    if (*ctx.services().admin_token)
+        .as_ref()
+        .is_some_and(|admin_token| {
+            // Use constant time comparison to prevent timing attacks
+            admin_token
+                .expose_secret()
+                .as_bytes()
+                .ct_eq(token.as_bytes())
+                .into()
+        })
+    {
+        return Ok(Some(RequestAuthorization::AdminToken));
+    }
+
+    let Some(user) = user_for_api_token(req, ctx, token).await? else {
+        return Ok(None);
+    };
+    let allowed = ctx
+        .services()
+        .config
+        .lock()
+        .await
+        .store
+        .http
+        .user_api_token_allowed_endpoints
+        .as_ref()
+        .is_none_or(|list| {
+            list.iter()
+                .any(|e| endpoint_pattern_matches(e, req.method().as_str(), req.uri().path()))
+        });
+    if !allowed {
+        tracing::warn!(
+            session_username = %user.username,
+            "API token denied for {} {}: not in http.user_api_token_allowed_endpoints",
+            req.method(),
+            req.uri().path(),
+        );
+        return Err(poem::Error::from_status(StatusCode::FORBIDDEN));
+    }
+    Ok(Some(RequestAuthorization::UserToken {
+        user_id: user.id,
+        username: user.username,
+    }))
+}
+
 pub async fn inject_request_authorization<E: Endpoint + 'static>(
     ep: Arc<E>,
-    req: Request,
+    mut req: Request,
 ) -> poem::Result<E::Output> {
     // Reinject a per-request copy so the parameter cache is request-scoped
     // rather than shared with the startup singleton.
     let ctx = Data::<&UnauthenticatedRequestContext>::from_request_without_body(&req)
         .await?
         .for_request();
-    let session = <&Session>::from_request_without_body(&req).await?;
+    let session = <&Session>::from_request_without_body(&req).await?.clone();
     let is_cluster_peer = is_cluster_peer_request(&req);
+    let surface = SurfacePath::classify(req.method(), req.uri().path());
 
     let mut session_auth = session.get_auth();
-    // A forwarded request's Host is the cluster SNI name by construction, so the
-    // origin check below would reject - and clear - a session that is fine.
-    if session_auth.is_some() && !is_cluster_peer {
+    // A forwarded request's Host is the cluster SNI name. The host rules would
+    // reject a session that is fine
+    if !is_cluster_peer {
+        let request_host = ctx.trusted_hostname(&req);
         // Host binding only means something when `external_host` pins an
         // origin. Without it the external URL is derived from Host header
         let (base_host, control_plane_host) = {
             let config = ctx.services().config.lock().await;
-            let base_host = construct_external_url(None, &config, None)
-                .await
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_owned));
-            (base_host, config.control_plane_host())
+            (config.external_host_name(), config.control_plane_host())
         };
-        let request_host = ctx.trusted_hostname(&req);
-        if let Some(base_host) = &base_host
-            && !session_host_is_authorized(request_host.as_deref(), base_host)
-        {
-            tracing::warn!(
-                "Session cookie rejected: request host {:?} is not authorized (base host: '{}'). Clearing session.",
-                request_host,
-                base_host
-            );
-            session.clear();
-            session_auth = None;
-        } else if control_plane_host
-            .as_deref()
-            .is_some_and(|control_plane_host| {
-                is_session_restricted_on_host(request_host.as_deref(), control_plane_host)
-            })
-            && warpgate_surface_path(req.uri().path()).is_some()
-            && !is_session_bootstrap_path(req.method(), req.uri().path())
-        {
-            tracing::debug!(
-                "Session cookie ignored for {} {} on non-control-plane host {request_host:?}",
-                req.method(),
-                req.uri().path(),
-            );
-            session_auth = None;
-        } else if is_cross_origin_api_request(&req, request_host.as_deref()) {
-            tracing::warn!(
+        let session_use = session_use(
+            session_auth.is_some(),
+            surface,
+            request_host.as_deref(),
+            base_host.as_deref(),
+            control_plane_host.as_deref(),
+            is_cross_origin_request(&req, request_host.as_deref()),
+        );
+        match session_use {
+            SessionUse::Full => {}
+            SessionUse::WithoutAuth => tracing::warn!(
                 "Session cookie ignored for cross-origin {} {}",
                 req.method(),
                 req.uri().path()
-            );
+            ),
+            SessionUse::Hidden => {
+                tracing::debug!(
+                    "Session cookie ignored for {} {} on non-control-plane host {request_host:?}",
+                    req.method(),
+                    req.uri().path(),
+                );
+                req.extensions_mut().insert(Session::default());
+            }
+            SessionUse::Revoked => {
+                tracing::warn!(
+                    "Session cookie rejected: request host {request_host:?} is not authorized (base host: {base_host:?}). Clearing session."
+                );
+                session.clear();
+            }
+        }
+        if session_use != SessionUse::Full {
             session_auth = None;
         }
     }
@@ -612,82 +722,36 @@ pub async fn inject_request_authorization<E: Endpoint + 'static>(
         Some(RequestAuthorization::Session(auth))
     } else if is_cluster_peer {
         cluster_request_authorization(&ctx, &req).await?
-    } else if let Some(token_from_header) = req.headers().get(&X_WARPGATE_TOKEN) {
-        let token_from_header = token_from_header
-            .to_str()
-            .map_err(poem::error::BadRequest)?;
-        if (*ctx.services().admin_token)
-            .as_ref()
-            .is_some_and(|admin_token| {
-                // Use constant time comparison to prevent timing attacks
-                admin_token
-                    .expose_secret()
-                    .as_bytes()
-                    .ct_eq(token_from_header.as_bytes())
-                    .into()
-            })
-        {
-            Some(RequestAuthorization::AdminToken)
-        } else if let Some(user) = user_for_api_token(&req, &ctx, token_from_header).await? {
-            let endpoint = format!("{} {}", req.method(), req.uri().path());
-            let allowed = ctx
-                .services()
-                .config
-                .lock()
-                .await
-                .store
-                .http
-                .user_api_token_allowed_endpoints
-                .as_ref()
-                .is_none_or(|list| {
-                    list.iter().any(|e| {
-                        endpoint_pattern_matches(e, req.method().as_str(), req.uri().path())
-                    })
-                });
-            if !allowed {
-                tracing::warn!(
-                    session_username = %user.username,
-                    "API token denied for {endpoint}: not in http.user_api_token_allowed_endpoints"
-                );
-                return Err(poem::Error::from_status(StatusCode::FORBIDDEN));
-            }
-            Some(RequestAuthorization::UserToken {
-                user_id: user.id,
-                username: user.username,
-            })
-        } else {
-            None
-        }
     } else {
-        None
+        token_authorization(&ctx, &req).await?
     };
 
-    if let Some(auth) = auth {
-        // The only place the user enters the request's log span: before this
-        // point the cookie may still be rejected
-        let span = match &auth {
-            RequestAuthorization::UserToken { username, .. } => {
-                tracing::info_span!("API token", session_username = %username)
-            }
-            RequestAuthorization::Session(auth) => {
-                tracing::info_span!("Session", session_username = %auth.username())
-            }
-            RequestAuthorization::AdminToken | RequestAuthorization::ClusterPeer => {
-                tracing::Span::none()
-            }
-        };
-        // build context and attach it instead of raw authorization
-        let actx = ctx.to_authenticated(auth);
-        // The node that received a forwarded request from the browser has
-        // already applied the gate. This node cannot tell whether that
-        // session logged in via SSO
-        if !is_cluster_peer {
-            assert_mfa_setup_gate(&actx, &req, session).await?;
+    let Some(auth) = auth else {
+        return Ok(ep.data(ctx).call(req).await?);
+    };
+
+    // The only place the user enters the request's log span: before this
+    // point the cookie may still be rejected
+    let span = match &auth {
+        RequestAuthorization::UserToken { username, .. } => {
+            tracing::info_span!("API token", session_username = %username)
         }
-        Ok(ep.data(actx).data(ctx).call(req).instrument(span).await?)
-    } else {
-        Ok(ep.data(ctx).call(req).await?)
+        RequestAuthorization::Session(auth) => {
+            tracing::info_span!("Session", session_username = %auth.username())
+        }
+        RequestAuthorization::AdminToken | RequestAuthorization::ClusterPeer => {
+            tracing::Span::none()
+        }
+    };
+    // build context and attach it instead of raw authorization
+    let actx = ctx.to_authenticated(auth);
+    // The node that received a forwarded request from the browser has
+    // already applied the gate. This node cannot tell whether that
+    // session logged in via SSO
+    if !is_cluster_peer {
+        assert_mfa_setup_gate(&actx, surface, &req, &session).await?;
     }
+    Ok(ep.data(actx).data(ctx).call(req).instrument(span).await?)
 }
 
 #[cfg(test)]
@@ -773,20 +837,19 @@ mod tests {
     fn cross_origin_warpgate_requests() {
         use http::Method;
 
-        use super::is_cross_origin_api_request;
+        use super::is_cross_origin_request;
 
         let check = |method: Method, path: &str, headers: &[(&str, &str)]| {
             let mut req = poem::Request::builder().method(method).uri_str(path);
             for (k, v) in headers {
                 req = req.header(*k, *v);
             }
-            is_cross_origin_api_request(&req.finish(), Some("example.com"))
+            is_cross_origin_request(&req.finish(), Some("example.com"))
         };
         let api = "/@warpgate/admin/api/sessions/x/close";
         let evil = [("origin", "https://evil.example")];
 
         assert!(check(Method::POST, api, &evil));
-        assert!(check(Method::POST, "/_warpgate/api/x", &evil));
         assert!(check(Method::POST, api, &[("origin", "null")]));
         assert!(check(
             Method::POST,
@@ -836,8 +899,62 @@ mod tests {
         assert!(!check(Method::POST, api, &[]));
         // Navigations and reads are not state changes.
         assert!(!check(Method::GET, api, &evil));
-        // Target traffic is the target's business.
-        assert!(!check(Method::POST, "/some/form", &evil));
+    }
+
+    #[test]
+    fn session_use_precedence() {
+        use super::{SessionUse, SurfacePath, session_use};
+
+        let base = Some("example.com");
+        let check = |authorized, surface, host, cross_origin| {
+            session_use(authorized, surface, Some(host), base, base, cross_origin)
+        };
+        let api = Some(SurfacePath::OtherWarpgate);
+        let bootstrap = Some(SurfacePath::Bootstrap);
+
+        assert_eq!(check(true, api, "example.com", false), SessionUse::Full);
+        assert_eq!(
+            check(true, api, "example.com", true),
+            SessionUse::WithoutAuth
+        );
+        assert_eq!(check(false, api, "example.com", true), SessionUse::Full);
+
+        // A target's host only gets the bootstrap paths
+        assert_eq!(check(true, api, "t.example.com", false), SessionUse::Hidden);
+        assert_eq!(
+            check(false, api, "t.example.com", false),
+            SessionUse::Hidden
+        );
+        assert_eq!(
+            check(true, Some(SurfacePath::MfaSetup), "t.example.com", false),
+            SessionUse::Hidden
+        );
+        assert_eq!(
+            check(true, bootstrap, "t.example.com", false),
+            SessionUse::Full
+        );
+        assert_eq!(
+            check(true, bootstrap, "t.example.com", true),
+            SessionUse::WithoutAuth
+        );
+
+        // Target traffic is the target's business
+        assert_eq!(check(true, None, "t.example.com", true), SessionUse::Full);
+
+        assert_eq!(check(true, api, "evil.test", false), SessionUse::Revoked);
+        assert_eq!(check(true, None, "evil.test", false), SessionUse::Revoked);
+        assert_eq!(check(false, api, "evil.test", false), SessionUse::Hidden);
+        assert_eq!(check(false, None, "evil.test", false), SessionUse::Full);
+
+        // No `external_host`: no host rule applies
+        assert_eq!(
+            session_use(true, api, Some("anything.test"), None, None, false),
+            SessionUse::Full
+        );
+        assert_eq!(
+            session_use(true, api, Some("anything.test"), None, None, true),
+            SessionUse::WithoutAuth
+        );
     }
 
     #[test]

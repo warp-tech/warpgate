@@ -1037,7 +1037,7 @@ pub struct WarpgateConfig {
 /// Ignores anything that does not look like a bare hostname or at least a
 /// legacy host:port.
 fn bare_host_name(value: &str) -> Option<String> {
-    Some(value.parse::<Authority>().ok()?.host().to_owned())
+    Some(value.parse::<Authority>().ok()?.host().to_ascii_lowercase())
 }
 
 impl WarpgateConfig {
@@ -1067,7 +1067,7 @@ impl WarpgateConfig {
             None => emit_config_warning(format!(
                 "Your `external_host` config option is set to `{ext}`, which is not a hostname and will be ignored. {tip}"
             )),
-            Some(host) if host != ext => emit_config_warning(format!(
+            Some(host) if !host.eq_ignore_ascii_case(ext) => emit_config_warning(format!(
                 "Your `external_host` config option is set to `{ext}` - only `{host}` will be used. {tip}"
             )),
             Some(_) => {}
@@ -1108,6 +1108,10 @@ mod tests {
         );
         assert_eq!(
             name("warp.example.com:8888").as_deref(),
+            Some("warp.example.com")
+        );
+        assert_eq!(
+            name("Warp.Example.COM").as_deref(),
             Some("warp.example.com")
         );
         assert_eq!(name("https://warp.example.com:8888"), None);

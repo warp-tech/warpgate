@@ -430,7 +430,7 @@ impl Api {
         Ok(DeleteCredentialResponse::Deleted)
     }
 
-    // Path allowlisted in the MFA setup gate (`is_mfa_setup_path`)
+    // Path allowlisted in the MFA setup gate (`SurfacePath::MfaSetup`)
     #[oai(
         path = "/profile/credentials/otp",
         method = "post",

@@ -1,12 +1,9 @@
-use std::sync::LazyLock;
-
 use poem::error::ResponseError;
 use poem::http::header::HeaderValue;
 use poem::http::{HeaderName, Method, StatusCode};
 use poem::session::Session;
 use poem::web::Redirect;
 use poem::{IntoResponse, Request, Response};
-use regex::Regex;
 use thiserror::Error;
 use warpgate_common_http::auth::{
     AuthenticatedRequestContext, RequestAuthorization, SessionAuthorization,
@@ -15,6 +12,7 @@ use warpgate_common_http::ext::is_navigation_request;
 use warpgate_db_entities::Parameters::MfaEnforcement;
 
 use crate::common::SessionExt;
+use crate::path_matcher::path_match;
 
 pub static MFA_SETUP_REQUIRED_HEADER: HeaderName =
     HeaderName::from_static("x-warpgate-mfa-setup-required");
@@ -27,64 +25,39 @@ pub fn warpgate_surface_path(path: &str) -> Option<&str> {
         .or_else(|| path.strip_prefix("/_warpgate"))
 }
 
-/// Whether a request is allowed while MFA setup is pending.
-pub fn is_mfa_setup_path(method: &Method, path: &str) -> bool {
-    is_session_bootstrap_path(method, path)
-        || (*method == Method::POST
-            && warpgate_surface_path(path) == Some("/api/profile/credentials/otp"))
+// Different gating categories
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SurfacePath {
+    // URLs usable with the session on a target-bound host. Scripts of a
+    // host-bound target can send these requests and read the responses.
+    // These URLs are considered "safe"
+    Bootstrap,
+    // A user who's stuck setting up MFA can also access these
+    MfaSetup,
+    // Anything else
+    OtherWarpgate,
 }
 
-/// Whether a request may use the session outside the control plane host.
-/// Scripts of a host-bound target can send these requests, so no path here
-/// may modify the account.
-pub fn is_session_bootstrap_path(method: &Method, path: &str) -> bool {
-    #[allow(clippy::unwrap_used)]
-    static ALLOW_ANY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"^(?x)
-            (
-            |   / # root doc
-            |   /assets/.*
-            |   /api/auth/state
-            |   /api/sso/(logout|return)
-            )$",
-        )
-        .unwrap()
-    });
-    #[allow(clippy::unwrap_used)]
-    static ALLOW_GET: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"^(?x)(
-                /admin # admin doc
-            |   /api/(
-                    info
-                |   logo
-                |   sso/providers(/[^/]+/start)?
-                )
-            )$",
-        )
-        .unwrap()
-    });
-    #[allow(clippy::unwrap_used)]
-    static ALLOW_POST: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"^(?x)
-                /api/auth/(login|otp|logout)
-            $",
-        )
-        .unwrap()
-    });
-
-    let Some(path) = warpgate_surface_path(path) else {
-        return false;
-    };
-
-    ALLOW_ANY.is_match(path)
-        || match *method {
-            Method::GET => ALLOW_GET.is_match(path),
-            Method::POST => ALLOW_POST.is_match(path),
-            _ => false,
-        }
+impl SurfacePath {
+    /// None for a path that is proxied to a target
+    pub fn classify(method: &Method, path: &str) -> Option<Self> {
+        let path = warpgate_surface_path(path)?;
+        Some(match (method, path) {
+            (_, "" | "/" | "/api/auth/state" | "/api/sso/return") => Self::Bootstrap,
+            _ if path.starts_with("/assets/") => Self::Bootstrap,
+            (&Method::GET, "/admin" | "/api/info" | "/api/logo" | "/api/sso/providers") => {
+                Self::Bootstrap
+            }
+            (&Method::GET, _) if path_match("/api/sso/providers/*/start", path) => Self::Bootstrap,
+            (&Method::POST, "/api/auth/login" | "/api/auth/otp" | "/api/auth/logout") => {
+                Self::Bootstrap
+            }
+            (&Method::POST, "/api/profile/credentials/otp" | "/api/sso/logout/redirect") => {
+                Self::MfaSetup
+            }
+            _ => Self::OtherWarpgate,
+        })
+    }
 }
 
 #[derive(Debug, Error)]
@@ -127,10 +100,14 @@ impl ResponseError for MfaSetupRequiredError {
 
 pub async fn assert_mfa_setup_gate(
     actx: &AuthenticatedRequestContext,
+    surface: Option<SurfacePath>,
     req: &Request,
     session: &Session,
 ) -> poem::Result<()> {
-    if is_mfa_setup_path(req.method(), req.original_uri().path()) {
+    if matches!(
+        surface,
+        Some(SurfacePath::Bootstrap | SurfacePath::MfaSetup)
+    ) {
         return Ok(());
     }
 
@@ -177,7 +154,6 @@ mod tests {
             // Enrollment essentials
             (Method::GET, "/@warpgate/api/info", true),
             (Method::POST, "/_warpgate/api/auth/logout", true),
-            (Method::POST, "/@warpgate/api/sso/logout", true),
             (Method::GET, "/@warpgate/api/auth/state", true),
             (Method::DELETE, "/@warpgate/api/auth/state", true),
             (Method::POST, "/@warpgate/api/auth/login", true),
@@ -231,20 +207,31 @@ mod tests {
             (Method::POST, "/warpgate-target=x", false),
         ] {
             assert_eq!(
-                is_session_bootstrap_path(&method, path),
+                SurfacePath::classify(&method, path) == Some(SurfacePath::Bootstrap),
                 allowed,
                 "{method} {path}"
             );
-            assert_eq!(is_mfa_setup_path(&method, path), allowed, "{method} {path}");
         }
+        assert_eq!(
+            SurfacePath::classify(&Method::GET, "/@warpgate/api/targets"),
+            Some(SurfacePath::OtherWarpgate)
+        );
+        assert_eq!(
+            SurfacePath::classify(&Method::GET, "/some/target/path"),
+            None
+        );
 
-        // OTP enrollment passes the MFA gate, but not from a target's host
+        // OTP enrollment and SSO logout pass the MFA gate, but not from a
+        // target's host
         for path in [
             "/@warpgate/api/profile/credentials/otp",
             "/_warpgate/api/profile/credentials/otp",
+            "/@warpgate/api/sso/logout/redirect",
         ] {
-            assert!(is_mfa_setup_path(&Method::POST, path));
-            assert!(!is_session_bootstrap_path(&Method::POST, path));
+            assert_eq!(
+                SurfacePath::classify(&Method::POST, path),
+                Some(SurfacePath::MfaSetup)
+            );
         }
     }
 }

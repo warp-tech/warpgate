@@ -1,4 +1,5 @@
 import type { Info } from 'gateway/lib/api'
+import { postToExternalUrl } from './helpers'
 
 function isLocalhost(hostname: string): boolean {
     return hostname === 'localhost' || hostname.startsWith('127.')
@@ -28,4 +29,18 @@ export function onControlPlane(info: Info | undefined, url: URL): string {
         return url.href
     }
     return `${origin}${url.pathname}${url.search}${url.hash}`
+}
+
+/**
+ * A form POST, not a `fetch`. The provider's logout URL contains the ID token
+ * and must stay hidden from the page's scripts
+ */
+export function ssoLogout(
+    controlPlaneOrigin: string | undefined,
+    blocked?: () => void,
+): void {
+    postToExternalUrl(
+        `${controlPlaneOrigin ?? ''}/@warpgate/api/sso/logout/redirect`,
+        blocked,
+    )
 }

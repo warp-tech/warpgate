@@ -1,7 +1,9 @@
 <script lang="ts">
     import BannerModal from 'common/BannerModal.svelte'
-    import { controlPlaneOriginForRedirect } from 'common/controlPlane'
-    import { navigateToExternalUrl } from 'common/helpers'
+    import {
+        controlPlaneOriginForRedirect,
+        ssoLogout,
+    } from 'common/controlPlane'
     import { api } from 'gateway/lib/api'
     import { onMount } from 'svelte'
     import logo from '../../public/assets/favicon.svg'
@@ -80,7 +82,7 @@
 
     async function logout() {
         if (localLogoutDisabled) {
-            navigateToExternalUrl((await api.initiateSsoLogout()).url)
+            ssoLogout(controlPlane, goHome)
             return
         }
         await api.logout()

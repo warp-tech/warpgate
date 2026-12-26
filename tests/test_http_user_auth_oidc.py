@@ -583,6 +583,84 @@ class TestHTTPUserAuthOIDC:
         assert not needs_mfa_setup(sso_session)
         assert targets_status(sso_session) == 200
 
+    def test_sso_logout_from_a_target_host(
+        self,
+        echo_server_port,
+        processes: ProcessManager,
+    ):
+        wg_http_port = alloc_port()
+        oidc_port = processes.start_oidc_server(
+            wg_http_port,
+            redirect_uris=[
+                f"https://warpgate.acme.inc:{wg_http_port}/@warpgate/api/sso/return"
+            ],
+        )
+        wg = _start_wg_with_oidc(
+            processes, wg_http_port, oidc_port, external_host="warpgate.acme.inc"
+        )
+        wg_url = f"https://warpgate.acme.inc:{wg.http_port}"
+        target_url = f"https://target.warpgate.acme.inc:{wg.http_port}"
+
+        with _resolve_hosts_to_localhost(
+            "warpgate.acme.inc", "target.warpgate.acme.inc"
+        ):
+            with admin_client(wg_url) as api:
+                role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
+                target = _create_echo_target(
+                    api,
+                    echo_server_port,
+                    role.id,
+                    external_host="target.warpgate.acme.inc",
+                )
+                user = api.create_user(
+                    sdk.CreateUserRequest(username=f"user-{uuid4()}")
+                )
+                api.create_sso_credential(
+                    user.id,
+                    sdk.NewSsoCredential(
+                        email="sam.tailor@gmail.com",
+                        provider="test-oidc",
+                    ),
+                )
+                api.add_user_role(user.id, role.id)
+
+            session, resp = _do_oidc_login(wg_url, oidc_port)
+            assert resp.status_code in (302, 307), resp.text[:500]
+
+            def username():
+                info = session.get(f"{wg_url}/@warpgate/api/info").json()
+                return info["username"]
+
+            resp = session.get(
+                f"{target_url}/some/path?warpgate-target={target.name}",
+                allow_redirects=False,
+            )
+            assert resp.status_code // 100 == 2, resp.text
+
+            def post_logout(origin, site, host=wg_url):
+                return session.post(
+                    f"{host}/@warpgate/api/sso/logout/redirect",
+                    headers={"Origin": origin, "Sec-Fetch-Site": site},
+                )
+
+            # The target's host, where a script served by the target can read
+            # the answer. Then another site, then a page whose referrer policy
+            # hides its origin
+            for args in [
+                (target_url, "same-origin", target_url),
+                ("https://evil.example", "cross-site"),
+                ("null", "same-site"),
+            ]:
+                resp = post_logout(*args)
+                assert resp.status_code == 200, resp.text
+                assert "id_token_hint" not in resp.text
+                assert username() == user.username
+
+            resp = post_logout(target_url, "same-site")
+            assert resp.status_code == 200, resp.text
+            assert "id_token_hint=" in resp.text
+            assert username() is None
+
     @pytest.mark.parametrize(
         "credential, accepted",
         [
