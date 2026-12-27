@@ -330,6 +330,98 @@ def test_api_recording_index_locates_each_exchange(shared_wg, ticket_setup):
     assert sorted(urlparse(e["request_path"]).path for e in entries) == sorted(paths)
 
 
+@pytest.mark.asyncio
+async def test_api_recording_omits_sensitive_bodies(shared_wg, ticket_setup):
+    """Secrets, TokenRequests and TokenReviews record metadata only, never bodies."""
+    import aiohttp
+    from aiohttp import web
+
+    secret_marker = "super-secret-payload-value"
+    pod_marker = "visible-pod-payload"
+
+    async def upstream(req):
+        await req.read()
+        marker = pod_marker if req.path.endswith("/pods") else secret_marker
+        return web.json_response({"path": req.path, "marker": marker})
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", upstream)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = alloc_port()
+    await web.TCPSite(runner, "127.0.0.1", port).start()
+    try:
+        api, user, _ = ticket_setup
+        setup = api, user, create_target(api, port)
+        ticket = create_ticket(setup)
+        sensitive = [
+            ("POST", "/api/v1/namespaces/default/secrets", {"data": {"k": secret_marker}}),
+            ("GET", "/api/v1/namespaces/default/secrets/db-creds", None),
+            ("GET", "/api/v1/secrets", None),
+            ("POST", "/api/v1/namespaces/default/serviceaccounts/app/token", {"spec": {"token": secret_marker}}),
+            ("POST", "/apis/authentication.k8s.io/v1/tokenreviews", {"spec": {"token": secret_marker}}),
+        ]
+        control = ("GET", "/api/v1/namespaces/default/pods", None)
+        calls = sensitive + [control]
+
+        async with aiohttp.ClientSession(
+            headers={"Authorization": f"Bearer ticket-{ticket.secret}"}
+        ) as client:
+            for method, path, payload in calls:
+                async with client.request(
+                    method,
+                    f"https://localhost:{shared_wg.kubernetes_port}{path}",
+                    json=payload,
+                    ssl=False,
+                    timeout=aiohttp.ClientTimeout(total=10),
+                ) as resp:
+                    assert resp.status == 200, await resp.text()
+                    data = await resp.json()
+                    expected_marker = pod_marker if path.endswith("/pods") else secret_marker
+                    assert data["marker"] == expected_marker
+
+        (session,) = api.get_sessions(username=user.username).items
+        (recording,) = api.get_session_recordings(session.id)
+        url = f"https://localhost:{shared_wg.http_port}/@warpgate/admin/api/recordings/{recording.id}"
+
+        def get(file, **headers):
+            return requests.get(
+                f"{url}/{file}",
+                headers={"X-Warpgate-Token": "token-value", **headers},
+                verify=False,
+                timeout=10,
+            )
+
+        def index():
+            text = get("index").text
+            return text.count("\n") == len(calls) and [
+                json.loads(line) for line in text.splitlines()
+            ]
+
+        entries = poll(index)
+        assert entries, "index not written"
+
+        sensitive_paths = {path for _, path, _ in sensitive}
+        for entry in entries:
+            last = entry["offset"] + entry["length"] - 1
+            resp = get("data", Range=f"bytes={entry['offset']}-{last}")
+            assert resp.status_code == 206, resp.status_code
+            line = json.loads(resp.text)
+            path = urlparse(line["request_path"]).path
+            if path in sensitive_paths:
+                assert line["request_body"] == "", path
+                assert line["response_body"] == [], path
+            else:
+                decoded = json.loads(bytes(line["response_body"]).decode())
+                assert decoded["marker"] == pod_marker
+
+        full_data = get("data").text
+        assert secret_marker not in full_data
+        assert base64.b64encode(secret_marker.encode()).decode() not in full_data
+    finally:
+        await runner.cleanup()
+
+
 def test_kubectl_with_targetless_ticket_kubeconfig(shared_wg, ticket_setup, tmp_path):
     ticket = create_ticket(ticket_setup, number_of_uses=1)
     config = tmp_path / "warpgate-kubeconfig.yaml"

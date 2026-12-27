@@ -36,7 +36,7 @@ use crate::audit::{
 use crate::correlator::{
     KubernetesTargetSession, RequestCorrelator, SessionTarget, correlated_authorization,
 };
-use crate::recording::decode_response_body_for_recording;
+use crate::recording::{decode_response_body_for_recording, omits_recorded_bodies};
 use crate::server::UpstreamClientCache;
 use crate::server::auth::{
     KubernetesIdentity, authenticate_kubernetes_user, create_authenticated_client,
@@ -693,19 +693,26 @@ async fn _handle_normal_request_inner(
 
     session
         .record_api(&services.recordings, async |recorder| {
-            let body_for_recording = decode_response_body_for_recording(
-                response_headers.get(http::header::CONTENT_ENCODING),
-                &body_for_recording,
-                MAX_BUFFERED_RESPONSE_BYTES,
-            );
+            let (request_body, response_body) = if omits_recorded_bodies(api_path) {
+                (&[][..], bytes::Bytes::new())
+            } else {
+                (
+                    body_bytes.as_ref(),
+                    decode_response_body_for_recording(
+                        response_headers.get(http::header::CONTENT_ENCODING),
+                        &body_for_recording,
+                        MAX_BUFFERED_RESPONSE_BYTES,
+                    ),
+                )
+            };
             recorder
                 .record_response(
                     method,
                     full_url.as_ref(),
                     redacted_headers,
-                    &body_bytes,
+                    request_body,
                     status.as_u16(),
-                    &body_for_recording,
+                    &response_body,
                 )
                 .await
         })
