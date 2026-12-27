@@ -990,8 +990,21 @@ class ProcessManager:
         database_url=None,
         env=None,
         import_host_keys=True,
+        import_sso_from_config=False,
     ) -> WarpgateProcess:
         args = args or ["run", "--enable-admin-token"]
+
+        # SSO providers live in the database; the config section only seeds it
+        # on upgrade. Tests still describe them in the config's shape, and get
+        # them created through the API unless they ask for the upgrade itself.
+        sso_providers = []
+        if (
+            config_patch
+            and "sso_providers" in config_patch
+            and not import_sso_from_config
+        ):
+            config_patch = dict(config_patch)
+            sso_providers = config_patch.pop("sso_providers")
 
         if share_with:
             import yaml
@@ -1151,6 +1164,22 @@ class ProcessManager:
             with config_path.open("w") as f:
                 yaml.safe_dump(config, f)
 
+            if import_sso_from_config:
+                # Setup already ran every migration. Forgetting the one that
+                # imports the providers makes the start below an upgrade from
+                # a version that still read them from the config.
+                import sqlite3
+
+                assert not database_url, "the import rewind only knows SQLite"
+                db = sqlite3.connect(data_dir / "db" / "db.sqlite3")
+                [(version,)] = db.execute(
+                    "SELECT version FROM seaql_migrations WHERE version LIKE '%_sso_providers'"
+                ).fetchall()
+                db.execute("DELETE FROM seaql_migrations WHERE version = ?", (version,))
+                db.execute("DROP TABLE sso_providers")
+                db.commit()
+                db.close()
+
         log_path = None
         if stdout is None and stderr is None:
             log_path = self.ctx.tmpdir / f"wg-{uuid.uuid4()}.log"
@@ -1179,6 +1208,31 @@ class ProcessManager:
             socks_port,
         ):
             port_owners[port] = p
+        if sso_providers:
+            wait_port(http_port, for_process=p, recv=False)
+            for provider in sso_providers:
+                # The config file migration does the same to this older shape
+                provider = {**provider, "provider": dict(provider["provider"])}
+                for key in ("role_mappings", "admin_role_mappings"):
+                    mappings = provider["provider"].pop(key, None)
+                    if mappings is not None:
+                        provider[key] = {
+                            group: [roles] if isinstance(roles, str) else roles
+                            for group, roles in mappings.items()
+                        }
+                response = requests.post(
+                    f"https://127.0.0.1:{http_port}/@warpgate/admin/api/sso-providers",
+                    json={
+                        "return_url_domain": "external_host",
+                        "return_url_prefix": "@",
+                        "match_by": "email",
+                        **provider,
+                        "skip_verification": True,
+                    },
+                    headers={"X-Warpgate-Token": "token-value"},
+                    verify=False,
+                )
+                assert response.status_code == 201, response.text
         return WarpgateProcess(
             process=p,
             config_path=config_path,

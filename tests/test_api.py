@@ -94,6 +94,31 @@ def make_limited_admin_role_payload(**overrides):
     }
 
 
+def _sso_provider_config(name):
+    return sdk.SsoProviderConfig(
+        **_sso_provider_request(name).model_dump(exclude={"skip_verification"})
+    )
+
+
+def _sso_provider_request(name):
+    return sdk.SsoProviderRequest(
+        name=name,
+        provider=sdk.SsoProviderSettings(
+            sdk.SsoProviderSettingsCustomProviderConfig(
+                type="custom",
+                client_id="warpgate",
+                client_secret="secret",
+                issuer_url="https://idp.invalid",
+                scopes=["email"],
+            )
+        ),
+        return_url_domain=sdk.SsoReturnUrlDomainPreference.EXTERNAL_HOST,
+        return_url_prefix=sdk.SsoProviderReturnUrlPrefix.AT,
+        match_by=sdk.SsoMatchBy.EMAIL,
+        skip_verification=True,
+    )
+
+
 ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     AdminApiTestCase(
         id="get_sessions",
@@ -756,6 +781,53 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={204},
     ),
     AdminApiTestCase(
+        id="get_sso_providers",
+        permission="config_edit",
+        call=lambda api, r: api.get_sso_providers_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="create_sso_provider",
+        permission="config_edit",
+        call=lambda api, r: api.create_sso_provider_with_http_info(
+            _sso_provider_request(f"sso-{uuid4()}"),
+        ),
+        expected_statuses={201},
+    ),
+    AdminApiTestCase(
+        id="test_sso_provider",
+        permission="config_edit",
+        call=lambda api, r: api.test_sso_provider_with_http_info(
+            _sso_provider_config("x"),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="preview_sso_provider_urls",
+        permission="config_edit",
+        call=lambda api, r: api.preview_sso_provider_urls_with_http_info(
+            _sso_provider_config("x"),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="get_sso_provider_config",
+        permission="config_edit",
+        call=lambda api, r: api.get_sso_provider_config_with_http_info(
+            r["sso_provider_id"]
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="update_sso_provider",
+        permission="config_edit",
+        call=lambda api, r: api.update_sso_provider_with_http_info(
+            r["sso_provider_id"],
+            _sso_provider_request(r["sso_provider_name"]),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
         id="get_ldap_servers",
         permission="config_edit",
         call=lambda api, r: api.get_ldap_servers_with_http_info(),
@@ -1043,6 +1115,14 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={204},
     ),
     AdminApiTestCase(
+        id="delete_sso_provider",
+        permission="config_edit",
+        call=lambda api, r: api.delete_sso_provider_with_http_info(
+            r["sso_provider_id"]
+        ),
+        expected_statuses={204},
+    ),
+    AdminApiTestCase(
         id="delete_ldap_server",
         permission="config_edit",
         call=lambda api, r: api.delete_ldap_server_with_http_info(r["ldap_server_id"]),
@@ -1271,6 +1351,9 @@ def api_test_resources(
         )
     )
     resources["ldap_server_id"] = ldap.id
+    sso_provider = ac.create_sso_provider(_sso_provider_request(f"sso-{uuid4()}"))
+    resources["sso_provider_id"] = sso_provider.id
+    resources["sso_provider_name"] = sso_provider.name
 
     return resources
 
