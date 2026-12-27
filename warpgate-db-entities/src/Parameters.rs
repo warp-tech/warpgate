@@ -176,9 +176,9 @@ impl Default for RecordingsStorageConfig {
     }
 }
 
-/// The config-file settings that have since moved into the parameters row,
+/// The config-file settings that have since moved into the database,
 /// published by the process before migrations run so that the migrations can
-/// copy them into the row.
+/// copy them over.
 #[derive(Default)]
 pub struct ConfigMigrationValues {
     pub recordings_enable: bool,
@@ -187,6 +187,7 @@ pub struct ConfigMigrationValues {
     pub ssh_inactivity_timeout: Option<std::time::Duration>,
     pub ssh_keepalive_interval: Option<std::time::Duration>,
     pub ssh_target_handshake_timeout: Option<std::time::Duration>,
+    pub sso_providers: Vec<warpgate_common::SsoProviderConfig>,
 }
 
 impl ConfigMigrationValues {
@@ -199,6 +200,7 @@ impl ConfigMigrationValues {
             ssh_inactivity_timeout: config.store.ssh.inactivity_timeout,
             ssh_keepalive_interval: config.store.ssh.keepalive_interval,
             ssh_target_handshake_timeout: config.store.ssh.target_handshake_timeout,
+            sso_providers: config.store.sso_providers.clone(),
         }
     }
 }

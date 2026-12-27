@@ -10,7 +10,9 @@ use warpgate_common::{
     SshHostKeyKind, StoredSecrets, TargetOptions, WarpgateError, emit_runtime_warning,
 };
 use warpgate_db_entities::Parameters::RecordingsStorageConfig;
-use warpgate_db_entities::{Parameters, SecretBackend, SshClientKey, Target, begin_write};
+use warpgate_db_entities::{
+    Parameters, SecretBackend, SshClientKey, SsoProvider, Target, begin_write,
+};
 
 use crate::cluster::alive_nodes;
 
@@ -201,6 +203,12 @@ async fn probe_undecryptable(db: &DatabaseConnection) -> Result<Vec<String>, War
         }
     }
 
+    for provider in SsoProvider::Entity::find().all(db).await? {
+        if !provider.config.clone().all_decryptable() {
+            undecryptable.push(format!("SSO provider `{}`", provider.name));
+        }
+    }
+
     let parameters = Parameters::Entity::get(db).await?;
     for kind in SshHostKeyKind::ALL {
         if parameters.ssh_host_key(kind).reveal().is_err() {
@@ -314,6 +322,20 @@ async fn rewrite_all(db: &DatabaseConnection) -> Result<usize, WarpgateError> {
             let mut model: SecretBackend::ActiveModel = backend.into();
             model.auth = Set(auth);
             rewritten += update_unless_deleted(model.update(db).await)?;
+        }
+    }
+
+    for id in row_ids::<SsoProvider::Entity>(db, SsoProvider::Column::Id).await? {
+        let Some((txn, provider)) = lock_row::<SsoProvider::Entity>(db, id).await? else {
+            continue;
+        };
+        let mut config = provider.config.clone();
+        if matches!(config.reencrypt_all(), Ok(true)) {
+            let mut model: SsoProvider::ActiveModel = provider.into();
+            model.config = Set(config);
+            model.update(&txn).await?;
+            txn.commit().await?;
+            rewritten += 1;
         }
     }
 

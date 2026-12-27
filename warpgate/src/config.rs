@@ -165,6 +165,16 @@ fn check_and_migrate_config(store: &mut yaml_serde::Value) {
                 "The `recordings` config section is deprecated. Its values have been imported into the database, you can remove this section from the file.".to_owned()
             );
         }
+
+        if store
+            .get("sso_providers")
+            .and_then(Value::as_sequence)
+            .is_some_and(|providers| !providers.is_empty())
+        {
+            emit_config_warning(
+                "The SSO provider config has been imported into the database and are editable in the UI. You can remove the `sso_providers` config section.".to_owned()
+            );
+        }
     }
 }
 

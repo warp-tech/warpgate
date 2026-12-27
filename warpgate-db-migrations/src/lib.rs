@@ -118,6 +118,7 @@ mod m00110_ssh_post_quantum_client_key;
 mod m00111_post_quantum_services;
 mod m00112_ssh_timeouts;
 mod m00113_user_role_sso_groups;
+mod m00114_sso_providers;
 
 pub(crate) mod helpers;
 
@@ -240,6 +241,7 @@ impl MigratorTrait for Migrator {
             Box::new(m00111_post_quantum_services::Migration),
             Box::new(m00112_ssh_timeouts::Migration),
             Box::new(m00113_user_role_sso_groups::Migration),
+            Box::new(m00114_sso_providers::Migration),
         ]
     }
 }
