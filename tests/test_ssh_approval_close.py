@@ -1,5 +1,6 @@
 from pathlib import Path
 import base64
+import contextlib
 import json
 import os
 import socket
@@ -407,6 +408,69 @@ class Test:
         finally:
             transport.close()
 
+    def test_input_past_the_limit_waits_for_approval(
+        self,
+        processes: ProcessManager,
+        wg_c_ed25519_pubkey: Path,
+        shared_wg: WarpgateProcess,
+    ):
+        # Input that arrives before the target connects stays in memory. Past
+        # the limit the client has to wait, and no input is lost
+        url, user, target = _held_ssh_target(processes, wg_c_ed25519_pubkey, shared_wg)
+        total = 40 << 20
+        with _held_transport(shared_wg, user, target) as transport:
+            for port in range(20000, 20100):
+                transport.request_port_forward("127.0.0.1", port)
+            channel = transport.open_session()
+            channel.exec_command("wc -c")
+            sender, sent = _send_in_background(channel, total)
+
+            with admin_client(url) as api:
+                approval = wait_for_pending_approval(api, target.name, user.username)
+                assert 8 << 20 <= _wait_until_stalled(sent) <= 32 << 20
+                assert transport.is_active()
+                api.approve_session(
+                    approval.id,
+                    sdk.ApproveSessionRequest(
+                        scope=sdk.ApprovalScope.ONCE, target=approval.target
+                    ),
+                )
+
+            sender.join(timeout=120)
+            assert not sender.is_alive(), "the input stayed held after the approval"
+            channel.settimeout(30)
+            output = b""
+            while chunk := channel.recv(100):
+                output += chunk
+            assert int(output.strip()) == total
+
+    def test_a_session_held_at_the_input_limit_can_be_closed(
+        self,
+        processes: ProcessManager,
+        wg_c_ed25519_pubkey: Path,
+        shared_wg: WarpgateProcess,
+    ):
+        # The SSH server does not read from a held client. Only Warpgate's
+        # side can end the wait
+        url, user, target = _held_ssh_target(processes, wg_c_ed25519_pubkey, shared_wg)
+        with _held_transport(shared_wg, user, target) as transport:
+            channel = transport.open_session()
+            channel.exec_command("cat > /dev/null")
+            _, sent = _send_in_background(channel, 40 << 20)
+
+            with admin_client(url) as api:
+                approval = wait_for_pending_approval(api, target.name, user.username)
+                _wait_until_stalled(sent)
+                api.reject_session(
+                    approval.id, sdk.RejectSessionRequest(target=approval.target)
+                )
+
+            for _ in range(40):
+                if not transport.is_active():
+                    break
+                time.sleep(0.25)
+            assert not transport.is_active(), "the held session outlived its rejection"
+
     def test_a_held_session_outlives_the_inactivity_timeout(
         self,
         processes: ProcessManager,
@@ -463,6 +527,51 @@ class Test:
 
         _assert_request_disappears(url, user, target)
         assert client.wait(timeout=10) != 0
+
+
+@contextlib.contextmanager
+def _held_transport(wg, user, target):
+    transport = paramiko.Transport(("localhost", wg.ssh_port))
+    try:
+        transport.connect(
+            username=f"{user.username}#{target.name}",
+            pkey=paramiko.Ed25519Key.from_private_key_file("ssh-keys/id_ed25519"),
+        )
+        yield transport
+    finally:
+        transport.close()
+
+
+def _send_in_background(channel, total):
+    """Returns the sending thread and a one-item list with the bytes sent."""
+    sent = [0]
+
+    def send():
+        chunk = os.urandom(1 << 20)
+        try:
+            while sent[0] < total:
+                channel.sendall(chunk)
+                sent[0] += len(chunk)
+            channel.shutdown_write()
+        except (OSError, EOFError, paramiko.SSHException):
+            pass
+
+    sender = threading.Thread(target=send, daemon=True)
+    sender.start()
+    return sender, sent
+
+
+def _wait_until_stalled(sent):
+    """The byte count at which sending stopped for three seconds."""
+    last, since = sent[0], time.monotonic()
+    deadline = since + 60
+    while time.monotonic() < deadline:
+        time.sleep(0.25)
+        if sent[0] != last:
+            last, since = sent[0], time.monotonic()
+        elif last and time.monotonic() - since > 3:
+            return last
+    raise AssertionError("the client was never made to wait")
 
 
 def _held_ssh_target(processes, wg_c_ed25519_pubkey, shared_wg, require_approval=True):

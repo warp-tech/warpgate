@@ -3,6 +3,7 @@ mod channel_direct_tcpip;
 mod channel_session;
 mod error;
 mod handler;
+mod pending;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,6 +17,7 @@ pub use error::SshClientError;
 use futures::future::BoxFuture;
 use futures::{FutureExt, pin_mut};
 use handler::ClientHandler;
+use pending::{PendingRequest, PendingRequests, RemoteForward};
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKey};
 use russh::{MethodKind, Preferred, Sig, kex, mac};
@@ -301,7 +303,7 @@ enum ChannelOpen {
     DirectStreamlocal(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum RCCommand {
     Connect(Vec<TargetSSHOptions>),
     /// Connects as far as the last hop's host key, reports it and stops before
@@ -313,6 +315,10 @@ pub enum RCCommand {
         requested_by: String,
     },
     Channel(Uuid, ChannelOperation),
+    /// Channel data from a sender that sends nothing more until the ack is
+    /// answered or dropped. The ack stays unanswered while more data waits
+    /// for the target connection than may be held
+    ChannelInput(Uuid, ChannelOperation, oneshot::Sender<()>),
     ForwardTCPIP(String, u32),
     CancelTCPIPForward(String, u32),
     StreamlocalForward(String),
@@ -359,9 +365,7 @@ pub struct RemoteClient {
     tx: Sender<RCEvent>,
     session: Option<Arc<Handle<ClientHandler>>>,
     channel_pipes: Arc<Mutex<HashMap<Uuid, UnboundedSender<ChannelOperation>>>>,
-    pending_ops: Vec<(Uuid, ChannelOperation)>,
-    pending_forwards: Vec<(String, u32)>,
-    pending_streamlocal_forwards: Vec<String>,
+    pending: PendingRequests,
     forward_requests: UnboundedSender<ForwardRequest>,
     state: RCState,
     abort_rx: UnboundedReceiver<()>,
@@ -392,9 +396,7 @@ impl RemoteClient {
             tx: event_tx,
             session: None,
             channel_pipes: Arc::new(Mutex::new(HashMap::new())),
-            pending_ops: vec![],
-            pending_forwards: vec![],
-            pending_streamlocal_forwards: vec![],
+            pending: PendingRequests::default(),
             forward_requests,
             state: RCState::NotInitialized,
             inner_event_rx,
@@ -437,11 +439,12 @@ impl RemoteClient {
 
     async fn set_disconnected(&mut self) {
         self.session = None;
-        for (id, op) in self.pending_ops.drain(..) {
-            if matches!(op, ChannelOperation::OpenShell) {
-                let _ = self.tx.try_send(RCEvent::Close(id));
-            }
-            if let ChannelOperation::OpenDirectTCPIP { .. } = op {
+        for request in self.pending.take() {
+            if let PendingRequest::Channel(
+                id,
+                ChannelOperation::OpenShell | ChannelOperation::OpenDirectTCPIP(_),
+            ) = request
+            {
                 let _ = self.tx.try_send(RCEvent::Close(id));
             }
         }
@@ -477,10 +480,12 @@ impl RemoteClient {
         channel_id: Uuid,
         op: ChannelOperation,
         reply: &mut Option<RCCommandReply>,
+        input_ack: Option<oneshot::Sender<()>>,
     ) -> Result<(), SshClientError> {
         if self.state != RCState::Connected {
-            self.pending_ops.push((channel_id, op));
-            return Ok(());
+            return self
+                .pending
+                .push(PendingRequest::Channel(channel_id, op), input_ack);
         }
 
         match op {
@@ -554,6 +559,11 @@ impl RemoteClient {
         match event {
             InnerEvent::RCCommand(cmd, mut reply) => {
                 let result = self.handle_command(cmd, &mut reply).await;
+                // The request is lost, and the target would get the later
+                // ones without it
+                if matches!(result, Err(SshClientError::PendingLimitExceeded)) {
+                    return result;
+                }
                 let brk = matches!(result, Ok(true));
                 if let Some(reply) = reply {
                     let _ = reply.send(result.map(|_| ()));
@@ -666,16 +676,19 @@ impl RemoteClient {
                 });
             }
             RCCommand::Channel(ch, op) => {
-                self.apply_channel_op(ch, op, reply).await?;
+                self.apply_channel_op(ch, op, reply, None).await?;
+            }
+            RCCommand::ChannelInput(ch, op, ack) => {
+                self.apply_channel_op(ch, op, reply, Some(ack)).await?;
             }
             RCCommand::ForwardTCPIP(address, port) => {
-                self.tcpip_forward(address, port, reply);
+                self.tcpip_forward(address, port, reply)?;
             }
             RCCommand::CancelTCPIPForward(address, port) => {
                 self.cancel_tcpip_forward(address, port, reply);
             }
             RCCommand::StreamlocalForward(socket_path) => {
-                self.streamlocal_forward(socket_path, reply);
+                self.streamlocal_forward(socket_path, reply)?;
             }
             RCCommand::CancelStreamlocalForward(socket_path) => {
                 self.cancel_streamlocal_forward(socket_path, reply);
@@ -741,19 +754,18 @@ impl RemoteClient {
 
         self.set_state(RCState::Connected).await?;
 
-        let ops = std::mem::take(&mut self.pending_ops);
-        for (id, op) in ops {
-            self.apply_channel_op(id, op, &mut None).await?;
-        }
-
-        let forwards = std::mem::take(&mut self.pending_forwards);
-        for (address, port) in forwards {
-            self.tcpip_forward(address, port, &mut None);
-        }
-
-        let forwards = std::mem::take(&mut self.pending_streamlocal_forwards);
-        for socket_path in forwards {
-            self.streamlocal_forward(socket_path, &mut None);
+        for request in self.pending.take() {
+            match request {
+                PendingRequest::Channel(id, op) => {
+                    self.apply_channel_op(id, op, &mut None, None).await?;
+                }
+                PendingRequest::Forward(RemoteForward::Tcpip(address, port)) => {
+                    self.tcpip_forward(address, port, &mut None)?;
+                }
+                PendingRequest::Forward(RemoteForward::Streamlocal(socket_path)) => {
+                    self.streamlocal_forward(socket_path, &mut None)?;
+                }
+            }
         }
         Ok(())
     }
@@ -1410,15 +1422,23 @@ impl RemoteClient {
         let _ = self.forward_requests.send((request.boxed(), reply.take()));
     }
 
-    fn tcpip_forward(&mut self, address: String, port: u32, reply: &mut Option<RCCommandReply>) {
+    fn tcpip_forward(
+        &mut self,
+        address: String,
+        port: u32,
+        reply: &mut Option<RCCommandReply>,
+    ) -> Result<(), SshClientError> {
         if let Some(session) = self.session.clone() {
             self.queue_forward_request(
                 async move { session.tcpip_forward(address, port).await.map(drop) },
                 reply,
             );
-        } else {
-            self.pending_forwards.push((address, port));
+            return Ok(());
         }
+        self.pending.push(
+            PendingRequest::Forward(RemoteForward::Tcpip(address, port)),
+            None,
+        )
     }
 
     fn cancel_tcpip_forward(
@@ -1433,20 +1453,27 @@ impl RemoteClient {
                 reply,
             );
         } else {
-            self.pending_forwards
-                .retain(|x| x.0 != address || x.1 != port);
+            self.pending
+                .cancel_forward(&RemoteForward::Tcpip(address, port));
         }
     }
 
-    fn streamlocal_forward(&mut self, socket_path: String, reply: &mut Option<RCCommandReply>) {
+    fn streamlocal_forward(
+        &mut self,
+        socket_path: String,
+        reply: &mut Option<RCCommandReply>,
+    ) -> Result<(), SshClientError> {
         if let Some(session) = self.session.clone() {
             self.queue_forward_request(
                 async move { session.streamlocal_forward(socket_path).await },
                 reply,
             );
-        } else {
-            self.pending_streamlocal_forwards.push(socket_path);
+            return Ok(());
         }
+        self.pending.push(
+            PendingRequest::Forward(RemoteForward::Streamlocal(socket_path)),
+            None,
+        )
     }
 
     fn cancel_streamlocal_forward(
@@ -1460,8 +1487,8 @@ impl RemoteClient {
                 reply,
             );
         } else {
-            self.pending_streamlocal_forwards
-                .retain(|x| x != &socket_path);
+            self.pending
+                .cancel_forward(&RemoteForward::Streamlocal(socket_path));
         }
     }
 

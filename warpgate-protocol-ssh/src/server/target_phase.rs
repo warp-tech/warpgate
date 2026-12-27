@@ -205,6 +205,16 @@ impl TargetPhase {
         )
     }
 
+    pub const fn is_connected(&self) -> bool {
+        matches!(
+            self.0,
+            State::Stamped {
+                link: Link::Connected,
+                ..
+            }
+        )
+    }
+
     /// The target client was told to connect and has not disconnected
     pub const fn has_connection(&self) -> bool {
         matches!(

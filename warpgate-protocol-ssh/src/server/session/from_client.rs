@@ -219,14 +219,12 @@ impl ServerSession {
                 let _ = reply.send(self.authenticate(&username, attempt).await);
             }
 
-            ServerHandlerEvent::Data(channel, data, reply) => {
-                self._data(channel, data).await?;
-                let _ = reply.send(());
+            ServerHandlerEvent::Data(channel, data, ack) => {
+                self._data(channel, data, ack).await?;
             }
 
-            ServerHandlerEvent::ExtendedData(channel, data, code, reply) => {
-                self._extended_data(channel, code, data)?;
-                let _ = reply.send(());
+            ServerHandlerEvent::ExtendedData(channel, data, code, ack) => {
+                self._extended_data(channel, code, data, ack)?;
             }
 
             ServerHandlerEvent::ChannelClose(channel, reply) => {
@@ -608,7 +606,13 @@ impl ServerSession {
         ))
     }
 
-    async fn _data(&mut self, server_channel_id: ServerChannelId, data: Bytes) -> Result<()> {
+    /// Dropping `ack` acknowledges the data
+    async fn _data(
+        &mut self,
+        server_channel_id: ServerChannelId,
+        data: Bytes,
+        ack: oneshot::Sender<()>,
+    ) -> Result<()> {
         let channel_id = self.map_channel(server_channel_id)?;
         debug!(channel=%server_channel_id.0, ?data, "Data");
         let has_pty = self.channels.get(&channel_id).is_some_and(Channel::has_pty);
@@ -655,7 +659,7 @@ impl ServerSession {
             return self.fail_on_recording_error(error).await;
         }
 
-        let _ = self.send_command(RCCommand::Channel(channel_id, ChannelOperation::Data(data)));
+        self.forward_input(channel_id, ChannelOperation::Data(data), ack);
         Ok(())
     }
 
@@ -664,14 +668,36 @@ impl ServerSession {
         server_channel_id: ServerChannelId,
         code: u32,
         data: Bytes,
+        ack: oneshot::Sender<()>,
     ) -> Result<()> {
         let channel_id = self.map_channel(server_channel_id)?;
         debug!(channel=%server_channel_id.0, ?data, "Data");
-        let _ = self.send_command(RCCommand::Channel(
+        self.forward_input(
             channel_id,
             ChannelOperation::ExtendedData { ext: code, data },
-        ));
+            ack,
+        );
         Ok(())
+    }
+
+    // TODO replace with reading russh Channel that has its own read backpressure
+    /// Before the target connects, the target client gets `ack` and keeps
+    /// it while it cannot take more input. Once connected, the session
+    /// drops `ack` itself. The SSH server neither reads nor writes for this
+    /// client while `ack` is unanswered. The target client can block until
+    /// the server writes its output
+    fn forward_input(
+        &self,
+        channel_id: Uuid,
+        operation: ChannelOperation,
+        ack: oneshot::Sender<()>,
+    ) {
+        let command = if self.target.is_connected() {
+            RCCommand::Channel(channel_id, operation)
+        } else {
+            RCCommand::ChannelInput(channel_id, operation, ack)
+        };
+        let _ = self.send_command(command);
     }
 
     async fn _tcpip_forward(&mut self, address: String, port: u32, reply: oneshot::Sender<bool>) {

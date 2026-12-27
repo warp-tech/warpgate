@@ -6,6 +6,8 @@ use super::ConnectionError;
 pub enum SshClientError {
     #[error("mpsc error")]
     MpscError,
+    #[error("the client sent more than can be held until the target connects")]
+    PendingLimitExceeded,
     #[error("russh error: {0}")]
     Russh(#[from] russh::Error),
     #[error(transparent)]
@@ -18,6 +20,9 @@ impl UserFacingReason for SshClientError {
     fn user_facing_reason(&self) -> String {
         match self {
             Self::MpscError => "Internal connection error".into(),
+            Self::PendingLimitExceeded => {
+                "Too much data was sent before the target connected".into()
+            }
             Self::Russh(_) => "SSH protocol error".into(),
             Self::Connection(e) => e.user_facing_reason(),
             Self::Warpgate(e) => e.user_facing_reason(),
