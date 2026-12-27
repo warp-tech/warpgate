@@ -1,6 +1,8 @@
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{
+    ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+};
 use warpgate_common::{PostQuantumService, SsoProviderConfig, WarpgateError};
-use warpgate_db_entities::SsoProvider;
+use warpgate_db_entities::{SsoCredential, SsoProvider};
 use warpgate_sso::SsoClient;
 
 use crate::Services;
@@ -36,13 +38,32 @@ pub async fn client(
         return Ok(None);
     };
     let config = provider.config;
-    let client = SsoClient::new(
-        &config,
+    let client = client_for(services, &config).await?;
+    Ok(Some((config, client)))
+}
+
+pub async fn client_for(
+    services: &Services,
+    config: &SsoProviderConfig,
+) -> Result<SsoClient, WarpgateError> {
+    SsoClient::new(
+        config,
         &*services.secret_backends,
         services
             .service_crypto_level(PostQuantumService::Sso)
             .await?,
     )
-    .await?;
-    Ok(Some((config, client)))
+    .await
+}
+
+/// Number of SSO credentials for `provider`. Deleting the provider leaves
+/// them unusable
+pub async fn credential_count(
+    db: &DatabaseConnection,
+    provider: &str,
+) -> Result<u64, WarpgateError> {
+    Ok(SsoCredential::Entity::find()
+        .filter(SsoCredential::Column::Provider.eq(provider))
+        .count(db)
+        .await?)
 }

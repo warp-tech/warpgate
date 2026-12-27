@@ -257,6 +257,10 @@ impl MaybeSecretRef {
         matches!(self, Self::Inline(_))
     }
 
+    pub fn is_blank(&self) -> bool {
+        self.as_inline().is_some_and(StoredSecret::is_blank)
+    }
+
     pub const fn as_inline(&self) -> Option<&StoredSecret> {
         match self {
             Self::Inline(v) => Some(v),

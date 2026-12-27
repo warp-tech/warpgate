@@ -35,6 +35,7 @@ pub mod sessions_list;
 mod ssh_connection_test;
 mod ssh_keys;
 mod sso_credentials;
+mod sso_providers;
 mod target_groups;
 mod targets;
 pub mod ticket_request_details;
@@ -94,6 +95,6 @@ pub fn get() -> impl OpenApi {
             certificate_credentials::ListApi,
             certificate_credentials::DetailApi,
         ),
-        (secret_backends::Api, gitops::Api),
+        (secret_backends::Api, gitops::Api, sso_providers::Api),
     )
 }

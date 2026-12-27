@@ -465,7 +465,7 @@ impl DatabaseConfigProvider {
 
 /// Role names in SSO mappings ignore case on every database. A MySQL
 /// collation would ignore it in a query while Postgres and SQLite would not
-fn role_key(name: &str) -> String {
+pub fn role_key(name: &str) -> String {
     name.to_lowercase()
 }
 

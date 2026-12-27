@@ -7,7 +7,7 @@ use warpgate_common::{TargetId, UserId};
 mod db;
 mod sso_user;
 
-pub use db::DatabaseConfigProvider;
+pub use db::{DatabaseConfigProvider, role_key};
 use enum_dispatch::enum_dispatch;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 pub use sso_user::resolve_and_map_sso_user;

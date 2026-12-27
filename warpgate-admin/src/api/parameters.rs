@@ -78,8 +78,11 @@ fn merge_secret(
     mut incoming: RecordingsStorageConfig,
     current: &RecordingsStorageConfig,
 ) -> Result<RecordingsStorageConfig, WarpgateError> {
-    let is_blank = |secret: &&mut _| StoredSecret::stored_value(secret).is_empty();
-    if !incoming.stored_secrets_mut().iter().any(is_blank) {
+    if !incoming
+        .stored_secrets_mut()
+        .iter()
+        .any(|secret| secret.is_blank())
+    {
         return Ok(incoming);
     }
     if secret_destination(&incoming) != secret_destination(current) {
@@ -94,7 +97,7 @@ fn merge_secret(
         .into_iter()
         .zip(current.stored_secrets_mut())
     {
-        if secret.stored_value().is_empty() {
+        if secret.is_blank() {
             *secret = stored.clone();
         }
     }
@@ -106,10 +109,7 @@ fn merge_secret(
 /// sent to a different host.
 fn merge_git_password(mut incoming: GitopsSource, current: Option<&GitopsSource>) -> GitopsSource {
     if let GitopsSource::Git(git) = &mut incoming
-        && git
-            .password
-            .inline_mut()
-            .is_some_and(|p| p.stored_value().is_empty())
+        && git.password.is_blank()
         && let Some(GitopsSource::Git(current)) = current
         && current.url == git.url
     {
@@ -270,7 +270,7 @@ impl ParameterValues {
             recordings_storage: parameters.recordings_storage_config()?,
             gitops_git_password_set: matches!(
                 &parameters.gitops_source,
-                Some(GitopsSource::Git(git)) if git.password.as_inline().is_some_and(|p| !p.stored_value().is_empty())
+                Some(GitopsSource::Git(git)) if git.password.as_inline().is_some_and(|p| !p.is_blank())
             ),
             gitops_source: parameters.gitops_source.clone(),
             gitops_sync_interval_seconds: parameters.gitops_sync_interval_seconds,

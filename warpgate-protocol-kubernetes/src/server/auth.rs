@@ -376,14 +376,8 @@ async fn authenticate(
                 continue;
             }
 
-            let client = match warpgate_sso::SsoClient::new(
-                provider_config,
-                &*services.secret_backends,
-                services
-                    .service_crypto_level(PostQuantumService::Sso)
-                    .await?,
-            )
-            .await
+            let client = match warpgate_core::sso_providers::client_for(services, provider_config)
+                .await
             {
                 Ok(c) => c,
                 Err(e) => {
