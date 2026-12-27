@@ -5,9 +5,7 @@ use sea_orm::{DatabaseConnection, EntityTrait};
 use tracing::info;
 use uuid::Uuid;
 use warpgate_admin::api::cluster_proxy::{Owner, forward_websocket};
-use warpgate_common::{
-    Protocol, TargetId, TargetOptions, UserId, UserSessionId, WarpgateConfig, WarpgateError,
-};
+use warpgate_common::{Protocol, TargetId, TargetOptions, UserId, UserSessionId, WarpgateError};
 use warpgate_common_http::auth::{
     AuthenticatedRequestContext, FullUserAuthorization, web_reauth_required,
 };
@@ -54,15 +52,19 @@ pub fn audit_own_credential(
     .emit();
 }
 
-pub fn local_logout_disabled(session: &Session, config: &WarpgateConfig) -> bool {
-    session.get_sso_login_state().is_some_and(|state| {
-        state.supports_single_logout
-            && config
-                .store
-                .sso_providers
-                .iter()
-                .any(|p| p.name == state.provider && p.disable_local_logout)
-    })
+pub async fn local_logout_disabled(
+    session: &Session,
+    db: &DatabaseConnection,
+) -> Result<bool, WarpgateError> {
+    let Some(state) = session.get_sso_login_state() else {
+        return Ok(false);
+    };
+    if !state.supports_single_logout {
+        return Ok(false);
+    }
+    Ok(warpgate_core::sso_providers::find(db, &state.provider)
+        .await?
+        .is_some_and(|provider| provider.config.disable_local_logout))
 }
 
 pub fn logout(session: &Session, session_middleware: &mut SessionStore) {

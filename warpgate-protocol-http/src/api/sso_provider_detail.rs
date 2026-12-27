@@ -6,10 +6,10 @@ use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
-use warpgate_common::{PostQuantumService, WarpgateError};
+use warpgate_common::{SsoReturnUrlDomainPreference, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
-use warpgate_common_http::ext::construct_external_url;
-use warpgate_sso::{SsoClient, SsoLoginRequest, SsoReturnUrlDomainPreference};
+use warpgate_common_http::ext::{construct_external_url, sso_return_url};
+use warpgate_sso::SsoLoginRequest;
 
 use crate::common::host_is_subdomain_of_or_equal;
 
@@ -63,15 +63,20 @@ impl Api {
         name: Path<String>,
         next: Query<Option<String>>,
     ) -> Result<StartSsoResponse, WarpgateError> {
-        let config = ctx.services().config.lock().await;
-
         let name = name.0;
 
-        let Some(provider_config) = config.store.sso_providers.iter().find(|p| p.name == *name)
+        let Some((provider_config, client)) =
+            warpgate_core::sso_providers::client(ctx.services(), &name).await?
         else {
             warn!(provider = %name, "SSO login requested for a provider that is not configured");
             return Ok(StartSsoResponse::NotFound);
         };
+        if !provider_config.enabled {
+            warn!(provider = %name, "SSO login requested for a disabled provider");
+            return Ok(StartSsoResponse::NotFound);
+        }
+
+        let config = ctx.services().config.lock().await;
 
         if matches!(
             provider_config.return_url_domain,
@@ -89,20 +94,7 @@ impl Api {
             return Ok(StartSsoResponse::IncompatibleSsoDomain);
         }
 
-        let mut return_url = construct_external_url(
-            match provider_config.return_url_domain {
-                // Let `construct_external_url` fall back to config file
-                SsoReturnUrlDomainPreference::ExternalHost => None,
-                SsoReturnUrlDomainPreference::HostHeader => Some(req),
-            },
-            &config,
-            provider_config.return_domain_whitelist.as_deref(),
-        )
-        .await?;
-        return_url.set_path(&format!(
-            "{}warpgate/api/sso/return",
-            provider_config.return_url_prefix
-        ));
+        let return_url = sso_return_url(req, &config, &provider_config).await?;
         debug!("Return URL: {return_url}");
 
         // The post-login redirect lands on the host the user started from, which
@@ -117,13 +109,7 @@ impl Api {
             .await?
             .origin()
             .ascii_serialization();
-
-        let client = SsoClient::new(
-            provider_config.provider.clone(),
-            ctx.services()
-                .service_crypto_level(PostQuantumService::Sso)
-                .await?,
-        )?;
+        drop(config);
 
         let sso_req = client.start_login(return_url.to_string()).await?;
 

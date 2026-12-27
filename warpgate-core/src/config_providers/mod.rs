@@ -20,11 +20,10 @@ use warpgate_common::auth::{
 };
 use warpgate_common::helpers::hash::hash_secret;
 use warpgate_common::{
-    FromTargetOptions, PostQuantumPolicy, Protocol, Secret, SpecificTarget, Target, TargetKind,
-    TargetOptions, User, WarpgateError,
+    FromTargetOptions, PostQuantumPolicy, Protocol, Secret, SpecificTarget, SsoProviderConfig,
+    Target, TargetKind, TargetOptions, User, WarpgateError,
 };
 use warpgate_db_entities as e;
-use warpgate_sso::SsoProviderConfig;
 
 use crate::login_protection::LoginProtectionService;
 

@@ -362,10 +362,7 @@ async fn authenticate(
 
         // API token did not match — try OIDC ID token validation against any SSO
         // provider that has opted into Kubernetes OIDC.
-        let sso_providers = {
-            let config = services.config.lock().await;
-            config.store.sso_providers.clone()
-        };
+        let sso_providers = warpgate_core::sso_providers::list_enabled(&services.db).await?;
 
         // Routing hint: only a provider whose issuer matches the token can
         // verify it, so we avoid issuer-discovery network calls to the others.
@@ -374,18 +371,20 @@ async fn authenticate(
         for provider_config in sso_providers.iter().filter(|p| p.kubernetes.is_some()) {
             if let Some(ref token_issuer) = token_issuer
                 && let Ok(provider_issuer) = provider_config.provider.issuer_url()
-                && provider_issuer.url().as_str().trim_end_matches('/')
-                    != token_issuer.trim_end_matches('/')
+                && provider_issuer.trim_end_matches('/') != token_issuer.trim_end_matches('/')
             {
                 continue;
             }
 
             let client = match warpgate_sso::SsoClient::new(
-                provider_config.provider.clone(),
+                provider_config,
+                &*services.secret_backends,
                 services
                     .service_crypto_level(PostQuantumService::Sso)
                     .await?,
-            ) {
+            )
+            .await
+            {
                 Ok(c) => c,
                 Err(e) => {
                     debug!(provider = %provider_config.name, error = %e, "Skipping SSO provider (client init failed)");
@@ -404,7 +403,7 @@ async fn authenticate(
 
             let Some(username) = warpgate_core::resolve_and_map_sso_user(
                 services.config_provider.as_ref(),
-                provider_config,
+                &provider_config,
                 &response,
             )
             .await

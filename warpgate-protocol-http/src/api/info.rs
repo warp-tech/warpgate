@@ -373,7 +373,7 @@ impl Api {
             authorized_via_sso_with_single_logout: session
                 .get_sso_login_state()
                 .is_some_and(|state| state.supports_single_logout),
-            local_logout_disabled: local_logout_disabled(session, &config),
+            local_logout_disabled: local_logout_disabled(session, &ctx.services().db).await?,
             external_hosts: protocol_external_hosts,
             ports: if auth_ctx.is_some() {
                 PortsInfo {
