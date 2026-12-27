@@ -66,8 +66,11 @@
                     )?.supportsSubjectMatching}
                     {#if !providers.length}
                         <Alert color="warning">
-                            You don't have any SSO providers configured. Add
-                            them to your config file first.
+                            No SSO providers are configured. Add one under
+                            <a href="#/config/sso-providers" target="_blank">
+                                SSO providers
+                            </a>
+                            first.
                         </Alert>
                     {/if}
                     <FormGroup floating label="SSO provider">
