@@ -1,8 +1,10 @@
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    ColumnTrait, DatabaseConnection, EntityTrait, ModelTrait, PaginatorTrait, QueryFilter,
+    QueryOrder,
 };
+use warpgate_common::auth::SsoIdentity;
 use warpgate_common::{PostQuantumService, SsoProviderConfig, WarpgateError};
-use warpgate_db_entities::{SsoCredential, SsoProvider};
+use warpgate_db_entities::{SsoCredential, SsoProvider, User};
 use warpgate_sso::SsoClient;
 
 use crate::Services;
@@ -66,4 +68,25 @@ pub async fn credential_count(
         .filter(SsoCredential::Column::Provider.eq(provider))
         .count(db)
         .await?)
+}
+
+/// Username that a login with `identity` at `provider` matches. Read-only
+pub async fn matching_username(
+    db: &DatabaseConnection,
+    provider: &str,
+    identity: &SsoIdentity,
+) -> Result<Option<String>, WarpgateError> {
+    let Some(credential) = SsoCredential::Entity::find()
+        .filter(SsoCredential::Entity::matching(provider, identity))
+        .order_by_asc(SsoCredential::Column::Id)
+        .one(db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(credential
+        .find_related(User::Entity)
+        .one(db)
+        .await?
+        .map(|user| user.username))
 }

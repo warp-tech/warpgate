@@ -10,7 +10,7 @@ mod sso_user;
 pub use db::{DatabaseConfigProvider, role_key};
 use enum_dispatch::enum_dispatch;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
-pub use sso_user::resolve_and_map_sso_user;
+pub use sso_user::{SsoRolePreview, preview_sso_roles, resolve_and_map_sso_user};
 use time::OffsetDateTime;
 use tracing::warn;
 use uuid::Uuid;

@@ -6,7 +6,9 @@ use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
-use warpgate_common::{SsoReturnUrlDomainPreference, WarpgateError};
+use warpgate_admin::api::admin_permission_set;
+use warpgate_common::{AdminPermission, SsoReturnUrlDomainPreference, WarpgateError};
+use warpgate_common_http::AuthenticatedRequestContext;
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::ext::{construct_external_url, sso_return_url};
 use warpgate_sso::SsoLoginRequest;
@@ -31,6 +33,9 @@ enum StartSsoResponse {
     /// with `external_host` while `return_url_domain` is `external_host`
     #[oai(status = 400)]
     IncompatibleSsoDomain,
+    /// A test login needs the permission to edit the configuration
+    #[oai(status = 403)]
+    Forbidden,
 }
 
 pub static SSO_CONTEXT_SESSION_KEY: &str = "sso_request";
@@ -46,6 +51,9 @@ pub struct SsoContext {
     /// `return_domain_whitelist` validation. The post-login redirect is
     /// resolved against it.
     pub return_origin: String,
+    /// Record response in session instead of loging in
+    #[serde(default)]
+    pub test: bool,
 }
 
 #[OpenApi]
@@ -62,8 +70,22 @@ impl Api {
         ctx: Data<&UnauthenticatedRequestContext>,
         name: Path<String>,
         next: Query<Option<String>>,
+        test: Query<Option<bool>>,
+        auth_ctx: Option<Data<&AuthenticatedRequestContext>>,
     ) -> Result<StartSsoResponse, WarpgateError> {
         let name = name.0;
+        let test = test.0.unwrap_or(false);
+        if test {
+            let may_test = match auth_ctx {
+                Some(auth_ctx) => admin_permission_set(&auth_ctx)
+                    .await?
+                    .contains(AdminPermission::ConfigEdit),
+                None => false,
+            };
+            if !may_test {
+                return Ok(StartSsoResponse::Forbidden);
+            }
+        }
 
         let Some((provider_config, client)) =
             warpgate_core::sso_providers::client(ctx.services(), &name).await?
@@ -71,7 +93,7 @@ impl Api {
             warn!(provider = %name, "SSO login requested for a provider that is not configured");
             return Ok(StartSsoResponse::NotFound);
         };
-        if !provider_config.enabled {
+        if !provider_config.enabled && !test {
             warn!(provider = %name, "SSO login requested for a disabled provider");
             return Ok(StartSsoResponse::NotFound);
         }
@@ -122,6 +144,7 @@ impl Api {
                 next_url: next.0.clone(),
                 supports_single_logout: client.supports_single_logout().await?,
                 return_origin,
+                test,
             },
         );
 

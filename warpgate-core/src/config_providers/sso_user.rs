@@ -70,6 +70,49 @@ pub async fn resolve_and_map_sso_user<C: ConfigProvider + Send + ?Sized>(
     Ok(Some(username))
 }
 
+/// Effect of a login on the user's roles and admin roles. `None` leaves
+/// them unchanged
+#[derive(Debug, Default)]
+pub struct SsoRolePreview {
+    pub roles: Option<Vec<String>>,
+    pub admin_roles: Option<Vec<String>>,
+    /// A login would remove roles that are not listed
+    pub manages_all_roles: bool,
+    pub manages_all_admin_roles: bool,
+}
+
+pub fn preview_sso_roles(
+    provider_config: &SsoProviderConfig,
+    response: &SsoLoginResponse,
+) -> SsoRolePreview {
+    let sorted = |mut names: Vec<String>| {
+        names.sort();
+        names.dedup();
+        names
+    };
+    let mappings = &provider_config.role_mappings;
+    let admin_mappings = &provider_config.admin_role_mappings;
+    SsoRolePreview {
+        roles: response.access_roles.as_ref().map(|groups| {
+            sorted(
+                granted_roles(mappings.as_ref(), groups)
+                    .into_keys()
+                    .collect(),
+            )
+        }),
+        admin_roles: response.admin_roles.as_ref().map(|groups| {
+            sorted(
+                groups
+                    .iter()
+                    .flat_map(|group| roles_for_group(admin_mappings.as_ref(), group))
+                    .collect(),
+            )
+        }),
+        manages_all_roles: mappings.is_none(),
+        manages_all_admin_roles: admin_mappings.is_none(),
+    }
+}
+
 /// Roles that SSO role sync grants and revokes. `None` means all roles
 fn managed_role_names(mappings: Option<&RoleMappings>) -> Option<Vec<String>> {
     mappings.map(|m| m.values().flatten().cloned().collect())
