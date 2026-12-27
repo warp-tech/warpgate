@@ -3,12 +3,8 @@ use openidconnect::{CsrfToken, Nonce, PkceCodeVerifier, RedirectUrl};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tracing::{debug, error, warn};
-use warpgate_tls::TlsCryptoLevel;
 
-use crate::{
-    GroupClaim, SsoClient, SsoError, SsoInternalProviderConfig, SsoLoginResponse, SsoResult,
-    flatten_group_claim,
-};
+use crate::{GroupClaim, SsoClient, SsoError, SsoLoginResponse, SsoResult, flatten_group_claim};
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct SsoLoginRequest {
@@ -17,7 +13,6 @@ pub struct SsoLoginRequest {
     pub(crate) nonce: Nonce,
     pub(crate) redirect_url: RedirectUrl,
     pub(crate) pkce_verifier: Option<PkceCodeVerifier>,
-    pub(crate) config: SsoInternalProviderConfig,
 }
 
 impl SsoLoginRequest {
@@ -43,14 +38,13 @@ impl SsoLoginRequest {
 
     pub async fn verify_code(
         self,
+        client: &SsoClient,
         code: String,
-        crypto_level: TlsCryptoLevel,
     ) -> Result<SsoLoginResponse, SsoError> {
-        let client = SsoClient::new(self.config, crypto_level)?;
         let result = client
             .finish_login(self.pkce_verifier, self.redirect_url, &self.nonce, code)
             .await?;
-        Ok(map_sso_result(&client, result).await)
+        Ok(map_sso_result(client, result).await)
     }
 }
 
@@ -102,6 +96,7 @@ pub async fn map_sso_result(client: &SsoClient, result: SsoResult) -> SsoLoginRe
     let (access_groups, admin_groups) = match crate::google_groups::fetch_groups_if_configured(
         config,
         client.http_client(),
+        client.service_account_key(),
         email.as_deref(),
     )
     .await
@@ -109,15 +104,11 @@ pub async fn map_sso_result(client: &SsoClient, result: SsoResult) -> SsoLoginRe
         Ok(Some(google_groups)) => (Some(google_groups.clone()), Some(google_groups)),
         Ok(None) if !config.supports_role_claims() => (None, None),
         Ok(None) => (
-            extract_groups(
-                &result,
-                config.roles_claim(),
-                config.role_mappings().is_some(),
-            ),
+            extract_groups(&result, config.roles_claim(), client.maps_roles()),
             extract_groups(
                 &result,
                 config.admin_roles_claim(),
-                config.admin_role_mappings().is_some(),
+                client.maps_admin_roles(),
             ),
         ),
         Err(e) => {
@@ -127,6 +118,13 @@ pub async fn map_sso_result(client: &SsoClient, result: SsoResult) -> SsoLoginRe
     };
 
     SsoLoginResponse {
+        claims: crate::SsoClaims {
+            id_token: serde_json::to_value(&result.claims).unwrap_or_default(),
+            userinfo: result
+                .userinfo_claims
+                .as_ref()
+                .and_then(|claims| serde_json::to_value(claims).ok()),
+        },
         preferred_username,
         name,
         email,
@@ -194,6 +192,18 @@ fn extract_groups(result: &SsoResult, claim: &str, mapped: bool) -> Option<Vec<S
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use warpgate_common::{Secret, SecretError, SecretRef, SecretResolver};
+
+    struct NoSecretBackend;
+
+    #[async_trait::async_trait]
+    impl SecretResolver for NoSecretBackend {
+        async fn resolve(&self, reference: &SecretRef) -> Result<Secret<String>, SecretError> {
+            Err(SecretError::BackendNotConfigured {
+                backend: reference.backend.clone(),
+            })
+        }
+    }
 
     #[tokio::test]
     async fn empty_preferred_username_falls_back_to_userinfo_email() {
@@ -228,11 +238,20 @@ mod tests {
             ),
         };
         let config = serde_json::from_value(json!({
-            "type": "custom", "client_id": "warpgate", "client_secret": "secret",
-            "issuer_url": "https://idp.example.com", "scopes": [],
+            "name": "test",
+            "provider": {
+                "type": "custom", "client_id": "warpgate", "client_secret": "secret",
+                "issuer_url": "https://idp.example.com", "scopes": [],
+            },
         }))
         .unwrap();
-        let client = crate::SsoClient::new(config, warpgate_tls::TlsCryptoLevel::Normal).unwrap();
+        let client = crate::SsoClient::new(
+            &config,
+            &NoSecretBackend,
+            warpgate_tls::TlsCryptoLevel::Normal,
+        )
+        .await
+        .unwrap();
         let response = super::map_sso_result(&client, result).await;
         assert_eq!(
             response.preferred_username.as_deref(),

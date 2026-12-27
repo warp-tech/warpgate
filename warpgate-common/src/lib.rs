@@ -9,6 +9,7 @@ pub mod fuzzy;
 pub mod helpers;
 pub mod http_headers;
 pub mod secrets;
+mod sso_error;
 mod state;
 mod try_macro;
 mod types;
@@ -21,5 +22,6 @@ pub use secrets::{
     BackendType, MaybeSecretRef, SecretBackendConfig, SecretError, SecretRef, SecretResolver,
     StoredSecrets, VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth, VaultTokenAuth,
 };
+pub use sso_error::SsoError;
 pub use state::GlobalParams;
 pub use types::*;

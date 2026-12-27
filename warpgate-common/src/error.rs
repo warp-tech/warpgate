@@ -5,10 +5,9 @@ use poem_openapi::ApiResponse;
 use uuid::Uuid;
 use warpgate_ca::CaError;
 use warpgate_ldap::LdapError;
-use warpgate_sso::SsoError;
 use warpgate_tls::RustlsSetupError;
 
-use crate::{AdminPermission, SecretError};
+use crate::{AdminPermission, SecretError, SsoError};
 
 /// The reason that login protection refused a login
 #[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,26 +191,6 @@ impl UserFacingReason for WarpgateError {
                 .canonical_reason()
                 .unwrap_or("Error")
                 .to_owned(),
-        }
-    }
-}
-
-impl UserFacingReason for SsoError {
-    fn user_facing_reason(&self) -> String {
-        match self {
-            Self::NotOidc | Self::Mitm | Self::LogoutNotSupported => self.to_string(),
-            Self::UrlParse(_)
-            | Self::ConfigError(_)
-            | Self::Configuration(_)
-            | Self::UnsupportedEndpointScheme { .. } => "SSO provider configuration error".into(),
-            Self::Discovery(_) => "provider discovery error".into(),
-            Self::Verification(_)
-            | Self::ClaimsVerification(_)
-            | Self::Signing(_)
-            | Self::Jwt(_)
-            | Self::SignatureVerification(_) => "SSO token verification failed".into(),
-            Self::Reqwest(_) | Self::Io(_) | Self::Tls(_) => "SSO provider request failed".into(),
-            Self::GoogleDirectory(_) => "Google Directory API error".into(),
         }
     }
 }

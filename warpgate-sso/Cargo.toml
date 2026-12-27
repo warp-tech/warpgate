@@ -24,9 +24,11 @@ subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+warpgate-common = { path = "../warpgate-common" }
 warpgate-common-cache = { path = "../warpgate-common-cache" }
 warpgate-tls = { path = "../warpgate-tls" }
 
 [dev-dependencies]
+async-trait.workspace = true
 rcgen.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs"] }
