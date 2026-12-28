@@ -14,7 +14,7 @@ use gix::error::{ErrorExt, message};
 use gix::protocol::transport::client::blocking_io::{Transport, http};
 use gix::remote::fetch::{Shallow, Tags};
 use gix::remote::{Direction, ref_map};
-use gix::sec::identity::Account;
+use gix::sec::identity::Credentials;
 use sha2::{Digest, Sha256};
 use warpgate_common::Secret;
 use warpgate_db_entities::Parameters::{GitopsGitSource, GitopsSource};
@@ -104,11 +104,11 @@ pub fn checkout_text(yaml: String) -> Checkout {
 const TOKEN_USERNAME: &str = "git";
 
 /// Credentials for the remote. `None` connects anonymously.
-fn account(username: Option<&str>, password: Option<Secret<String>>) -> Option<Account> {
+fn account(username: Option<&str>, password: Option<Secret<String>>) -> Option<Credentials> {
     if username.is_none() && password.is_none() {
         return None;
     }
-    Some(Account {
+    Some(Credentials::UsernamePassword {
         username: username.unwrap_or(TOKEN_USERNAME).to_owned(),
         password: password.map_or_default(|password| password.expose_secret().clone()),
         oauth_refresh_token: None,
@@ -116,10 +116,10 @@ fn account(username: Option<&str>, password: Option<Secret<String>>) -> Option<A
 }
 
 /// Answers every credential request, so nothing ever prompts
-fn credentials(action: Action, account: Option<&Account>) -> Option<Outcome> {
+fn credentials(action: Action, account: Option<&Credentials>) -> Option<Outcome> {
     match (action, account) {
         (Action::Get(context), Some(account)) => Some(Outcome {
-            identity: account.clone(),
+            credentials: account.clone(),
             next: context.into(),
         }),
         _ => None,
@@ -131,7 +131,7 @@ fn credentials(action: Action, account: Option<&Account>) -> Option<Outcome> {
 /// caller then clones.
 fn remote_tip(
     git: &GitopsGitSource,
-    account: Option<&Account>,
+    account: Option<&Credentials>,
     tls: TlsBackend,
     scratch: &Path,
 ) -> Result<Option<String>, SourceError> {
@@ -194,7 +194,7 @@ fn remote_tip(
 /// that was checked out.
 fn clone(
     git: &GitopsGitSource,
-    account: Option<Account>,
+    account: Option<Credentials>,
     tls: TlsBackend,
     into: &Path,
     interrupt: &AtomicBool,
@@ -269,7 +269,7 @@ fn use_tls_backend(
     let url = url.to_bstring();
     let Some(mut options) = connection
         .remote()
-        .repo
+        .repo()
         .transport_options(url.as_slice(), None)?
     else {
         if is_file {
@@ -403,18 +403,19 @@ mod tests {
 
     #[test]
     fn a_token_is_sent_without_a_username() {
-        assert!(account(None, None).is_none());
+        let sent = |username: &str, password: &str| {
+            Some(Credentials::UsernamePassword {
+                username: username.to_owned(),
+                password: password.to_owned(),
+                oauth_refresh_token: None,
+            })
+        };
 
-        let named = account(Some("ci"), None).unwrap();
+        assert_eq!(account(None, None), None);
+        assert_eq!(account(Some("ci"), None), sent("ci", ""));
         assert_eq!(
-            (named.username.as_str(), named.password.as_str()),
-            ("ci", "")
-        );
-
-        let token = account(None, Some(Secret::new("token".to_owned()))).unwrap();
-        assert_eq!(
-            (token.username.as_str(), token.password.as_str()),
-            (TOKEN_USERNAME, "token")
+            account(None, Some(Secret::new("token".to_owned()))),
+            sent(TOKEN_USERNAME, "token")
         );
     }
 
