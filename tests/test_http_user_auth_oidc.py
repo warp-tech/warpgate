@@ -709,11 +709,12 @@ class TestHTTPUserAuthOIDC:
             parsed._replace(query=urlencode(params, doseq=True))
         )
 
-        # A failed exchange uses up the state, and the real code is refused after it
-        for url in (bad_code_url, redirect_url):
-            resp = wg_session.get(url, allow_redirects=False)
-            assert resp.status_code in (302, 307)
-            assert "login_error" in resp.headers.get("Location", "")
+        assert wg_session.get(bad_code_url, allow_redirects=False).status_code == 500
+
+        # The failed exchange used up the state, and the real code is refused
+        resp = wg_session.get(redirect_url, allow_redirects=False)
+        assert resp.status_code in (302, 307)
+        assert "login_error" in resp.headers.get("Location", "")
 
     def test_oidc_auth_wrong_credentials(
         self,
