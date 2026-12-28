@@ -159,8 +159,8 @@ impl Entity {
 
 /// Parse a user's allowed source ranges.
 ///
-/// The column is read on every login (through `list_users`), so one entry that does not parse
-/// fails authentication for everyone. Every writer has to validate through this before storing.
+/// The user cannot log in while one entry fails to parse. Every writer has to validate through
+/// this before storing
 pub fn parse_allowed_ip_ranges(ranges: Vec<String>) -> Result<Vec<IpNet>, WarpgateError> {
     ranges
         .into_iter()

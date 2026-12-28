@@ -1329,7 +1329,7 @@ async fn a_rejection_gives_the_use_back() {
 /// Delivering recorded self-approval decisions to the auth state they were
 /// asked for. Needs a real `Services` because delivery spans the store and the
 /// rows; everything heavy in it just wraps the same in-memory database.
-mod delivery {
+pub(crate) mod delivery {
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -1367,7 +1367,7 @@ mod delivery {
         }
     }
 
-    pub(super) async fn test_services(db: &DatabaseConnection) -> Services {
+    pub(crate) async fn test_services(db: &DatabaseConnection) -> Services {
         let params = GlobalParams::new(PathBuf::from("/warpgate.yaml"), false).unwrap();
         let rate_limiter_registry = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
         let cluster = Arc::new(Cluster::new(db.clone(), 0).await.unwrap());
@@ -1375,6 +1375,7 @@ mod delivery {
         let post_quantum_policy = Arc::new(crate::CachedParameter::new(db.clone(), |_| {
             Box::pin(async { Ok(Default::default()) })
         }));
+        let auth_state_store = Arc::new(Mutex::new(AuthStateStore::without_request_recording()));
         Services {
             db: db.clone(),
             recordings: Arc::new(SessionRecordings::new(db.clone(), &params, cluster.node_id)),
@@ -1386,11 +1387,12 @@ mod delivery {
                 &rate_limiter_registry,
                 cluster.node_id,
                 post_quantum_policy.clone(),
+                &auth_state_store,
             ),
             cluster,
             rate_limiter_registry,
             config_provider: Arc::new(DatabaseConfigProvider::without_policy(db).into()),
-            auth_state_store: Arc::new(Mutex::new(AuthStateStore::without_request_recording())),
+            auth_state_store,
             admin_token: Arc::new(None),
             login_protection: Arc::new(LoginProtectionService::new(db.clone()).await.unwrap()),
             global_params: Arc::new(params),

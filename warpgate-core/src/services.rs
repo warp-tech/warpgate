@@ -37,7 +37,7 @@ use crate::recordings::SessionRecordings;
 use crate::resources::AdmittedSessions;
 use crate::{
     AuthStateStore, CachedParameter, ConfigProvider, ConfigProviderEnum, DatabaseConfigProvider,
-    ListenerStatusRegistry, SecretBackendRegistry, SessionsFilter, State,
+    ListenerStatusRegistry, SecretBackendRegistry, SessionsFilter, State, UserSessionState,
 };
 
 #[derive(Clone)]
@@ -267,6 +267,7 @@ impl Services {
                 &rate_limiter_registry,
                 cluster.node_id,
                 post_quantum_policy.clone(),
+                &auth_state_store,
             ),
             cluster,
             rate_limiter_registry,
@@ -338,6 +339,13 @@ impl Services {
         self.post_quantum_policy.get().await
     }
 
+    /// Makes this node read every cached parameter from the DB on next use. Other nodes keep
+    /// theirs until they expire
+    pub async fn invalidate_cached_parameters(&self) {
+        self.post_quantum_policy.invalidate().await;
+        self.login_protection.invalidate_config().await;
+    }
+
     pub async fn service_crypto_level(
         &self,
         service: PostQuantumService,
@@ -399,17 +407,26 @@ impl Services {
         )
         .await?;
 
-        // Link user session to this node which is gonna hold the auth state
-        UserSession::Entity::update_many()
-            .col_expr(
-                UserSession::Column::AuthStateNodeId,
-                Expr::value(self.cluster.node_id),
-            )
-            .filter(UserSession::Column::Id.eq(*session_id))
-            .exec(&self.db)
-            .await?;
+        let (pre_auth, node_owned) = match self.local_user_session(session_id).await {
+            Some(session) => {
+                let session = session.lock().await;
+                (session.pre_auth().cloned(), session.node_owned())
+            }
+            None => (None, false),
+        };
 
-        let pre_auth = self.pre_auth(session_id).await;
+        // Link user session to this node which is gonna hold the auth state. A node-owned
+        // session needs no link. Readers fall back to its `node_id`, which is this node
+        if !node_owned {
+            UserSession::Entity::update_many()
+                .col_expr(
+                    UserSession::Column::AuthStateNodeId,
+                    Expr::value(self.cluster.node_id),
+                )
+                .filter(UserSession::Column::Id.eq(*session_id))
+                .exec(&self.db)
+                .await?;
+        }
 
         Ok(self.auth_state_store.lock().await.create(
             session_id,
@@ -424,14 +441,24 @@ impl Services {
 
     /// The unauthenticated phase of a local connection-bound session
     pub(crate) async fn pre_auth(&self, session_id: &UserSessionId) -> Option<PreAuth> {
-        let session = self
-            .state
+        self.local_user_session(session_id)
+            .await?
+            .lock()
+            .await
+            .pre_auth()
+            .cloned()
+    }
+
+    async fn local_user_session(
+        &self,
+        session_id: &UserSessionId,
+    ) -> Option<Arc<Mutex<UserSessionState>>> {
+        self.state
             .lock()
             .await
             .user_sessions
             .get(session_id)
-            .cloned()?;
-        session.lock().await.pre_auth().cloned()
+            .cloned()
     }
 
     async fn user_has_sso_credential(&self, user_id: UserId) -> Result<bool, WarpgateError> {
@@ -498,5 +525,121 @@ impl Services {
         state_arc: &Arc<Mutex<AuthState>>,
     ) -> Result<bool, WarpgateError> {
         crate::approvals::try_web_approval_bypass(&self.db, &self.cluster, state_arc).await
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use std::sync::Arc;
+
+    use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait};
+    use tokio::sync::Mutex;
+    use warpgate_common::auth::CredentialKind;
+    use warpgate_common::{Protocol, UserId, UserSessionId};
+    use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
+    use warpgate_db_entities::{User, UserSession};
+    use warpgate_db_migrations::migrate_database;
+
+    use crate::approvals::tests::delivery::test_services;
+    use crate::{Services, SessionHandle, State, UserSessionStateInit, WarpgateServerHandle};
+
+    struct TestHandle;
+
+    impl SessionHandle for TestHandle {
+        fn close(&mut self) {}
+    }
+
+    fn init() -> UserSessionStateInit {
+        UserSessionStateInit {
+            remote_address: None,
+            handle: Box::new(TestHandle),
+        }
+    }
+
+    async fn auth_state_owner(db: &DatabaseConnection, id: UserSessionId) -> Option<uuid::Uuid> {
+        let row = UserSession::Entity::find_by_id(id)
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap();
+        row.auth_state_node_id.or(row.node_id).map(|node| node.0)
+    }
+
+    async fn services_with_alice() -> (DatabaseConnection, Services) {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        User::ActiveModel {
+            id: sea_orm::Set(UserId(uuid::Uuid::new_v4())),
+            username: sea_orm::Set("alice".into()),
+            credential_policy: sea_orm::Set(serde_json::Value::Null),
+            allowed_ip_ranges: sea_orm::Set(serde_json::Value::Null),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let services = test_services(&db).await;
+        (db, services)
+    }
+
+    async fn start_login(services: &Services, id: UserSessionId) {
+        services
+            .create_auth_state(
+                &id,
+                "alice",
+                Protocol::Rdp,
+                "target",
+                &[CredentialKind::Password],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_auth_state_owner_is_this_node_for_every_session() {
+        let (db, services) = services_with_alice().await;
+        let node = services.cluster.node_id.0;
+
+        let node_local =
+            State::register_node_local_user_session(&services.state, Protocol::Rdp, init())
+                .await
+                .unwrap();
+        let shared = State::register_nonlocal_user_session(&services.state, Protocol::Http, init())
+            .await
+            .unwrap();
+        for handle in [node_local, shared] {
+            let id = handle.lock().await.user_session_id();
+            start_login(&services, id).await;
+            assert_eq!(auth_state_owner(&db, id).await, Some(node));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_login_state_ends_with_its_session() {
+        let (_db, services) = services_with_alice().await;
+        let (_ended_handle, ended) = connection_logging_in(&services).await;
+        let (_discarded_handle, discarded) = connection_logging_in(&services).await;
+
+        services.state.lock().await.remove_session(ended).await;
+        services.state.lock().await.discard_session(discarded).await;
+
+        let store = services.auth_state_store.lock().await;
+        assert!(store.get(&ended).is_none());
+        assert!(store.get(&discarded).is_none());
+    }
+
+    async fn connection_logging_in(
+        services: &Services,
+    ) -> (Arc<Mutex<WarpgateServerHandle>>, UserSessionId) {
+        let handle =
+            State::register_node_local_user_session(&services.state, Protocol::Rdp, init())
+                .await
+                .unwrap();
+        let id = handle.lock().await.user_session_id();
+        start_login(services, id).await;
+        (handle, id)
     }
 }

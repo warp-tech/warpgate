@@ -7898,6 +7898,9 @@
           "ssh_post_quantum_host_key_enabled": {
             "type": "boolean"
           },
+          "desktop_password_prompt_enabled": {
+            "type": "boolean"
+          },
           "ssh_inactivity_timeout_seconds": {
             "type": "integer",
             "format": "int32",
@@ -8135,6 +8138,7 @@
           "ssh_client_auth_keyboard_interactive",
           "ssh_host_key_verification",
           "ssh_post_quantum_host_key_enabled",
+          "desktop_password_prompt_enabled",
           "ssh_inactivity_timeout_seconds",
           "password_login_mode",
           "mfa_enforcement",
@@ -8201,6 +8205,9 @@
             "$ref": "#/components/schemas/SshHostKeyVerificationMode"
           },
           "ssh_post_quantum_host_key_enabled": {
+            "type": "boolean"
+          },
+          "desktop_password_prompt_enabled": {
             "type": "boolean"
           },
           "ssh_inactivity_timeout_seconds": {

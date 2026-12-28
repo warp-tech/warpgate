@@ -9,7 +9,6 @@ use tracing::error;
 use warpgate_common::auth::{AuthResult, AuthState, CredentialKind, CredentialPolicy};
 use warpgate_common::helpers::ipnet::WarpgateIpNet;
 use warpgate_common::helpers::net::PreAuth;
-use warpgate_common::helpers::username::username_eq_ci;
 use warpgate_common::{Protocol, User, UserSessionId, WarpgateError};
 
 use crate::cluster::{Cluster, ClusterNotification};
@@ -225,13 +224,7 @@ impl AuthStateStore {
             .ensure_login_allowed(remote_ip, username)
             .await?;
 
-        let Some(user) = config_provider
-            .list_users()
-            .await?
-            .iter()
-            .find(|u| username_eq_ci(&u.username, username))
-            .cloned()
-        else {
+        let Some(user) = config_provider.get_user_by_username(username).await? else {
             record_unknown_user_attempt(
                 login_protection,
                 username,

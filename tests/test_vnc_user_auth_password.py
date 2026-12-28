@@ -67,14 +67,13 @@ class Test:
         finally:
             client.close()
 
-    def test_empty_password_is_collected_on_the_hold_screen(
+    def test_empty_password_is_rejected_by_default(
         self,
         processes: ProcessManager,
         timeout,
         shared_wg: WarpgateProcess,
     ):
         vnc_port = processes.start_vnc_server()
-        wait_port(vnc_port)
         wait_port(shared_wg.vnc_port)
 
         with admin_client(f"https://localhost:{shared_wg.http_port}") as api:
@@ -83,6 +82,34 @@ class Test:
         client = VncClient(
             "localhost",
             shared_wg.vnc_port,
+            f"{user.username}:{target.name}",
+            "",
+            timeout=timeout,
+        )
+        try:
+            with pytest.raises(VncError):
+                client.connect()
+        finally:
+            client.close()
+
+    def test_empty_password_is_collected_on_the_hold_screen(
+        self,
+        processes: ProcessManager,
+        timeout,
+    ):
+        vnc_port = processes.start_vnc_server()
+        wg = processes.start_wg()
+        wait_port(vnc_port)
+        wait_port(wg.http_port, recv=False)
+        wait_port(wg.vnc_port)
+
+        with admin_client(f"https://localhost:{wg.http_port}") as api:
+            api.update_parameters(sdk.ParameterUpdate(desktop_password_prompt_enabled=True))
+            user, target = _provision(api, vnc_port)
+
+        client = VncClient(
+            "localhost",
+            wg.vnc_port,
             f"{user.username}:{target.name}",
             "",
             timeout=timeout,

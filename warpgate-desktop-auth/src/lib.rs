@@ -36,6 +36,7 @@ use warpgate_core::{
     AdmittedTarget, AuthorizedIdentity, Services, TargetAuthorization, WarpgateServerHandle,
     authorize_and_spend_ticket, authorize_for_target_by_name,
 };
+use warpgate_db_entities::Parameters;
 
 pub trait DesktopTargetOptions: FromTargetOptions {
     const PROTOCOL: Protocol;
@@ -114,10 +115,13 @@ pub async fn authenticate<O: DesktopTargetOptions>(
                 return Ok(DesktopAuthOutcome::Failed);
             };
 
-            // mstsc without NLA sends an empty password and expects a logon screen. The hold
-            // screen collects it, and the empty one does not count as a failed attempt. The
-            // auth state still requires a password
-            if !password.is_empty() {
+            // mstsc without NLA sends an empty password and expects a logon screen. With the
+            // prompt enabled, the hold screen collects it, and the empty one does not count as a
+            // failed attempt. The auth state still requires a password
+            let prompt_enabled = Parameters::Entity::get(&services.db)
+                .await?
+                .desktop_password_prompt_enabled;
+            if !password.is_empty() || !prompt_enabled {
                 let mut state = state_arc.lock().await;
                 let outcome = submit_credential(
                     &mut state,
