@@ -32,6 +32,8 @@ pub enum CredentialChange {
 pub enum CredentialChangedVia {
     Admin,
     SelfService,
+    /// The user's first SSO login stored its subject on the credential
+    Login,
 }
 
 impl Display for CredentialChangedVia {
@@ -39,6 +41,7 @@ impl Display for CredentialChangedVia {
         match self {
             Self::Admin => write!(f, "admin"),
             Self::SelfService => write!(f, "self-service"),
+            Self::Login => write!(f, "login"),
         }
     }
 }

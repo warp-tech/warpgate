@@ -27,6 +27,7 @@ use warpgate_db_entities::UserRoleAssignment::GroupNames;
 
 use super::{ConfigProvider, ValidatedApiToken, connectable_target};
 use crate::CachedParameter;
+use crate::logging::{AuditEvent, CredentialChange, CredentialChangedVia};
 use crate::sso_providers::{self, SsoCredentialMatch};
 
 pub struct DatabaseConfigProvider {
@@ -701,11 +702,13 @@ impl ConfigProvider for DatabaseConfigProvider {
             return Ok(None);
         };
 
+        let mut bound_by_this_login = false;
         let cred = match sso_providers::matching_credential(db, provider.id, identity).await? {
             Some(SsoCredentialMatch::Bound(cred)) => Some(cred),
             Some(SsoCredentialMatch::Pending(cred)) => {
-                info!(credential = %cred.id, "Binding the SSO credential to the subject {}", identity.subject);
-                sso_providers::bind_credential(db, cred, identity).await?
+                let cred = sso_providers::bind_credential(db, cred, identity).await?;
+                bound_by_this_login = cred.is_some();
+                cred
             }
             None => None,
         };
@@ -714,6 +717,18 @@ impl ConfigProvider for DatabaseConfigProvider {
             let user = cred.find_related(entities::User::Entity).one(db).await?;
 
             if let Some(user) = user {
+                if bound_by_this_login {
+                    AuditEvent::CredentialChanged {
+                        change: CredentialChange::Updated,
+                        credential_type: "sso".into(),
+                        credential_name: Some(cred.label().to_owned()),
+                        via: CredentialChangedVia::Login,
+                        user_id: user.id,
+                        username: user.username.clone(),
+                        actor_user_id: user.id,
+                    }
+                    .emit();
+                }
                 return Ok(Some(user.username));
             }
         } else if let Some(bootstrap) = &identity.bootstrap
