@@ -45,13 +45,13 @@ struct UserLockoutConfig {
     exempt_admins: bool,
 }
 
-/// Snapshot of login-protection settings, read fresh from the DB per call.
 #[derive(Clone, Debug)]
 struct LoginProtectionConfig {
     enabled: bool,
     retention_seconds: u32,
     ip_rate_limit: IpRateLimitConfig,
     user_lockout: UserLockoutConfig,
+    pre_auth: PreAuthLimits,
 }
 
 /// Information about a failed login attempt.
@@ -83,13 +83,8 @@ pub struct CleanupStats {
 
 /// Central service for login protection logic.
 ///
-/// Thresholds are **never cached** — every method reads `Parameters` from the
-/// DB directly, matching the pattern used by every other warpgate parameter
-/// (ssh_client_auth_*, ticket_*, record_scp, …). An admin saving new settings
-/// takes effect on the very next login attempt with no restart.
-///
-/// The accept path is the exception. Every accepted connection reads
-/// [`PreAuthParameters`] through a [`CachedParameter`].
+/// The settings are cached per node for a few seconds. A save through the admin API applies at
+/// once on the node that handled it, and within the cache interval on other nodes
 ///
 /// Active blocks/lockouts are mirrored in an in-memory [`LoginProtectionCache`]
 /// for the read path; the cache is warmed on startup and updated incrementally
@@ -97,36 +92,13 @@ pub struct CleanupStats {
 pub struct LoginProtectionService {
     db: DatabaseConnection,
     cache: LoginProtectionCache,
-    pre_auth: CachedParameter<PreAuthParameters>,
-}
-
-#[derive(Clone, Copy)]
-struct PreAuthParameters {
-    limits: PreAuthLimits,
-    login_protection_enabled: bool,
-}
-
-impl PreAuthParameters {
-    fn from_params(params: &Parameters::Model) -> Self {
-        // A zero would refuse every connection
-        let at_least_one = |value: i32| Ord::max(u32::try_from(value).unwrap_or(0), 1);
-        Self {
-            limits: PreAuthLimits {
-                slots: at_least_one(params.lp_preauth_max_connections) as usize,
-                slots_per_source: at_least_one(params.lp_preauth_max_connections_per_source)
-                    as usize,
-                timeout: Duration::from_secs(
-                    at_least_one(params.lp_preauth_timeout_seconds).into(),
-                ),
-            },
-            login_protection_enabled: params.login_protection_enabled,
-        }
-    }
+    config: CachedParameter<LoginProtectionConfig>,
 }
 
 impl LoginProtectionService {
-    /// Build a [`LoginProtectionConfig`] from a `Parameters` DB row.
-    const fn config_from_params(params: &Parameters::Model) -> LoginProtectionConfig {
+    fn config_from_params(params: &Parameters::Model) -> LoginProtectionConfig {
+        // A zero would refuse every connection
+        let at_least_one = |value: i32| Ord::max(u32::try_from(value).unwrap_or(0), 1);
         LoginProtectionConfig {
             enabled: params.login_protection_enabled,
             retention_seconds: params.login_protection_retention_seconds as u32,
@@ -145,14 +117,20 @@ impl LoginProtectionService {
                 lockout_duration_seconds: params.lp_user_lockout_duration_seconds as u32,
                 exempt_admins: params.lp_user_exempt_admins,
             },
+            pre_auth: PreAuthLimits {
+                slots: at_least_one(params.lp_preauth_max_connections) as usize,
+                slots_per_source: at_least_one(params.lp_preauth_max_connections_per_source)
+                    as usize,
+                timeout: Duration::from_secs(
+                    at_least_one(params.lp_preauth_timeout_seconds).into(),
+                ),
+            },
         }
     }
 
-    /// Read the current config from the DB.
-    async fn read_config(db: &DatabaseConnection) -> Result<LoginProtectionConfig, WarpgateError> {
-        Ok(Self::config_from_params(
-            &Parameters::Entity::get(db).await?,
-        ))
+    /// Makes the next login read the settings from the DB
+    pub async fn invalidate_config(&self) {
+        self.config.invalidate().await;
     }
 
     /// Admin status of `username`: `None` if no such user exists, otherwise
@@ -176,24 +154,18 @@ impl LoginProtectionService {
 
     /// Create the service and warm the cache from DB state.
     pub async fn new(db: DatabaseConnection) -> Result<Self, WarpgateError> {
+        let config = CachedParameter::new(db.clone(), |db| {
+            Box::pin(async move {
+                Ok(Self::config_from_params(
+                    &Parameters::Entity::get(db).await?,
+                ))
+            })
+        });
         let cache = LoginProtectionCache::new();
-        {
-            let db_conn = &db;
-            if Self::read_config(db_conn).await?.enabled {
-                cache.load_from_db(db_conn).await?;
-            }
+        if config.get().await?.enabled {
+            cache.load_from_db(&db).await?;
         }
-        Ok(Self {
-            pre_auth: CachedParameter::new(db.clone(), |db| {
-                Box::pin(async move {
-                    Ok(PreAuthParameters::from_params(
-                        &Parameters::Entity::get(db).await?,
-                    ))
-                })
-            }),
-            db,
-            cache,
-        })
+        Ok(Self { db, cache, config })
     }
 
     /// Check whether `ip` is currently blocked.
@@ -201,9 +173,18 @@ impl LoginProtectionService {
         &self,
         ip: &IpAddr,
     ) -> Result<Option<IpBlockInfo>, WarpgateError> {
+        let config = self.config.get().await?;
+        self.ip_block(&config, ip).await
+    }
+
+    async fn ip_block(
+        &self,
+        config: &LoginProtectionConfig,
+        ip: &IpAddr,
+    ) -> Result<Option<IpBlockInfo>, WarpgateError> {
         let ip = &ip.to_canonical();
         let db = &self.db;
-        if !Self::read_config(db).await?.enabled {
+        if !config.enabled {
             return Ok(None);
         }
 
@@ -242,13 +223,14 @@ impl LoginProtectionService {
         ip: Option<IpAddr>,
         username: &str,
     ) -> Result<(), WarpgateError> {
+        let config = self.config.get().await?;
         if let Some(ip) = ip
-            && self.check_ip_blocked(&ip).await?.is_some()
+            && self.ip_block(&config, &ip).await?.is_some()
         {
             warn!(%ip, "Login from a blocked IP");
             return Err(WarpgateError::LoginRefused(LoginRefusal::IpBlocked));
         }
-        if self.check_user_locked(username).await?.is_some() {
+        if self.user_lock(&config, username).await?.is_some() {
             warn!(%username, "Login for a locked user");
             return Err(WarpgateError::LoginRefused(LoginRefusal::UserLocked));
         }
@@ -261,8 +243,16 @@ impl LoginProtectionService {
         &self,
         username: &str,
     ) -> Result<Option<UserLockInfo>, WarpgateError> {
+        let config = self.config.get().await?;
+        self.user_lock(&config, username).await
+    }
+
+    async fn user_lock(
+        &self,
+        config: &LoginProtectionConfig,
+        username: &str,
+    ) -> Result<Option<UserLockInfo>, WarpgateError> {
         let db = &self.db;
-        let config = Self::read_config(db).await?;
         if !config.enabled {
             return Ok(None);
         }
@@ -331,7 +321,7 @@ impl LoginProtectionService {
     async fn record_failed_attempt(&self, attempt: FailedAttemptInfo) -> Result<(), WarpgateError> {
         let remote_ip = attempt.remote_ip.to_canonical();
         let db = &self.db;
-        let config = Self::read_config(db).await?;
+        let config = self.config.get().await?;
         if !config.enabled {
             return Ok(());
         }
@@ -541,7 +531,7 @@ impl LoginProtectionService {
     ) -> Result<(), WarpgateError> {
         let ip = &ip.to_canonical();
         let db = &self.db;
-        if !Self::read_config(db).await?.enabled {
+        if !self.config.get().await?.enabled {
             return Ok(());
         }
 
@@ -680,10 +670,9 @@ impl LoginProtectionService {
     }
 
     /// Background cleanup: remove expired blocks, lockouts, and old attempts.
-    /// Reads the enabled flag from the DB so it honours runtime config changes.
     pub async fn cleanup_expired(&self) -> Result<CleanupStats, WarpgateError> {
         let db = &self.db;
-        let config = Self::read_config(db).await?;
+        let config = self.config.get().await?;
         if !config.enabled {
             return Ok(CleanupStats {
                 expired_blocks_removed: 0,
@@ -751,14 +740,14 @@ fn calculate_block_duration(block_count: u32, config: &IpRateLimitConfig) -> Dur
 #[async_trait]
 impl PreAuthPolicy for LoginProtectionService {
     async fn limits(&self) -> Result<PreAuthLimits, WarpgateError> {
-        Ok(self.pre_auth.get().await?.limits)
+        Ok(self.config.get().await?.pre_auth)
     }
 
     /// Consults only this node's cache, so that a connection flood costs no
     /// queries. A block made on another node is enforced at the login,
     /// through [`Self::ensure_login_allowed`]
     async fn is_blocked(&self, ip: IpAddr) -> Result<bool, WarpgateError> {
-        if !self.pre_auth.get().await?.login_protection_enabled {
+        if !self.config.get().await?.enabled {
             return Ok(false);
         }
         Ok(self.cache.is_ip_blocked(&ip.to_canonical()).await.is_some())
@@ -890,6 +879,23 @@ mod db_tests {
     }
 
     #[tokio::test]
+    async fn a_saved_threshold_applies_after_invalidation() {
+        let lp = service(100).await;
+        fail(&lp, "10.0.0.1", "victim").await;
+
+        let mut params = Parameters::Entity::get(&lp.db)
+            .await
+            .unwrap()
+            .into_active_model();
+        params.lp_ip_max_attempts = Set(2);
+        params.update(&lp.db).await.unwrap();
+        lp.invalidate_config().await;
+
+        fail(&lp, "10.0.0.1", "victim").await;
+        assert!(blocked(&lp, "10.0.0.1").await);
+    }
+
+    #[tokio::test]
     async fn other_users_login_keeps_ip_counter() {
         let lp = service(3).await;
         fail(&lp, "10.0.0.1", "victim").await;
@@ -919,7 +925,7 @@ mod db_tests {
     #[tokio::test]
     async fn expired_lockout_is_replaced_on_relock() {
         let lp = service(100).await;
-        let mut config = LoginProtectionService::read_config(&lp.db).await.unwrap();
+        let mut config = lp.config.get().await.unwrap();
         config.user_lockout.auto_unlock = true;
         config.user_lockout.lockout_duration_seconds = 60;
         let lock = |username: &'static str, now| {

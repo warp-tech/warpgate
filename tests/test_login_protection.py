@@ -64,9 +64,8 @@ def _lp_wg(
 
     LP config lives in the Parameters DB table (not warpgate.yaml), so we set
     the thresholds via the admin API after startup — the same path a human
-    admin uses through the Settings UI.  Because LoginProtectionService now
-    reads Parameters::Entity::get() on every auth call (hot-reload), the new
-    values are effective immediately with zero restart.
+    admin uses through the Settings UI. A save invalidates the node's cached
+    settings, and the next login uses the new values.
     """
     wg = processes.start_wg()
     wait_port(wg.http_port, for_process=wg.process, recv=False)

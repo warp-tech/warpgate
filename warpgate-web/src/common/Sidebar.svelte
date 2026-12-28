@@ -10,21 +10,28 @@
 </script>
 
 {#snippet list()}
-    {#each sidebar.items ?? [] as item (item.href)}
-        {@const childActive = router.location.startsWith(`${item.href}/`)}
-        {@const active = router.location === item.href}
-        <div class="node" class:active>
-            <a class="d-block" href={item.href} use:link>
-                {item.title}
-            </a>
-        </div>
-
-        {#if childActive && sidebar.current}
-            <div class="node child active">
-                <a class="d-block" href={router.location} use:link>
-                    {sidebar.current}
+    {#each sidebar.items ?? [] as item}
+        {#if 'separator' in item}
+            <div class="separator"></div>
+        {/if}
+        {#if 'href' in item}
+            {const childActive = $derived(
+                router.location.startsWith(`${item.href}/`),
+            )}
+            {const active = $derived(router.location === item.href)}
+            <div class="node" class:active>
+                <a class="d-block" href={item.href} use:link>
+                    {item.title}
                 </a>
             </div>
+
+            {#if childActive && sidebar.current}
+                <div class="node child active">
+                    <a class="d-block" href={router.location} use:link>
+                        {sidebar.current}
+                    </a>
+                </div>
+            {/if}
         {/if}
     {/each}
 {/snippet}
@@ -74,5 +81,11 @@
             border-left: 1px solid var(--bs-secondary-color);
             border-bottom: 1px solid var(--bs-secondary-color);
         }
+    }
+
+    .separator {
+        margin: 0.5rem 1rem;
+        border-top: 1px solid var(--bs-border-color);
+        width: 50px;
     }
 </style>

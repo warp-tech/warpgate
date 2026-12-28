@@ -12,6 +12,13 @@ the ClientHello before choosing.
 Otherwise the variant behaves as `Tls`, except that UDP multitransport is not offered: that
 reuses the acceptor's one config for the sideband transport. Not upstream.
 
+## Opaque alpha plane in planar bitmaps
+
+The RDP 6.0 planar bitmaps of the bitmap update fallback (`encoder/bitmap.rs`) always carry an
+alpha plane, set to opaque. MS-RDPEGDI 2.2.2.5.1 lets a 32 bpp bitmap leave it out, but Windows
+App on macOS then swaps red and blue. It takes this fallback because it advertises no codec the
+server encodes. After RLE the constant plane adds a few bytes per tile. Not upstream.
+
 ## No reqwest
 
 Upstream hands CredSSP an `ironrdp_tokio::reqwest::ReqwestNetworkClient`, which is what would

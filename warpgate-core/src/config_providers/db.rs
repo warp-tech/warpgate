@@ -506,6 +506,14 @@ impl ConfigProvider for DatabaseConfigProvider {
         users
     }
 
+    async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, WarpgateError> {
+        entities::User::Entity::find_by_username(username)
+            .one(&self.db)
+            .await?
+            .map(TryInto::try_into)
+            .transpose()
+    }
+
     async fn list_targets(&self) -> Result<Vec<Target>, WarpgateError> {
         let db = &self.db;
 
@@ -1457,6 +1465,26 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_user_is_found_by_username_in_any_case() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        let alice = user_named(&db, "Alice").await;
+        user_named(&db, "bob").await;
+
+        let provider = DatabaseConfigProvider::without_policy(&db);
+        let found = provider.get_user_by_username("aLICE").await.unwrap();
+        assert_eq!(found.map(|user| user.id), Some(alice));
+        assert!(
+            provider
+                .get_user_by_username("carol")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// Two users may enrol the very same public key. Keyed on the material

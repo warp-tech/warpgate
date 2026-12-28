@@ -27,6 +27,9 @@
         '/parameters/ssh': wrap({
             asyncComponent: () => import('./parameters/Ssh.svelte'),
         }),
+        '/parameters/desktop': wrap({
+            asyncComponent: () => import('./parameters/Desktop.svelte'),
+        }),
         '/parameters/session-approvals': wrap({
             asyncComponent: () =>
                 import('./parameters/SessionApprovals.svelte'),
@@ -76,20 +79,17 @@
 
     useSidebar(() => [
         {
-            title: 'Authentication',
-            href: '/config/parameters/auth',
-        },
-        {
-            title: 'SSO providers',
-            href: '/config/sso-providers',
+            title: 'UI',
+            href: '/config/parameters/ui',
         },
         {
             title: 'Recordings',
             href: '/config/parameters/recordings',
         },
+        { separator: true },
         {
-            title: 'UI',
-            href: '/config/parameters/ui',
+            title: 'Authentication',
+            href: '/config/parameters/auth',
         },
         {
             title: 'Session approvals',
@@ -100,16 +100,22 @@
             href: '/config/parameters/login-protection',
         },
         {
+            title: 'Cryptography',
+            href: '/config/parameters/cryptography',
+        },
+        { separator: true },
+        {
             title: 'SSH',
             href: '/config/parameters/ssh',
         },
         {
-            title: 'Cryptography',
-            href: '/config/parameters/cryptography',
+            title: 'RDP and VNC',
+            href: '/config/parameters/desktop',
         },
+        { separator: true },
         {
-            title: 'Network',
-            href: '/config/parameters/network',
+            title: 'SSO providers',
+            href: '/config/sso-providers',
         },
         {
             title: 'GitOps',
@@ -122,6 +128,11 @@
         {
             title: 'LDAP servers',
             href: '/config/ldap-servers',
+        },
+        { separator: true },
+        {
+            title: 'Network',
+            href: '/config/parameters/network',
         },
         {
             title: 'Installation counter',

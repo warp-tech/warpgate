@@ -137,6 +137,7 @@ struct ParameterValues {
     pub ssh_client_auth_keyboard_interactive: bool,
     pub ssh_host_key_verification: Parameters::SshHostKeyVerificationMode,
     pub ssh_post_quantum_host_key_enabled: bool,
+    pub desktop_password_prompt_enabled: bool,
     pub ssh_inactivity_timeout_seconds: i32,
     pub ssh_keepalive_interval_seconds: Option<i32>,
     pub ssh_target_handshake_timeout_seconds: Option<i32>,
@@ -214,6 +215,7 @@ impl ParameterValues {
             ssh_client_auth_keyboard_interactive: parameters.ssh_client_auth_keyboard_interactive,
             ssh_host_key_verification: parameters.ssh_host_key_verification,
             ssh_post_quantum_host_key_enabled: parameters.ssh_post_quantum_host_key_enabled,
+            desktop_password_prompt_enabled: parameters.desktop_password_prompt_enabled,
             ssh_inactivity_timeout_seconds: parameters.ssh_inactivity_timeout_seconds,
             ssh_keepalive_interval_seconds: parameters.ssh_keepalive_interval_seconds,
             ssh_target_handshake_timeout_seconds: parameters.ssh_target_handshake_timeout_seconds,
@@ -338,6 +340,7 @@ struct ParameterUpdate {
     pub ssh_client_auth_keyboard_interactive: Option<bool>,
     pub ssh_host_key_verification: Option<Parameters::SshHostKeyVerificationMode>,
     pub ssh_post_quantum_host_key_enabled: Option<bool>,
+    pub desktop_password_prompt_enabled: Option<bool>,
     #[oai(validator(minimum(value = "1")))]
     pub ssh_inactivity_timeout_seconds: Option<i32>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
@@ -586,6 +589,8 @@ impl Api {
         parameters.ssh_host_key_verification = body.ssh_host_key_verification.map_or(NotSet, Set);
         parameters.ssh_post_quantum_host_key_enabled =
             body.ssh_post_quantum_host_key_enabled.map_or(NotSet, Set);
+        parameters.desktop_password_prompt_enabled =
+            body.desktop_password_prompt_enabled.map_or(NotSet, Set);
         parameters.ssh_inactivity_timeout_seconds =
             body.ssh_inactivity_timeout_seconds.map_or(NotSet, Set);
         parameters.ssh_keepalive_interval_seconds =
@@ -730,6 +735,7 @@ impl Api {
             &services.state,
         )
         .await?;
+        services.invalidate_cached_parameters().await;
 
         Ok(UpdateParametersResponse::Done)
     }

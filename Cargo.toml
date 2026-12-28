@@ -36,8 +36,9 @@ members = [
 # Vendored forks (path deps / patches). They are excluded from the workspace so
 # Cranky's deny lints don't apply to their upstream code. Each carries a PATCHES.md
 # describing the fork and a warpgate.patch reproducing it. ironrdp-server picks a TLS config
-# per client; ironrdp-connector adds the credential-less CredSSP mode interactive-logon
-# targets need; ironrdp-pdu accepts xrdp's license key. vnc-rs adds an end-of-update event
+# per client and sends planar bitmaps with an alpha plane; ironrdp-connector adds the
+# credential-less CredSSP mode interactive-logon targets need; ironrdp-pdu accepts xrdp's
+# license key. vnc-rs adds an end-of-update event
 exclude = [
     "vendor/ironrdp-connector",
     "vendor/ironrdp-pdu",

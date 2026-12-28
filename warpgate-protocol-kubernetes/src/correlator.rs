@@ -711,7 +711,7 @@ struct AbandonGuard {
     key: CorrelationKey,
     slot: SharedAuthorization,
     session_id: UserSessionId,
-    auth_state_store: Arc<Mutex<AuthStateStore>>,
+    auth_state_store: Arc<AuthStateStore>,
     armed: bool,
 }
 
@@ -750,7 +750,7 @@ impl Drop for AbandonGuard {
         let auth_state_store = self.auth_state_store.clone();
         tokio::spawn(async move {
             correlator.lock().await.evict(&key, &slot);
-            auth_state_store.lock().await.remove(&session_id);
+            auth_state_store.remove(&session_id);
         });
     }
 }
@@ -770,7 +770,7 @@ async fn join_session(
     handle: Arc<Mutex<WarpgateServerHandle>>,
     slot: SharedAuthorization,
     closed: CancellationToken,
-    auth_state_store: &Arc<Mutex<AuthStateStore>>,
+    auth_state_store: &Arc<AuthStateStore>,
 ) -> poem::Result<Option<CorrelatedSession>> {
     // Cloned out so the slot lock is not held while taking the correlator lock.
     let outcome = slot.lock().await.clone();
@@ -780,7 +780,7 @@ async fn join_session(
         Authorization::Pending => {
             correlator.lock().await.evict(key, &slot);
             let session_id = handle.lock().await.user_session_id();
-            auth_state_store.lock().await.remove(&session_id);
+            auth_state_store.remove(&session_id);
             Ok(None)
         }
     }
@@ -800,12 +800,7 @@ async fn settle_failed_attempt(
     handle: &Arc<Mutex<WarpgateServerHandle>>,
     session_id: UserSessionId,
 ) {
-    let state = {
-        let mut store = services.auth_state_store.lock().await;
-        let state = store.get(&session_id);
-        store.remove(&session_id);
-        state
-    };
+    let state = services.auth_state_store.remove(&session_id);
     if let Some(state) = state
         && matches!(
             state.lock().await.verify(),

@@ -37,6 +37,9 @@ pub enum ConfigProviderEnum {
 pub trait ConfigProvider {
     async fn list_users(&self) -> Result<Vec<User>, WarpgateError>;
 
+    /// Usernames match case-insensitively
+    async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, WarpgateError>;
+
     async fn list_targets(&self) -> Result<Vec<Target>, WarpgateError>;
 
     async fn get_target_by_name(&self, name: &str) -> Result<Option<Target>, WarpgateError>;

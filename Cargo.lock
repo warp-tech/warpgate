@@ -10862,6 +10862,7 @@ dependencies = [
  "warpgate-common",
  "warpgate-common-http",
  "warpgate-core",
+ "warpgate-db-entities",
  "warpgate-desktop-ui",
 ]
 
