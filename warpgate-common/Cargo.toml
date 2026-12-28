@@ -26,7 +26,14 @@ git-version = { version = "0.3.9", default-features = false }
 governor.workspace = true
 humantime-serde = { version = "1.1", default-features = false }
 ipnet.workspace = true
+jsonwebtoken = { version = "10", default-features = false, features = [
+    "use_pem",
+    "aws_lc_rs",
+] }
 nucleo-matcher = "0.3.1"
+openidconnect = { version = "4.0", default-features = false, features = [
+    "accept-string-booleans",
+] }
 poem.workspace = true
 poem-openapi.workspace = true
 ppp.workspace = true
@@ -60,7 +67,6 @@ url.workspace = true
 uuid.workspace = true
 warpgate-ca = { path = "../warpgate-ca" }
 warpgate-ldap = { path = "../warpgate-ldap" }
-warpgate-sso = { path = "../warpgate-sso" }
 warpgate-tls = { path = "../warpgate-tls" }
 webpki = { version = "0.22", default-features = false }
 x509-parser = { version = "0.18.1", default-features = false }

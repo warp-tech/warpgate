@@ -51,6 +51,8 @@ pub struct Model {
     pub ssh_keys_create: bool,
     pub ssh_keys_edit: bool,
     pub ssh_keys_delete: bool,
+
+    pub sso_providers_manage: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -105,6 +107,7 @@ impl From<Model> for warpgate_common::AdminRole {
             ssh_keys_create: model.ssh_keys_create,
             ssh_keys_edit: model.ssh_keys_edit,
             ssh_keys_delete: model.ssh_keys_delete,
+            sso_providers_manage: model.sso_providers_manage,
         }
     }
 }

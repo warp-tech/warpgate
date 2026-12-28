@@ -1,5 +1,6 @@
 mod defaults;
 mod specific_target;
+mod sso;
 mod target;
 mod warnings;
 
@@ -19,10 +20,10 @@ use poem_openapi::{Object, Union};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use specific_target::*;
+pub use sso::*;
 pub use target::*;
 use uuid::Uuid;
 pub use warnings::{clear_config_warnings, emit_config_warning, emit_runtime_warning, warnings};
-use warpgate_sso::SsoProviderConfig;
 use warpgate_tls::IntoTlsCertificateRelativePaths;
 
 use crate::auth::CredentialKind;
@@ -94,7 +95,7 @@ fn credential_entry_is_unset(entry: &Option<Vec<CredentialKind>>) -> bool {
     entry.as_ref().is_none_or(Vec::is_empty)
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone, Object, Default)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, Default, JsonSchema)]
 pub struct UserRequireCredentialsPolicy {
     #[serde(skip_serializing_if = "credential_entry_is_unset")]
     pub http: Option<Vec<CredentialKind>>,
@@ -244,6 +245,8 @@ pub struct AdminRole {
     pub ssh_keys_create: bool,
     pub ssh_keys_edit: bool,
     pub ssh_keys_delete: bool,
+
+    pub sso_providers_manage: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema, strum::EnumIter)]
@@ -272,6 +275,7 @@ pub enum AdminPermission {
     SshKeysCreate,
     SshKeysEdit,
     SshKeysDelete,
+    SsoProvidersManage,
 }
 
 impl AdminRole {
@@ -300,6 +304,7 @@ impl AdminRole {
             AdminPermission::SshKeysCreate => self.ssh_keys_create,
             AdminPermission::SshKeysEdit => self.ssh_keys_edit,
             AdminPermission::SshKeysDelete => self.ssh_keys_delete,
+            AdminPermission::SsoProvidersManage => self.sso_providers_manage,
         }
     }
 }
@@ -402,6 +407,7 @@ mod admin_permission_set_tests {
             ssh_keys_create: false,
             ssh_keys_edit: false,
             ssh_keys_delete: false,
+            sso_providers_manage: false,
         }
     }
 
@@ -1017,7 +1023,8 @@ impl Default for LogConfig {
 
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 pub struct WarpgateConfigStore {
-    #[serde(default)]
+    /// Imported into the database once on upgrade and ignored afterwards
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sso_providers: Vec<SsoProviderConfig>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]

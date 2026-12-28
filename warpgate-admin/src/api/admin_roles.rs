@@ -48,6 +48,7 @@ struct AdminRoleDataRequest {
     ssh_keys_create: Option<bool>,
     ssh_keys_edit: Option<bool>,
     ssh_keys_delete: Option<bool>,
+    sso_providers_manage: Option<bool>,
 }
 
 impl AdminRoleDataRequest {
@@ -78,6 +79,7 @@ impl AdminRoleDataRequest {
             (&mut role.ssh_keys_create, self.ssh_keys_create),
             (&mut role.ssh_keys_edit, self.ssh_keys_edit),
             (&mut role.ssh_keys_delete, self.ssh_keys_delete),
+            (&mut role.sso_providers_manage, self.sso_providers_manage),
         ] {
             if let Some(granted) = requested {
                 *stored = Set(granted);
@@ -193,6 +195,7 @@ impl ListApi {
             ssh_keys_create: Set(false),
             ssh_keys_edit: Set(false),
             ssh_keys_delete: Set(false),
+            sso_providers_manage: Set(false),
             ..Default::default()
         };
         body.write(&mut values);

@@ -51,6 +51,7 @@ pub enum RowKind {
     AdminRole,
     LdapServer,
     SecretBackend,
+    SsoProvider,
     KnownHost,
     Parameters,
 }
@@ -77,6 +78,7 @@ impl Subject {
             Self::Row(RowKind::AdminRole, _) => "AdminRole",
             Self::Row(RowKind::LdapServer, _) => "LdapServer",
             Self::Row(RowKind::SecretBackend, _) => "SecretBackend",
+            Self::Row(RowKind::SsoProvider, _) => "SsoProvider",
             Self::Row(RowKind::KnownHost, _) => "KnownHost",
             Self::Row(RowKind::Parameters, _) => "Parameters",
         }

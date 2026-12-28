@@ -56,6 +56,18 @@
         '/ldap-servers/:id/users': wrap({
             asyncComponent: () => import('./ldap/LdapUserBrowser.svelte'),
         }),
+        '/sso-providers': wrap({
+            asyncComponent: () => import('./sso/SsoProviders.svelte'),
+        }),
+        '/sso-providers/create': wrap({
+            asyncComponent: () => import('./sso/ChooseSsoProviderKind.svelte'),
+        }),
+        '/sso-providers/create/:kind': wrap({
+            asyncComponent: () => import('./sso/CreateSsoProvider.svelte'),
+        }),
+        '/sso-providers/:id': wrap({
+            asyncComponent: () => import('./sso/SsoProvider.svelte'),
+        }),
         '/secret-backends': wrap({
             asyncComponent: () =>
                 import('./secret-backends/SecretBackends.svelte'),
@@ -66,6 +78,10 @@
         {
             title: 'Authentication',
             href: '/config/parameters/auth',
+        },
+        {
+            title: 'SSO providers',
+            href: '/config/sso-providers',
         },
         {
             title: 'Recordings',

@@ -2,6 +2,8 @@ use openidconnect::{
     ClaimsVerificationError, ConfigurationError, SignatureVerificationError, SigningError,
 };
 
+use crate::UserFacingReason;
+
 #[derive(thiserror::Error, Debug)]
 pub enum SsoError {
     #[error("provider is OAuth2, not OIDC")]
@@ -9,7 +11,7 @@ pub enum SsoError {
     #[error("the token was replaced in flight")]
     Mitm,
     #[error("config parse error: {0}")]
-    UrlParse(#[from] openidconnect::url::ParseError),
+    UrlParse(#[from] url::ParseError),
     #[error("config error: {0}")]
     ConfigError(String),
     #[error("provider discovery error: {0}")]
@@ -45,7 +47,7 @@ pub enum SsoError {
 impl SsoError {
     /// The token names a signing key missing from the provider's JWKS, which a
     /// key rotation since the JWKS was cached explains.
-    pub(crate) const fn is_unknown_signing_key(&self) -> bool {
+    pub const fn is_unknown_signing_key(&self) -> bool {
         matches!(
             self,
             Self::SignatureVerification(SignatureVerificationError::NoMatchingKey)
@@ -53,5 +55,25 @@ impl SsoError {
                     SignatureVerificationError::NoMatchingKey,
                 ))
         )
+    }
+}
+
+impl UserFacingReason for SsoError {
+    fn user_facing_reason(&self) -> String {
+        match self {
+            Self::NotOidc | Self::Mitm | Self::LogoutNotSupported => self.to_string(),
+            Self::UrlParse(_)
+            | Self::ConfigError(_)
+            | Self::Configuration(_)
+            | Self::UnsupportedEndpointScheme { .. } => "SSO provider configuration error".into(),
+            Self::Discovery(_) => "provider discovery error".into(),
+            Self::Verification(_)
+            | Self::ClaimsVerification(_)
+            | Self::Signing(_)
+            | Self::Jwt(_)
+            | Self::SignatureVerification(_) => "SSO token verification failed".into(),
+            Self::Reqwest(_) | Self::Io(_) | Self::Tls(_) => "SSO provider request failed".into(),
+            Self::GoogleDirectory(_) => "Google Directory API error".into(),
+        }
     }
 }

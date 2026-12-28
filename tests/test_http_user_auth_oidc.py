@@ -532,6 +532,77 @@ class TestHTTPUserAuthOIDC:
                 )
             assert err.value.status == 400, err.value.body
 
+    def test_oidc_provider_managed_through_the_api(
+        self,
+        processes: ProcessManager,
+    ):
+        wg_http_port = alloc_port()
+        oidc_port = processes.start_oidc_server(wg_http_port)
+        wg = processes.start_wg(
+            http_port=wg_http_port,
+            config_patch={"external_host": "127.0.0.1"},
+        )
+        wait_port(wg.http_port, for_process=wg.process, recv=False)
+        wg_url = f"https://127.0.0.1:{wg.http_port}"
+
+        def request(*, secret, issuer=f"http://localhost:{oidc_port}", **kwargs):
+            return sdk.SsoProviderRequest(
+                name="test-oidc",
+                provider=sdk.SsoProviderSettings(
+                    sdk.SsoProviderSettingsCustomProviderConfig(
+                        type="custom",
+                        client_id="warpgate-test",
+                        client_secret=secret,
+                        issuer_url=issuer,
+                        scopes=DEFAULT_OIDC_SCOPES,
+                    )
+                ),
+                return_url_domain=sdk.SsoReturnUrlDomainPreference.EXTERNAL_HOST,
+                return_url_prefix=sdk.SsoProviderReturnUrlPrefix.AT,
+                match_by=sdk.SsoMatchBy.EMAIL,
+                **kwargs,
+            )
+
+        with admin_client(wg_url) as api:
+            user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
+            api.create_sso_credential(
+                user.id,
+                sdk.NewSsoCredential(email="sam.tailor@gmail.com", provider="test-oidc"),
+            )
+
+            # An unreachable issuer is refused
+            with pytest.raises(sdk.ApiException) as err:
+                api.create_sso_provider(
+                    request(secret="x", issuer=f"http://localhost:{alloc_port()}")
+                )
+            assert err.value.status == 400, err.value.body
+
+            created = api.create_sso_provider(request(secret="warpgate-test-secret"))
+            assert created.return_url.endswith("/@warpgate/api/sso/return")
+            assert created.provider.actual_instance.client_secret == ""
+
+        wg_session, resp = _do_oidc_login(wg_url, oidc_port)
+        assert resp.status_code in (302, 307), resp.text[:500]
+
+        with admin_client(wg_url) as api:
+            # A blank secret keeps the stored one, but not for another issuer
+            with pytest.raises(sdk.ApiException) as err:
+                api.update_sso_provider(
+                    created.id,
+                    request(
+                        secret="",
+                        issuer="http://localhost:1",
+                        skip_verification=True,
+                    ),
+                )
+            assert err.value.status == 400, err.value.body
+            assert "client secret" in err.value.body
+
+            api.update_sso_provider(created.id, request(secret="", label="Renamed"))
+
+        wg_session, resp = _do_oidc_login(wg_url, oidc_port)
+        assert resp.status_code in (302, 307), resp.text[:500]
+
     @pytest.mark.parametrize(
         "credential, accepted",
         [
@@ -610,6 +681,37 @@ class TestHTTPUserAuthOIDC:
             )
         )
 
+        resp = wg_session.get(redirect_url, allow_redirects=False)
+        assert resp.status_code in (302, 307)
+        assert "login_error" in resp.headers.get("Location", "")
+
+    def test_oidc_return_cannot_be_replayed(
+        self,
+        echo_server_port,
+        processes: ProcessManager,
+    ):
+        wg_http_port = alloc_port()
+        oidc_port = processes.start_oidc_server(wg_http_port)
+        wg = _start_wg_with_oidc(processes, wg_http_port, oidc_port)
+        wg_url = f"https://127.0.0.1:{wg.http_port}"
+
+        wg_session, redirect_url = _follow_oidc_login_redirects(
+            wg_url,
+            oidc_port,
+            username="User1",
+            password="pwd",
+        )
+
+        parsed = urlparse(redirect_url)
+        params = parse_qs(parsed.query)
+        params["code"] = ["not-a-code"]
+        bad_code_url = urlunparse(
+            parsed._replace(query=urlencode(params, doseq=True))
+        )
+
+        assert wg_session.get(bad_code_url, allow_redirects=False).status_code == 500
+
+        # The failed exchange used up the state, and the real code is refused
         resp = wg_session.get(redirect_url, allow_redirects=False)
         assert resp.status_code in (302, 307)
         assert "login_error" in resp.headers.get("Location", "")

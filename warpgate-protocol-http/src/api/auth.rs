@@ -240,7 +240,7 @@ impl Api {
         ctx: Data<&UnauthenticatedRequestContext>,
         session_middleware: Data<&Arc<Mutex<SessionStore>>>,
     ) -> poem::Result<LogoutResponse> {
-        if local_logout_disabled(session, &*ctx.services().config.lock().await) {
+        if local_logout_disabled(session, &ctx.services().db).await? {
             return Ok(LogoutResponse::LocalLogoutDisabled);
         }
         logout(session, &mut *session_middleware.lock().await);

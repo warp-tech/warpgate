@@ -6,12 +6,22 @@ use sea_orm::sea_query::StringLen;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
-use warpgate_sso::{SsoLoginResponse, SsoMatchBy};
 
-use crate::{Secret, UserCertificateCredential};
+use crate::{Secret, SsoMatchBy, UserCertificateCredential};
 
 #[derive(
-    Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Enum,
+    Debug,
+    Deserialize,
+    Serialize,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Enum,
+    schemars::JsonSchema,
 )]
 pub enum CredentialKind {
     #[serde(rename = "password")]
@@ -109,26 +119,6 @@ pub enum SsoIdentityError {
 }
 
 impl SsoIdentity {
-    pub fn from_sso_response(
-        match_by: SsoMatchBy,
-        response: &SsoLoginResponse,
-    ) -> Result<Self, SsoIdentityError> {
-        let email = response.email.clone().filter(|e| !e.is_empty());
-        let subject = response.subject.clone();
-        match match_by {
-            SsoMatchBy::Email => {
-                let Some(email) = email else {
-                    return Err(SsoIdentityError::NoEmail);
-                };
-                if response.email_verified == Some(false) {
-                    return Err(SsoIdentityError::EmailNotVerified);
-                }
-                Ok(Self::Email { email, subject })
-            }
-            SsoMatchBy::Subject => Ok(Self::Subject { subject, email }),
-        }
-    }
-
     pub const fn match_by(&self) -> SsoMatchBy {
         match self {
             Self::Email { .. } => SsoMatchBy::Email,

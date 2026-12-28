@@ -7,10 +7,10 @@ use warpgate_common::{TargetId, UserId};
 mod db;
 mod sso_user;
 
-pub use db::DatabaseConfigProvider;
+pub use db::{DatabaseConfigProvider, role_key};
 use enum_dispatch::enum_dispatch;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
-pub use sso_user::resolve_and_map_sso_user;
+pub use sso_user::{SsoRolePreview, preview_sso_roles, resolve_and_map_sso_user};
 use time::OffsetDateTime;
 use tracing::warn;
 use uuid::Uuid;
@@ -20,11 +20,10 @@ use warpgate_common::auth::{
 };
 use warpgate_common::helpers::hash::hash_secret;
 use warpgate_common::{
-    FromTargetOptions, PostQuantumPolicy, Protocol, Secret, SpecificTarget, Target, TargetKind,
-    TargetOptions, User, WarpgateError,
+    FromTargetOptions, PostQuantumPolicy, Protocol, Secret, SpecificTarget, SsoProviderConfig,
+    Target, TargetKind, TargetOptions, User, WarpgateError,
 };
 use warpgate_db_entities as e;
-use warpgate_sso::SsoProviderConfig;
 
 use crate::login_protection::LoginProtectionService;
 

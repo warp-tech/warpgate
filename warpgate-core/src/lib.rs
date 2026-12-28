@@ -22,6 +22,7 @@ pub mod recordings;
 pub mod resources;
 mod secret_backend_registry;
 mod services;
+pub mod sso_providers;
 mod state;
 pub mod ticket_requests;
 pub mod user_sessions;

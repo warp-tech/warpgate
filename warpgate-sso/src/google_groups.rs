@@ -3,9 +3,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
+use warpgate_common::{GoogleProviderConfig, Secret, SsoInternalProviderConfig};
 
 use crate::SsoError;
-use crate::config::SsoInternalProviderConfig;
 
 #[derive(Debug, Deserialize)]
 struct DirectoryGroupsResponse {
@@ -46,21 +46,23 @@ struct TokenResponse {
 /// Fetches the user's Google Workspace group memberships via the Directory API.
 ///
 /// Requires `service_account_email`, `service_account_key`, and `admin_email`
-/// to be configured on the Google SSO provider. These values should be
-/// resolved by the deployment environment before Warpgate reads the config.
+/// to be configured on the Google SSO provider.
 ///
 /// Returns `Ok(None)` if not a Google provider or service account is not configured.
 pub async fn fetch_groups_if_configured(
     config: &SsoInternalProviderConfig,
     http_client: &reqwest::Client,
+    service_account_key: Option<&Secret<String>>,
     user_email: Option<&str>,
 ) -> Result<Option<Vec<String>>, SsoError> {
-    let SsoInternalProviderConfig::Google {
-        service_account_email: Some(sa_email),
-        service_account_key: Some(sa_key),
-        admin_email: Some(admin_email),
-        ..
-    } = config
+    let (
+        SsoInternalProviderConfig::Google(GoogleProviderConfig {
+            service_account_email: Some(sa_email),
+            admin_email: Some(admin_email),
+            ..
+        }),
+        Some(sa_key),
+    ) = (config, service_account_key)
     else {
         return Ok(None);
     };
@@ -72,7 +74,7 @@ pub async fn fetch_groups_if_configured(
 
     debug!("Fetching Google groups for {user_email}");
 
-    let access_token = get_access_token(http_client, sa_email, sa_key, admin_email)
+    let access_token = get_access_token(http_client, sa_email, sa_key.expose_secret(), admin_email)
         .await
         .inspect_err(|_| {
             warn!("Ensure that domain-wide delegation is enabled for your service account's client ID with a {DIRECTORY_SCOPE} scope and that Admin SDK API is enabled for your Google Cloud project: https://console.cloud.google.com/apis/library/admin.googleapis.com");
@@ -122,6 +124,12 @@ async fn get_access_token(
     }
     let token: TokenResponse = parse_json_response(response, "token response").await?;
     Ok(token.access_token)
+}
+
+pub(crate) fn check_key(private_key_pem: &str) -> Result<(), SsoError> {
+    EncodingKey::from_rsa_pem(private_key_pem.as_bytes())
+        .map(|_| ())
+        .map_err(|e| token_error("key is invalid", e))
 }
 
 fn sign_assertion(

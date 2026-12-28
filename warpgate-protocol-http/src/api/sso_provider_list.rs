@@ -6,21 +6,20 @@ use poem::web::{Data, Form};
 use poem_openapi::param::Query;
 use poem_openapi::payload::{Html, Json, Response};
 use poem_openapi::{ApiResponse, Enum, Object, OpenApi};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
 use url::form_urlencoded;
 use uuid::Uuid;
 use warpgate_admin::api::admin_permission_set;
-use warpgate_common::auth::{AuthCredential, SsoIdentity, SsoIdentityError, SubmitOutcome};
-use warpgate_common::{AdminPermission, PostQuantumService, WarpgateError};
+use warpgate_common::auth::{AuthCredential, SsoIdentityError, SubmitOutcome};
+use warpgate_common::{AdminPermission, SsoInternalProviderConfig, SsoMatchBy, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_common_http::logging::get_client_ip_addr;
 use warpgate_common_http::{AuthenticatedRequestContext, warpgate_csp_with_script_nonce};
-use warpgate_core::ConfigProvider;
 use warpgate_core::auth::{submit_credential, unless_refused};
-use warpgate_sso::{SsoClient, SsoInternalProviderConfig, SsoMatchBy};
+use warpgate_core::{ConfigProvider, Services, preview_sso_roles};
 
 use super::sso_provider_detail::{SSO_CONTEXT_SESSION_KEY, SsoContext};
 use crate::SsoLoginState;
@@ -110,6 +109,111 @@ enum GetSsoKubernetesConfigsResponse {
     Forbidden,
 }
 
+pub static SSO_TEST_RESULT_SESSION_KEY: &str = "sso_test_result";
+
+#[derive(Debug, Default, Serialize, Deserialize, Object)]
+pub struct SsoTestResult {
+    pub provider: String,
+    pub error: Option<String>,
+    pub id_token_claims: Option<serde_json::Value>,
+    pub userinfo_claims: Option<serde_json::Value>,
+    pub email: Option<String>,
+    pub email_verified: Option<bool>,
+    pub subject: Option<String>,
+    pub preferred_username: Option<String>,
+    /// Groups read for access roles. `null` if the provider sent none
+    pub groups: Option<Vec<String>>,
+    pub admin_groups: Option<Vec<String>>,
+    pub matched_user: Option<String>,
+    /// No user matches and the provider creates users on first login
+    pub would_create_user: bool,
+    /// Roles that the user would have through this provider. `null` leaves
+    /// the user's roles unchanged
+    pub roles: Option<Vec<String>>,
+    pub admin_roles: Option<Vec<String>>,
+    /// A login would remove roles that are not in `roles`
+    pub manages_all_roles: bool,
+    pub manages_all_admin_roles: bool,
+}
+
+#[derive(ApiResponse)]
+enum GetSsoTestResultResponse {
+    #[oai(status = 200)]
+    Ok(Json<SsoTestResult>),
+    #[oai(status = 403)]
+    Forbidden,
+    #[oai(status = 404)]
+    NotFound,
+}
+
+async fn test_login(services: &Services, context: SsoContext, code: &str) -> SsoTestResult {
+    let mut result = SsoTestResult {
+        provider: context.provider.clone(),
+        ..Default::default()
+    };
+    let (provider_config, client) =
+        match warpgate_core::sso_providers::client(services, &context.provider).await {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                result.error = Some("The provider no longer exists".into());
+                return result;
+            }
+            Err(error) => {
+                result.error = Some(error.to_string());
+                return result;
+            }
+        };
+    let response = match context.request.verify_code(&client, code.to_owned()).await {
+        Ok(response) => response,
+        Err(error) => {
+            result.error = Some(error.to_string());
+            return result;
+        }
+    };
+
+    let roles = preview_sso_roles(&provider_config, &response);
+    result.roles = roles.roles;
+    result.admin_roles = roles.admin_roles;
+    result.manages_all_roles = roles.manages_all_roles;
+    result.manages_all_admin_roles = roles.manages_all_admin_roles;
+
+    match response.identity(provider_config.match_by) {
+        Ok(identity) => {
+            match warpgate_core::sso_providers::matching_username(
+                &services.db,
+                &provider_config.name,
+                &identity,
+            )
+            .await
+            {
+                Ok(username) => {
+                    result.would_create_user = username.is_none()
+                        && provider_config.auto_create_users
+                        && response.preferred_username.is_some();
+                    result.matched_user = username;
+                }
+                Err(error) => result.error = Some(error.to_string()),
+            }
+        }
+        Err(SsoIdentityError::EmailNotVerified) => {
+            result.error = Some("The provider reports the e-mail as not verified".into());
+        }
+        Err(SsoIdentityError::NoEmail) => {
+            result.error = Some("The provider sent no e-mail claim".into());
+        }
+    }
+
+    result.id_token_claims = Some(response.claims.id_token);
+    result.userinfo_claims = response.claims.userinfo;
+    result.email = response.email;
+    result.email_verified = response.email_verified;
+    result.subject = Some(response.subject);
+    result.preferred_username = response.preferred_username;
+    result.groups = response.access_roles;
+    result.admin_groups = response.admin_roles;
+    result
+}
+
 fn make_redirect_url(err: &str) -> String {
     error!("SSO error: {err}");
     let query = form_urlencoded::Serializer::new(String::new())
@@ -161,14 +265,7 @@ impl Api {
                 .contains(AdminPermission::UsersEdit),
             None => false,
         };
-        let mut providers = ctx
-            .services()
-            .config
-            .lock()
-            .await
-            .store
-            .sso_providers
-            .clone();
+        let mut providers = warpgate_core::sso_providers::list_enabled(&ctx.services().db).await?;
         providers.sort_by(|a, b| a.label().cmp(b.label()));
         Ok(GetSsoProvidersResponse::Ok(Json(
             providers
@@ -282,34 +379,40 @@ impl Api {
         if !context.request.verify_state(state) {
             return Ok(Err("Invalid SSO state parameter".to_string()));
         }
+        // A state is good for one code exchange. A replayed return must not
+        // reach the provider or a secret backend again
+        session.remove(SSO_CONTEXT_SESSION_KEY);
+
+        if context.test {
+            let redirect = post_login_redirect(context.next_url.as_deref(), &context.return_origin);
+            session.set(
+                SSO_TEST_RESULT_SESSION_KEY,
+                test_login(services, context, code).await,
+            );
+            return Ok(Ok(redirect));
+        }
+
+        let Some((provider_config, client)) =
+            warpgate_core::sso_providers::client(services, &context.provider).await?
+        else {
+            return Ok(Err(format!("No provider matching {}", context.provider)));
+        };
+        if !provider_config.enabled {
+            return Ok(Err(format!(
+                "The provider {} is disabled",
+                context.provider
+            )));
+        }
 
         let response = context
             .request
-            .verify_code(
-                (*code).clone(),
-                services
-                    .service_crypto_level(PostQuantumService::Sso)
-                    .await?,
-            )
+            .verify_code(&client, (*code).clone())
             .await
             .inspect_err(|e| {
                 warn!("Failed to verify SSO code: {e:?}");
             })?;
 
-        let providers_config = ctx
-            .services()
-            .config
-            .lock()
-            .await
-            .store
-            .sso_providers
-            .clone();
-        let mut iter = providers_config.iter();
-        let Some(provider_config) = iter.find(|x| x.name == context.provider) else {
-            return Ok(Err(format!("No provider matching {}", context.provider)));
-        };
-
-        let identity = match SsoIdentity::from_sso_response(provider_config.match_by, &response) {
+        let identity = match response.identity(provider_config.match_by) {
             Ok(identity) => identity,
             Err(SsoIdentityError::EmailNotVerified) => {
                 error!(
@@ -395,7 +498,6 @@ impl Api {
 
         // Stored before any remaining factor so back-channel logout and SLO
         // can find the session even when TOTP or an approval is still pending.
-        session.remove(SSO_CONTEXT_SESSION_KEY);
         session.set_sso_login_state(SsoLoginState {
             provider: context.provider,
             token: response.id_token.clone(),
@@ -418,7 +520,7 @@ impl Api {
 
         warpgate_core::resolve_and_map_sso_user(
             services.config_provider.as_ref(),
-            provider_config,
+            &provider_config,
             &response,
         )
         .await?;
@@ -427,6 +529,30 @@ impl Api {
             context.next_url.as_deref(),
             &context.return_origin,
         )))
+    }
+
+    /// Result of the last test login in this session. Reading it removes it
+    #[oai(
+        path = "/sso/test-result",
+        method = "get",
+        operation_id = "take_sso_test_result"
+    )]
+    async fn api_take_sso_test_result(
+        &self,
+        session: &Session,
+        ctx: AuthedSession,
+    ) -> Result<GetSsoTestResultResponse, WarpgateError> {
+        if !admin_permission_set(&ctx)
+            .await?
+            .contains(AdminPermission::SsoProvidersManage)
+        {
+            return Ok(GetSsoTestResultResponse::Forbidden);
+        }
+        let Some(result) = session.get::<SsoTestResult>(SSO_TEST_RESULT_SESSION_KEY) else {
+            return Ok(GetSsoTestResultResponse::NotFound);
+        };
+        session.remove(SSO_TEST_RESULT_SESSION_KEY);
+        Ok(GetSsoTestResultResponse::Ok(Json(result)))
     }
 
     #[oai(
@@ -446,27 +572,17 @@ impl Api {
             return Ok(StartSloResponse::NotInSsoSession);
         };
 
-        let config = ctx.services().config.lock().await;
-
-        let return_url = construct_external_url(Some(req), &config, None).await?;
+        let return_url =
+            construct_external_url(Some(req), &*ctx.services().config.lock().await, None).await?;
         debug!("Return URL: {}", &return_url);
 
-        let Some(provider_config) = config
-            .store
-            .sso_providers
-            .iter()
-            .find(|p| p.name == state.provider)
+        let Some((_, client)) =
+            warpgate_core::sso_providers::client(ctx.services(), &state.provider).await?
         else {
             warn!(provider = %state.provider, "SSO logout requested for a provider that is no longer configured");
             return Ok(StartSloResponse::NotFound);
         };
 
-        let client = SsoClient::new(
-            provider_config.provider.clone(),
-            ctx.services()
-                .service_crypto_level(PostQuantumService::Sso)
-                .await?,
-        )?;
         let logout_url = client.logout(state.token, return_url).await?;
 
         logout(session, &mut *session_middleware.lock().await);
@@ -488,14 +604,7 @@ impl Api {
         if ctx.auth.as_full_user().is_none() {
             return Ok(GetSsoKubernetesConfigsResponse::Forbidden);
         }
-        let mut providers = ctx
-            .services()
-            .config
-            .lock()
-            .await
-            .store
-            .sso_providers
-            .clone();
+        let mut providers = warpgate_core::sso_providers::list_enabled(&ctx.services().db).await?;
         providers.sort_by(|a, b| a.label().cmp(b.label()));
         let configs = providers
             .iter()
@@ -505,7 +614,7 @@ impl Api {
                 Some(SsoKubernetesConfigDescription {
                     name: p.name.clone(),
                     label: p.label().to_string(),
-                    issuer_url: issuer_url.to_string(),
+                    issuer_url,
                     client_id: k.client_id.clone(),
                     scopes: k.scopes_or_default(),
                     client_secret: k.client_secret.clone(),

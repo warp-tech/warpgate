@@ -18,13 +18,12 @@ use warpgate_common::auth::{
 use warpgate_common::helpers::hash::{hash_secret, verify_password_hash};
 use warpgate_common::helpers::otp::verify_totp;
 use warpgate_common::{
-    PostQuantumPolicy, PostQuantumService, Protocol, Target, TargetId, User, UserAuthCredential,
-    UserId, UserPublicKeyCredential, UserRequireCredentialsPolicy, UserSsoCredential,
-    WarpgateError,
+    PostQuantumPolicy, PostQuantumService, Protocol, SsoProviderConfig, Target, TargetId, User,
+    UserAuthCredential, UserId, UserPublicKeyCredential, UserRequireCredentialsPolicy,
+    UserSsoCredential, WarpgateError,
 };
 use warpgate_db_entities as entities;
 use warpgate_db_entities::UserRoleAssignment::GroupNames;
-use warpgate_sso::SsoProviderConfig;
 
 use super::{ConfigProvider, ValidatedApiToken, connectable_target};
 use crate::CachedParameter;
@@ -348,7 +347,7 @@ impl DatabaseConfigProvider {
         db: &DatabaseConnection,
         credential: UserSsoCredential,
         preferred_username: String,
-        default_credential_policy: Option<serde_json::Value>,
+        default_credential_policy: Option<UserRequireCredentialsPolicy>,
     ) -> Result<Option<String>, WarpgateError> {
         // Check for LDAP servers with auto-linking enabled
         let ldap_servers: Vec<entities::LdapServer::Model> = entities::LdapServer::Entity::find()
@@ -406,18 +405,18 @@ impl DatabaseConfigProvider {
             return Err(WarpgateError::NameTaken);
         }
 
-        let default_credential_policy = if let Some(x) = default_credential_policy {
-            x
-        } else {
-            let parameters = entities::Parameters::Entity::get(db).await?;
-            serde_json::to_value(parameters.default_credential_policy()?)?
+        let default_credential_policy = match default_credential_policy {
+            Some(policy) => policy,
+            None => entities::Parameters::Entity::get(db)
+                .await?
+                .default_credential_policy()?,
         };
 
         let user = entities::User::ActiveModel {
             id: Set(UserId(Uuid::new_v4())),
             username: Set(preferred_username.clone()),
             description: Set("".into()),
-            credential_policy: Set(default_credential_policy),
+            credential_policy: Set(serde_json::to_value(default_credential_policy)?),
             rate_limit_bytes_per_second: Set(None),
             ldap_server_id: Set(ldap_server_id),
             ldap_object_uuid: Set(ldap_object_uuid),
@@ -466,7 +465,7 @@ impl DatabaseConfigProvider {
 
 /// Role names in SSO mappings ignore case on every database. A MySQL
 /// collation would ignore it in a query while Postgres and SQLite would not
-fn role_key(name: &str) -> String {
+pub fn role_key(name: &str) -> String {
     name.to_lowercase()
 }
 
@@ -1739,7 +1738,7 @@ mod tests {
             "provider": { "type": "custom", "client_id": "w", "client_secret": "s", "issuer_url": "https://id.example", "scopes": ["openid"] },
         }))
         .unwrap();
-        assert_eq!(cfg.match_by, warpgate_sso::SsoMatchBy::Email);
+        assert_eq!(cfg.match_by, warpgate_common::SsoMatchBy::Email);
     }
 
     #[tokio::test]
