@@ -30,6 +30,7 @@ from .util import wait_port
 @dataclass
 class AdminApiTestCase:
     id: str
+    # Several permissions that are all required are joined with "+"
     permission: Optional[str]
     call: Callable[[sdk.DefaultApi, Dict[str, object]], sdk.ApiResponse]
     expected_statuses: Set[int]
@@ -836,7 +837,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="reset_sso_provider_bindings",
-        permission="sso_providers_manage",
+        permission="sso_providers_manage+users_edit",
         call=lambda api, r: api.reset_sso_provider_bindings_with_http_info(
             r["sso_provider_id"]
         ),
@@ -1391,7 +1392,11 @@ def test_admin_api_permission_enforcement(
     # Base-check endpoints (permission=None) admit any admin. An admin holds at least one
     # permission — a permissionless role is not a real admin — so grant a benign baseline.
     allow_payload = make_limited_admin_role_payload(
-        **({case.permission: True} if case.permission else {"sessions_view": True})
+        **(
+            {p: True for p in case.permission.split("+")}
+            if case.permission
+            else {"sessions_view": True}
+        )
     )
     allowed_role = _create_admin_role(admin_client, allow_payload)
     allowed_user = _create_user_with_role(admin_client, allowed_role.id)

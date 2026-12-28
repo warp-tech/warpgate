@@ -21,7 +21,7 @@ struct NewSsoCredential {
     /// only one provider
     provider_id: Option<Uuid>,
     /// Name of the provider. Read if there is no `provider_id`
-    #[oai(deprecated, validator(min_length = 1, max_length = 255))]
+    #[oai(deprecated)]
     provider: Option<String>,
     /// Value of the provider's bootstrap claim that the user's first login has
     #[oai(validator(min_length = 1, max_length = 255))]

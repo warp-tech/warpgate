@@ -7788,9 +7788,7 @@
           "provider": {
             "type": "string",
             "description": "Name of the provider. Read if there is no `provider_id`",
-            "deprecated": true,
-            "maxLength": 255,
-            "minLength": 1
+            "deprecated": true
           },
           "bootstrap_value": {
             "type": "string",
