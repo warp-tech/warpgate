@@ -69,7 +69,7 @@
         </div>
         <select
             class="form-select"
-            style="max-width: 120px"
+            style="max-width: 120px;"
             aria-label="Unit"
             bind:value={selectedUnit}
             onchange={emit}

@@ -551,7 +551,7 @@
         placeholder="Search..."
         type="text"
         class="form-control form-control-sm flex-grow-1"
-        style="min-width: 12rem"
+        style="min-width: 12rem;"
         bind:value={searchQuery}
         onkeyup={() => search()}
     >
