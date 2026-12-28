@@ -1,7 +1,8 @@
 use ironrdp_core::{Encode as _, WriteCursor, cast_int, cast_length};
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_graphics::rdp6::{
-    ABgrChannels, ARgbChannels, BgrAChannels, BitmapEncodeError, BitmapStreamEncoder, RgbAChannels,
+    ABgrChannels, ARgbChannels, BgrAChannels, BitmapEncodeError, BitmapStreamEncoder, PixelFormat as Channels,
+    RgbAChannels,
 };
 use ironrdp_pdu::bitmap::{self, BitmapData, BitmapUpdateData, Compression};
 use ironrdp_pdu::geometry::InclusiveRectangle;
@@ -120,7 +121,7 @@ impl BitmapEncoder {
     }
 
     fn encode_iter<'a, P>(
-        mut encoder: BitmapStreamEncoder,
+        encoder: BitmapStreamEncoder,
         format: PixelFormat,
         src: P,
         dst: &mut [u8],
@@ -128,21 +129,61 @@ impl BitmapEncoder {
     where
         P: Iterator<Item = &'a [u8]> + Clone,
     {
-        let written = match format {
-            PixelFormat::ARgb32 | PixelFormat::XRgb32 => {
-                encoder.encode_pixels_stream::<_, ARgbChannels>(src, dst, true)?
-            }
-            PixelFormat::RgbA32 | PixelFormat::RgbX32 => {
-                encoder.encode_pixels_stream::<_, RgbAChannels>(src, dst, true)?
-            }
-            PixelFormat::ABgr32 | PixelFormat::XBgr32 => {
-                encoder.encode_pixels_stream::<_, ABgrChannels>(src, dst, true)?
-            }
-            PixelFormat::BgrA32 | PixelFormat::BgrX32 => {
-                encoder.encode_pixels_stream::<_, BgrAChannels>(src, dst, true)?
-            }
-        };
+        match format {
+            PixelFormat::ARgb32 | PixelFormat::XRgb32 => Self::encode_opaque::<_, ARgbChannels>(encoder, src, dst),
+            PixelFormat::RgbA32 | PixelFormat::RgbX32 => Self::encode_opaque::<_, RgbAChannels>(encoder, src, dst),
+            PixelFormat::ABgr32 | PixelFormat::XBgr32 => Self::encode_opaque::<_, ABgrChannels>(encoder, src, dst),
+            PixelFormat::BgrA32 | PixelFormat::BgrX32 => Self::encode_opaque::<_, BgrAChannels>(encoder, src, dst),
+        }
+    }
 
-        Ok(written)
+    /// Encode the colour planes after an opaque alpha plane. Windows App on macOS swaps red and blue in a 32 bpp
+    /// planar bitmap without an alpha plane. A desktop bitmap is opaque, whatever its source's alpha bytes hold
+    fn encode_opaque<'a, P, C>(
+        mut encoder: BitmapStreamEncoder,
+        src: P,
+        dst: &mut [u8],
+    ) -> Result<usize, BitmapEncodeError>
+    where
+        P: Iterator<Item = &'a [u8]> + Clone,
+        C: Channels,
+    {
+        let r = src.clone().map(C::r);
+        let g = src.clone().map(C::g);
+        let b = src.clone().map(C::b);
+        let a = src.map(|_| 0xFF);
+        encoder.encode_channels_stream_alpha((r, g, b, a), dst, true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ironrdp_graphics::image_processing::PixelFormat;
+    use ironrdp_graphics::rdp6::{BitmapStreamDecoder, BitmapStreamEncoder};
+    use ironrdp_pdu::bitmap::rdp6::BitmapStreamHeader;
+
+    use super::BitmapEncoder;
+
+    #[test]
+    fn planar_bitmaps_carry_an_opaque_alpha_plane() {
+        // B, G, R, A with a transparent alpha byte
+        let pixel = [0xE4, 0xC9, 0xC1, 0x00];
+        let mut stream = vec![0; 1024];
+        let len = BitmapEncoder::encode_iter(
+            BitmapStreamEncoder::new(4, 1),
+            PixelFormat::BgrA32,
+            core::iter::repeat_n(&pixel[..], 4),
+            &mut stream,
+        )
+        .unwrap();
+
+        let header = ironrdp_core::decode::<BitmapStreamHeader>(&stream[..len]).unwrap();
+        assert!(header.use_alpha);
+
+        let mut rgb = Vec::new();
+        BitmapStreamDecoder::default()
+            .decode_bitmap_stream_to_rgb24(&stream[..len], &mut rgb, 4, 1)
+            .unwrap();
+        assert_eq!(rgb, [0xC1, 0xC9, 0xE4].repeat(4));
     }
 }
