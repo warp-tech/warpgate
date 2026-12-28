@@ -43,6 +43,8 @@ impl Default for Screen {
 
 const BG: Rgb888 = Rgb888::new(0x14, 0x14, 0x1a);
 const FG: Rgb888 = Rgb888::new(0xc1, 0xc9, 0xe4);
+/// Longest mask drawn. The row has to fit on the screen
+const PASSWORD_MASK_MAX: usize = 32;
 
 pub fn render_connecting(screen: Screen, tick: u64) -> Vec<u8> {
     render(screen, tick, "Connecting", None)
@@ -75,6 +77,10 @@ pub enum AuthPrompt {
     Otp {
         entered: String,
     },
+    /// The client sent no password up front
+    Password {
+        entered_len: usize,
+    },
 }
 
 pub fn render_authentication(screen: Screen, tick: u64, prompt: &AuthPrompt) -> Vec<u8> {
@@ -105,6 +111,15 @@ pub fn render_authentication(screen: Screen, tick: u64, prompt: &AuthPrompt) -> 
                 text: entered,
                 slots: OTP_DIGITS,
             }),
+        ),
+        AuthPrompt::Password { entered_len } => render(
+            screen,
+            tick,
+            &format!(
+                "Warpgate password:\n{}_",
+                "*".repeat((*entered_len).min(PASSWORD_MASK_MAX))
+            ),
+            None,
         ),
     }
 }

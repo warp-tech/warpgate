@@ -32,6 +32,7 @@ fn screen(n: u8, tick: u64) -> Vec<u8> {
                 security_key: "1234".into(),
             },
         ),
+        6 => render_authentication(screen, tick, &AuthPrompt::Password { entered_len: 5 }),
         _ => render_connecting(screen, tick),
     }
 }
@@ -39,7 +40,7 @@ fn screen(n: u8, tick: u64) -> Vec<u8> {
 fn main() -> Result<(), Box<dyn Error>> {
     let (w, h) = (usize::from(SCREEN_W), usize::from(SCREEN_H));
     let mut window = Window::new(
-        "Warpgate hold screen — keys 1-5 switch, Esc quits",
+        "Warpgate hold screen — keys 1-6 switch, Esc quits",
         w,
         h,
         WindowOptions::default(),
@@ -52,6 +53,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         (Key::Key3, 3),
         (Key::Key4, 4),
         (Key::Key5, 5),
+        (Key::Key6, 6),
     ];
 
     let mut current = 1u8;

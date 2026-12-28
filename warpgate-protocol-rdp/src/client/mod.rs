@@ -24,7 +24,6 @@ use ironrdp_connector::credssp::{CredsspAuth, CredsspSequence, KerberosConfig};
 use ironrdp_connector::{self as connector, ConnectionResult, Credentials, Sequence};
 use ironrdp_core::{MonotonicInstant, WriteBuf};
 use ironrdp_displaycontrol::client::DisplayControlClient;
-use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp_egfx::pdu::{Codec1Type, GfxPdu};
@@ -100,18 +99,9 @@ pub async fn run(
         .ok();
 
     let RdpTargetAuth::Password(auth) = &options.auth;
-    // The viewer-supplied size is untrusted; bound it the same way the native viewer's is,
-    // then make it a size the layout PDU accepts (even width), as the resize path does.
     let (width, height) = bound_desktop_size(width, height);
-    let (width, height) =
-        MonitorLayoutEntry::adjust_display_size(u32::from(width), u32::from(height));
     let password = auth.password.resolve(&*secrets).await?;
-    let config = build_config(
-        &options,
-        password.expose_secret(),
-        width as u16,
-        height as u16,
-    );
+    let config = build_config(&options, password.expose_secret(), width, height);
 
     let (clipboard_tx, clipboard_rx) = unbounded_channel();
     let clipboard = Clipboard::deferred(ClientClipboardSink(clipboard_tx));
@@ -250,12 +240,8 @@ async fn active_loop(
                     }
                 }
                 if let Some((width, height)) = resize {
-                    // The layout PDU rejects odd widths and sizes outside 200..=8192.
                     let (width, height) = bound_desktop_size(width, height);
-                    let size = MonitorLayoutEntry::adjust_display_size(
-                        u32::from(width),
-                        u32::from(height),
-                    );
+                    let size = (u32::from(width), u32::from(height));
                     pending_resize = (size != requested_size).then_some(size);
                 }
                 if ops.is_empty() {

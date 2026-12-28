@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bytes::Bytes;
-use ironrdp_displaycontrol::pdu::{DisplayControlMonitorLayout, MonitorLayoutEntry};
+use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
 use ironrdp_server::{
     BitmapUpdate, CredentialDecision, CredentialValidationError, CredentialValidator, Credentials,
     DesktopSize, DisplayContext, DisplayUpdate, KeyboardEvent, MouseButton, MouseEvent,
@@ -316,10 +316,9 @@ fn primary_monitor_size(layout: &DisplayControlMonitorLayout) -> Option<DesktopS
         .iter()
         .find(|monitor| monitor.is_primary())?;
     let (width, height) = monitor.dimensions();
-    let (width, height) = MonitorLayoutEntry::adjust_display_size(width, height);
     Some(clamp_desktop_size(DesktopSize {
-        width: u16::try_from(width).ok()?,
-        height: u16::try_from(height).ok()?,
+        width: u16::try_from(width).unwrap_or(u16::MAX),
+        height: u16::try_from(height).unwrap_or(u16::MAX),
     }))
 }
 
@@ -623,6 +622,11 @@ mod desktop_size_tests {
     #[test]
     fn honours_a_reasonable_request() {
         assert_eq!(clamp_desktop_size(size(2560, 1440)), size(2560, 1440));
+    }
+
+    #[test]
+    fn rounds_an_odd_width_down() {
+        assert_eq!(clamp_desktop_size(size(1205, 799)), size(1204, 799));
     }
 
     #[test]
