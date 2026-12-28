@@ -104,6 +104,7 @@
 <ParametersForm
     title="recordings"
     fields={[
+        'desktopRecordingFrameRate',
         'recordDesktopKeyboardInput',
         'recordScp',
         'recordingsEnable',
@@ -456,6 +457,20 @@
                     Disable if recording passwords typed in by users in various
                     applications is a security concern.
                 </HelpText>
+                <FormGroup
+                    floating
+                    label="Remote desktop frame rate limit (fps)"
+                    class="mt-2"
+                >
+                    <input
+                        type="number"
+                        min="1"
+                        max="30"
+                        required
+                        class="form-control"
+                        bind:value={parameters.desktopRecordingFrameRate}
+                    >
+                </FormGroup>
                 <label for="recordScp" class="d-flex align-items-center mt-2">
                     <Input
                         id="recordScp"
