@@ -26,11 +26,17 @@
             label: 'Warpgate user',
             value: result.matchedUser,
             text: 'none',
-            note:
-                !result.matchedUser &&
-                (result.wouldCreateUser
-                    ? `${result.preferredUsername} would be created.`
-                    : 'The login would be refused.'),
+            note: result.matchedUser
+                ? result.wouldBindCredential &&
+                  'A login would bind the pending SSO credential to this subject.'
+                : result.wouldCreateUser
+                  ? `${result.preferredUsername} would be created.`
+                  : 'The login would be refused.',
+        },
+        {
+            label: 'First login claim value',
+            value: result.bootstrapValue,
+            text: 'none',
         },
         {
             label: 'E-mail',
@@ -72,6 +78,7 @@
             <CopyableTextArea label={row.label} value={row.value} />
         {:else}
             <div class="mb-3">
+                <!-- svelte-ignore a11y_label_has_associated_control -->
                 <label class="d-block">{row.label}</label>
                 {row.text}
             </div>

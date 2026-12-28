@@ -1,9 +1,9 @@
 <script lang="ts">
-    import { FormGroup, Input } from '@sveltestrap/sveltestrap'
+    import { Button, FormGroup, Input } from '@sveltestrap/sveltestrap'
     import {
         api,
         type ParameterValues,
-        SsoMatchBy,
+        type SsoProvider,
         SsoProviderReturnUrlPrefix,
         type SsoProviderUrls,
         SsoReturnUrlDomainPreference,
@@ -13,9 +13,9 @@
     import Section from 'admin/lib/Section.svelte'
     import SectionedForm from 'admin/lib/SectionedForm.svelte'
     import CopyableTextArea from 'common/CopyableTextArea.svelte'
+    import { stringifyError } from 'common/errors'
     import InfoBox from 'common/InfoBox.svelte'
     import SecretRefInput from 'common/SecretRefInput.svelte'
-    import type { Snippet } from 'svelte'
     import AuthPolicyEditor from '../users/AuthPolicyEditor.svelte'
     import {
         type SsoProviderForm,
@@ -27,10 +27,38 @@
 
     interface Props {
         form: SsoProviderForm
-        creating: boolean
+        error: string | null
+        // Absent while creating
+        provider?: SsoProvider
     }
 
-    let { form = $bindable(), creating }: Props = $props()
+    async function resetBindings() {
+        if (
+            !provider ||
+            !confirm(
+                `Reset the subject bindings of ${provider.name}? Each credential will be bound again the next time the user logs in.`,
+            )
+        ) {
+            return
+        }
+        error = null
+        try {
+            const { ambiguous } = await api.resetSsoProviderBindings({
+                id: provider.id,
+            })
+            provider = await api.getSsoProviderConfig({ id: provider.id })
+            if (ambiguous) {
+                error = `${ambiguous} credentials have duplicate claim values and have been skipped.`
+            }
+        } catch (e) {
+            error = await stringifyError(e)
+            throw e
+        }
+    }
+
+    let { form = $bindable(), error = $bindable(), provider }: Props = $props()
+    const creating = $derived(!provider)
+    const claim = $derived(form.bootstrapClaim.trim())
 
     const mapsRoles = $derived(form.kind !== 'apple')
     const readsClaims = $derived(
@@ -88,10 +116,55 @@
             ? discovery
             : undefined,
     )
+    // Claims about the token or the login. None says who the user is or
+    // which groups they have
+    const TOKEN_CLAIMS = new Set([
+        'sub',
+        'iss',
+        'aud',
+        'azp',
+        'exp',
+        'iat',
+        'nbf',
+        'jti',
+        'nonce',
+        'auth_time',
+        'acr',
+        'amr',
+        'sid',
+        'at_hash',
+        'c_hash',
+        's_hash',
+    ])
+    // Not text, or not specific to one user
+    const NOT_IDENTIFYING_CLAIMS = new Set([
+        'email_verified',
+        'phone_number_verified',
+        'updated_at',
+        'address',
+        'groups',
+        'roles',
+        'locale',
+        'zoneinfo',
+        'gender',
+        'birthdate',
+        'picture',
+    ])
     const discoveredClaims = $derived.by(() => {
         const claims = discovered?.claimsSupported
-        return claims ? [...claims].sort() : undefined
+        return claims
+            ? claims.filter(claim => !TOKEN_CLAIMS.has(claim)).sort()
+            : undefined
     })
+    const bootstrapClaims = $derived(
+        [
+            ...new Set([
+                'email',
+                'preferred_username',
+                ...(discoveredClaims ?? []),
+            ]),
+        ].filter(claim => !NOT_IDENTIFYING_CLAIMS.has(claim)),
+    )
     const offersClaim = (claim: string) =>
         !discovered?.claimsSupported ||
         discovered.claimsSupported.includes(claim)
@@ -131,6 +204,10 @@
         collapsible
         collapsed={!creating}
     >
+        <HelpText>
+            This is the information about Warpgate that the SSO provider needs
+            to know
+        </HelpText>
         <SsoSetupHint kind={form.kind} />
         {#if urls?.returnUrl}
             <CopyableTextArea
@@ -154,8 +231,8 @@
                 value={urls.backchannelLogoutUrl}
             />
             <HelpText class="mb-3">
-                Register it at the provider to end Warpgate sessions when the
-                user logs out there.
+                Optionally register this at the provider to automatically log
+                out Warpgate sessions when the user logs out at the provider.
             </HelpText>
         {/if}
     </Section>
@@ -165,6 +242,8 @@
         bodyTitle="Provider information"
         title="Provider"
     >
+        <HelpText> Copy and paste these from the SSO provider </HelpText>
+
         {#if form.kind === 'azure'}
             <FormGroup floating label="Directory (tenant) ID">
                 <Input
@@ -225,20 +304,40 @@
     </Section>
 
     <Section id="users" title="Users">
-        <FormGroup floating label="Match users by">
-            <Input type="select" bind:value={form.matchBy}>
-                <option value={SsoMatchBy.Email}>E-mail</option>
-                <option value={SsoMatchBy.Subject}>Subject (sub)</option>
-            </Input>
+        <FormGroup floating label="First login claim">
+            <Input
+                bind:value={form.bootstrapClaim}
+                maxlength={255}
+                list="sso-bootstrap-claims"
+            />
         </FormGroup>
-        {#if form.matchBy === SsoMatchBy.Subject}
-            <HelpText class="mb-3">
-                Match by exact subject reported by the provider. Once a user
-                logs in for the first time (with a matching e-mail), their
-                subject value is stored in the corresponding SSO credential, and
-                from that point only the subject is verified once.
-            </HelpText>
+        <datalist id="sso-bootstrap-claims">
+            {#each bootstrapClaims as claim (claim)}
+                <option value={claim}></option>
+            {/each}
+        </datalist>
+        {#if provider?.pendingCredentialCount &&
+            claim !== (provider.bootstrapClaim ?? '')}
+            <InfoBox variant="warning">
+                {provider.pendingCredentialCount} pending credentials are mapped
+                to the {provider.bootstrapClaim} claim and will need to be
+                edited manually.
+            </InfoBox>
         {/if}
+        {#if claim && claim !== 'email'}
+            <InfoBox variant="warning">
+                The provider can only verify the value of the
+                <code>email</code> claim. Make sure you're using a claim that
+                users cannot control themselves.
+            </InfoBox>
+        {/if}
+        <HelpText class="mb-3">
+            This claim is used when you're manually adding SSO credentials for
+            users. It will be matched on first login and upgraded to a
+            <code>sub</code> claim after that. If left empty, every credential
+            needs a <code>sub</code> claim value entered manually.
+        </HelpText>
+
         <Input
             type="switch"
             label="Automatically create users on first login"
@@ -454,6 +553,25 @@
             bind:checked={form.disableLocalLogout}
         />
         <HelpText>Hides the logout button in Warpgate</HelpText>
+
+        {#if provider &&
+            provider.credentialCount > provider.pendingCredentialCount}
+            <div class="d-flex align-items-center gap-3">
+                <div>
+                    <div>Subject-bound credentials</div>
+                    <div class="text-muted">
+                        Resetting clears the stored subject values
+                    </div>
+                </div>
+                <strong class="ms-auto">
+                    {provider.credentialCount - provider.pendingCredentialCount}
+                    credentials
+                </strong>
+                <Button color="secondary" onclick={resetBindings}>
+                    Reset
+                </Button>
+            </div>
+        {/if}
     </Section>
 
     <Section id="kubelogin" title="kubelogin" collapsible collapsed>

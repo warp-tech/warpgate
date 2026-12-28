@@ -71,9 +71,12 @@ pub struct UserTotpCredential {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Object)]
 pub struct UserSsoCredential {
-    pub provider: Option<String>,
-    pub email: Option<String>,
-    /// The IdP's `sub` claim, matched when the provider has `match_by: subject`
+    pub provider_id: Uuid,
+    /// A value of `bootstrap_claim` that identifies the user before the first login
+    pub bootstrap_value: Option<String>,
+    /// The claim that `bootstrap_value` is a value of
+    pub bootstrap_claim: Option<String>,
+    /// The IdP's `sub` claim. `None` until the first login
     pub subject: Option<String>,
 }
 

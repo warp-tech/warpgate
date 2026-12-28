@@ -21,7 +21,7 @@
         faKeyboard,
         faMobileScreen,
     } from '@fortawesome/free-solid-svg-icons'
-    import { Button, Tooltip } from '@sveltestrap/sveltestrap'
+    import { Badge, Button, Tooltip } from '@sveltestrap/sveltestrap'
     import {
         api,
         CredentialKind,
@@ -233,27 +233,28 @@
     }
 
     async function saveSsoCredential(
-        provider: string | null,
-        email: string | null,
+        providerId: string,
+        bootstrapValue: string | null,
         subject: string | null,
     ) {
+        const newSsoCredential = {
+            providerId,
+            bootstrapValue: bootstrapValue ?? undefined,
+            subject: subject ?? undefined,
+        }
         if (editingSsoCredentialInstance) {
-            editingSsoCredentialInstance.provider = provider ?? undefined
-            editingSsoCredentialInstance.email = email ?? undefined
-            editingSsoCredentialInstance.subject = subject ?? undefined
-            await api.updateSsoCredential({
-                userId,
-                id: editingSsoCredentialInstance.id,
-                newSsoCredential: editingSsoCredentialInstance,
-            })
+            Object.assign(
+                editingSsoCredentialInstance,
+                await api.updateSsoCredential({
+                    userId,
+                    id: editingSsoCredentialInstance.id,
+                    newSsoCredential,
+                }),
+            )
         } else {
             const credential = await api.createSsoCredential({
                 userId,
-                newSsoCredential: {
-                    provider: provider ?? undefined,
-                    email: email ?? undefined,
-                    subject: subject ?? undefined,
-                },
+                newSsoCredential,
             })
             credentials.push({
                 kind: CredentialKind.Sso,
@@ -424,16 +425,11 @@
                     <Fa fw icon={faIdBadge} />
                     <span class="label">Single sign-on</span>
                     <span class="text-muted me-auto">
-                        {[
-                            credential.email,
-                            credential.subject && `sub ${credential.subject}`,
-                        ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        {#if credential.provider}
-                            ({credential.provider})
-                        {/if}
+                        {credential.bootstrapValue}
                     </span>
+                    {#if !credential.subject}
+                        <Badge color="warning">Pending</Badge>
+                    {/if}
                 {/if}
 
                 {#if credential.kind === CredentialKind.PublicKey ||

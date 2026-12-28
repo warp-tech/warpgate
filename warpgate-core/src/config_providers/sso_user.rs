@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use tracing::debug;
-use warpgate_common::auth::{AuthCredential, SsoIdentityError};
+use warpgate_common::auth::AuthCredential;
 use warpgate_common::{RoleMappings, SsoProviderConfig, WarpgateError};
 use warpgate_sso::SsoLoginResponse;
 
@@ -15,17 +15,11 @@ pub async fn resolve_and_map_sso_user<C: ConfigProvider + Send + ?Sized>(
     provider_config: &SsoProviderConfig,
     response: &SsoLoginResponse,
 ) -> Result<Option<String>, WarpgateError> {
-    let identity = match response.identity(provider_config.match_by) {
-        Ok(identity) => identity,
-        Err(SsoIdentityError::EmailNotVerified) => {
-            tracing::warn!("Rejecting SSO user with explicitly unverified email");
-            return Ok(None);
-        }
-        Err(SsoIdentityError::NoEmail) => return Ok(None),
-    };
     let cred = AuthCredential::Sso {
         provider: provider_config.name.clone(),
-        identity,
+        identity: response
+            .identity(provider_config.bootstrap_claim.as_deref())
+            .0,
     };
 
     let Some(username) = cp

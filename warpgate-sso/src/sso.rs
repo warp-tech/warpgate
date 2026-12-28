@@ -478,7 +478,10 @@ impl SsoClient {
             .await?;
 
         let user_info_req = client
-            .user_info(token_response.access_token().to_owned(), None)
+            .user_info(
+                token_response.access_token().to_owned(),
+                Some(claims.subject().clone()),
+            )
             .map_err(|err| {
                 debug!("Provider has no usable userinfo endpoint: {err}");
                 err

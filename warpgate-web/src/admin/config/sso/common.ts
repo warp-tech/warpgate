@@ -6,7 +6,6 @@ import type {
     UserRequireCredentialsPolicy,
 } from 'admin/lib/api'
 import {
-    SsoMatchBy,
     SsoProviderReturnUrlPrefix,
     SsoReturnUrlDomainPreference,
 } from 'admin/lib/api'
@@ -99,7 +98,8 @@ export interface SsoProviderForm {
     trustedAudiences: string
     trustUnknownAudiences: boolean
     autoCreateUsers: boolean
-    matchBy: SsoMatchBy
+    /** Empty: none */
+    bootstrapClaim: string
     // Off: created users get the global default policy
     customCredentialPolicy: boolean
     defaultCredentialPolicy: UserRequireCredentialsPolicy
@@ -146,7 +146,7 @@ export function newSsoProviderForm(
         trustedAudiences: '',
         trustUnknownAudiences: false,
         autoCreateUsers: false,
-        matchBy: SsoMatchBy.Email,
+        bootstrapClaim: 'email',
         customCredentialPolicy: false,
         defaultCredentialPolicy: {},
         returnUrlDomain: SsoReturnUrlDomainPreference.ExternalHost,
@@ -209,7 +209,7 @@ export function ssoProviderToForm(provider: SsoProvider): SsoProviderForm {
     form.clientId = p.clientId
     form.clientSecret = storedReference(p.clientSecret)
     form.autoCreateUsers = provider.autoCreateUsers ?? false
-    form.matchBy = provider.matchBy ?? form.matchBy
+    form.bootstrapClaim = provider.bootstrapClaim ?? ''
     form.customCredentialPolicy = !!provider.defaultCredentialPolicy
     form.defaultCredentialPolicy = provider.defaultCredentialPolicy ?? {}
     form.returnUrlDomain = provider.returnUrlDomain ?? form.returnUrlDomain
@@ -316,7 +316,7 @@ export function ssoProviderConfig(form: SsoProviderForm): SsoProviderConfig {
         returnUrlDomain: form.returnUrlDomain,
         returnUrlPrefix: form.returnUrlPrefix,
         autoCreateUsers: form.autoCreateUsers,
-        matchBy: form.matchBy,
+        bootstrapClaim: form.bootstrapClaim.trim() || null,
         roleMappings: mappingsFromForm(
             mapsRoles && form.mapRoles,
             form.roleMappings,
@@ -401,6 +401,6 @@ function probe(
         returnDomainWhitelist: optionalWords(form.returnDomainWhitelist),
         returnUrlDomain: form.returnUrlDomain,
         returnUrlPrefix: form.returnUrlPrefix,
-        matchBy: form.matchBy,
+        bootstrapClaim: form.bootstrapClaim.trim() || null,
     }
 }
