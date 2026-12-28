@@ -48,7 +48,7 @@ pub struct Services {
     pub cluster: Arc<Cluster>,
     pub state: Arc<Mutex<State>>,
     pub config_provider: Arc<ConfigProviderEnum>,
-    pub auth_state_store: Arc<Mutex<AuthStateStore>>,
+    pub auth_state_store: Arc<AuthStateStore>,
     pub admin_token: Arc<Option<Secret<String>>>,
     pub rate_limiter_registry: Arc<Mutex<RateLimiterRegistry>>,
     pub login_protection: Arc<LoginProtectionService>,
@@ -210,17 +210,17 @@ impl Services {
 
         let login_protection = Arc::new(LoginProtectionService::new(db.clone()).await?);
 
-        let auth_state_store = Arc::new(Mutex::new(AuthStateStore::new(ApprovalRequestSink {
+        let auth_state_store = Arc::new(AuthStateStore::new(ApprovalRequestSink {
             db: db.clone(),
             cluster: cluster.clone(),
-        })));
+        }));
 
         tokio::spawn({
             let auth_state_store = auth_state_store.clone();
             let db = db.clone();
             async move {
                 loop {
-                    auth_state_store.lock().await.vacuum();
+                    auth_state_store.vacuum();
                     // Approval requests are normally deleted by their resolver
                     // or their waiter; rows whose owning node died are aged out
                     // here.
@@ -428,7 +428,7 @@ impl Services {
                 .await?;
         }
 
-        Ok(self.auth_state_store.lock().await.create(
+        Ok(self.auth_state_store.create(
             session_id,
             &user,
             protocol,
@@ -626,9 +626,8 @@ mod tests {
         services.state.lock().await.remove_session(ended).await;
         services.state.lock().await.discard_session(discarded).await;
 
-        let store = services.auth_state_store.lock().await;
-        assert!(store.get(&ended).is_none());
-        assert!(store.get(&discarded).is_none());
+        assert!(services.auth_state_store.get(&ended).is_none());
+        assert!(services.auth_state_store.get(&discarded).is_none());
     }
 
     async fn connection_logging_in(

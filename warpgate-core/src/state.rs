@@ -29,8 +29,7 @@ pub struct State {
     rate_limiter_registry: Arc<Mutex<RateLimiterRegistry>>,
     change_sender: broadcast::Sender<()>,
     post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
-    /// Lock order: `State` first, then this. Code that holds this lock must not lock `State`
-    auth_states: Arc<Mutex<AuthStateStore>>,
+    auth_states: Arc<AuthStateStore>,
 }
 
 impl State {
@@ -39,7 +38,7 @@ impl State {
         rate_limiter_registry: &Arc<Mutex<RateLimiterRegistry>>,
         node_id: NodeId,
         post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
-        auth_states: &Arc<Mutex<AuthStateStore>>,
+        auth_states: &Arc<AuthStateStore>,
     ) -> Arc<Mutex<Self>> {
         let sender = broadcast::channel(2).0;
         Arc::new(Mutex::new(Self {
@@ -228,7 +227,7 @@ impl State {
     /// part of the attempt and are discarded with it.
     pub async fn discard_session(&mut self, id: UserSessionId) {
         self.user_sessions.remove(&id);
-        self.auth_states.lock().await.remove(&id);
+        self.auth_states.remove(&id);
 
         if let Err(error) = TargetSession::Entity::delete_many()
             .filter(TargetSession::Column::UserSessionId.eq(id))
@@ -272,7 +271,7 @@ impl State {
         // handle dropped just before this call detaches the entry without
         // ending anything, and ending the row is the whole point of the call.
         self.user_sessions.remove(&id);
-        self.auth_states.lock().await.remove(&id);
+        self.auth_states.remove(&id);
 
         if let Err(error) =
             crate::user_sessions::mark_ended_including_target_sessions(&self.db, id).await
@@ -466,8 +465,8 @@ mod tests {
         ))
     }
 
-    fn auth_states() -> Arc<Mutex<AuthStateStore>> {
-        Arc::new(Mutex::new(AuthStateStore::without_request_recording()))
+    fn auth_states() -> Arc<AuthStateStore> {
+        Arc::new(AuthStateStore::without_request_recording())
     }
 
     fn test_state(db: &DatabaseConnection) -> Arc<Mutex<State>> {

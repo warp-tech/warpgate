@@ -249,7 +249,7 @@ pub async fn admit_desktop_session<O: FromTargetOptions + Send + Sync>(
     hold: &AdmissionHold,
 ) -> Result<AdmittedTarget<O>, WarpgateError> {
     let session_id = server_handle.lock().await.user_session_id();
-    let state = services.auth_state_store.lock().await.get(&session_id);
+    let state = services.auth_state_store.get(&session_id);
     let credentials = match state {
         Some(state) => state.lock().await.remembered_by(),
         None => RememberApprovalBy::Nothing,

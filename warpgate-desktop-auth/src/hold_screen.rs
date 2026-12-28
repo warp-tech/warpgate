@@ -169,8 +169,6 @@ where
 {
     let state = services
         .auth_state_store
-        .lock()
-        .await
         .get(&state_id)
         .context("auth state expired")?;
     let mut approval = state.lock().await.subscribe();

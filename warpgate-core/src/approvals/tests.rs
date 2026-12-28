@@ -1375,7 +1375,7 @@ pub(crate) mod delivery {
         let post_quantum_policy = Arc::new(crate::CachedParameter::new(db.clone(), |_| {
             Box::pin(async { Ok(Default::default()) })
         }));
-        let auth_state_store = Arc::new(Mutex::new(AuthStateStore::without_request_recording()));
+        let auth_state_store = Arc::new(AuthStateStore::without_request_recording());
         Services {
             db: db.clone(),
             recordings: Arc::new(SessionRecordings::new(db.clone(), &params, cluster.node_id)),
@@ -1480,7 +1480,7 @@ pub(crate) mod delivery {
         )
         .await;
 
-        let state_arc = services.auth_state_store.lock().await.create(
+        let state_arc = services.auth_state_store.create(
             &session_id,
             &user,
             Protocol::Ssh,
@@ -1554,7 +1554,7 @@ pub(crate) mod delivery {
         .await;
 
         // The state was since rebuilt for a different user.
-        let state_arc = services.auth_state_store.lock().await.create(
+        let state_arc = services.auth_state_store.create(
             &session_id,
             &test_user(),
             Protocol::Ssh,
@@ -1633,7 +1633,7 @@ pub(crate) mod delivery {
         let session_id = UserSessionId(Uuid::new_v4());
         let node = services.cluster.node_id;
 
-        let state_arc = services.auth_state_store.lock().await.create(
+        let state_arc = services.auth_state_store.create(
             &session_id,
             &user,
             Protocol::Ssh,
@@ -1672,7 +1672,7 @@ pub(crate) mod delivery {
         allow_web_approval_caching(&db).await;
         let user = test_user();
 
-        let earlier = services.auth_state_store.lock().await.create(
+        let earlier = services.auth_state_store.create(
             &UserSessionId(Uuid::new_v4()),
             &user,
             Protocol::Ssh,
@@ -1683,7 +1683,7 @@ pub(crate) mod delivery {
         );
         remember_approval_for(&db, &earlier).await;
 
-        let mut recording_store = AuthStateStore::new(ApprovalRequestSink {
+        let recording_store = AuthStateStore::new(ApprovalRequestSink {
             db: db.clone(),
             cluster: services.cluster.clone(),
         });
