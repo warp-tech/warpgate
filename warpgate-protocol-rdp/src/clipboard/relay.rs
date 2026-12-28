@@ -187,7 +187,22 @@ impl<S: RelaySink> CliprdrBackend for RelayClipboardBackend<S> {
     }
 
     fn on_request_format_list(&mut self) {
-        self.lock().announce_local(&self.sink);
+        let mut core = self.lock();
+        if !core.ready()
+            && matches!(
+                core.local_offer.as_ref(),
+                Some(LocalOffer {
+                    kind: LocalOfferKind::Files { .. },
+                    ..
+                })
+            )
+        {
+            // Unlike initiate_copy, initiate_file_copy rejects the Initialization state.
+            // Complete negotiation with an empty list; on_ready replays the retained files.
+            core.announce(&self.sink, ClipboardMessage::SendInitiateCopy(Vec::new()));
+        } else {
+            core.announce_local(&self.sink);
+        }
     }
 
     fn on_format_list_response(&mut self, _ok: bool) {
@@ -1738,6 +1753,36 @@ mod tests {
         assert_eq!(offer_id, latest);
         assert_eq!(formats[0].id(), ClipboardFormatId::CF_DIBV5);
         viewer.no_relay();
+    }
+
+    #[test]
+    fn deferred_files_initialize_empty_then_announce_on_ready() {
+        let mut target = Endpoint::deferred(RelaySide::Target);
+        let files = vec![FileDescriptor::new("large.bin").with_file_size(200 * 1024 * 1024)];
+        target.clipboard.handle(RelayMessage::FileOffer {
+            offer_id: 1,
+            files: files.clone(),
+            clip_data_id: Some(41),
+        });
+        target.no_request();
+
+        target.backend.on_request_format_list();
+        let Ok(ClipboardMessage::SendInitiateCopy(formats)) = target.requests.try_recv() else {
+            panic!("expected an initialization-safe format list");
+        };
+        assert!(formats.is_empty());
+
+        target.backend.on_ready();
+        let Ok(ClipboardMessage::SendInitiateFileCopy(announced)) = target.requests.try_recv()
+        else {
+            panic!("expected the retained file offer after Ready");
+        };
+        assert_eq!(announced, files);
+
+        target.backend.on_format_list_response(true);
+        assert!(target.clipboard.acks().pending());
+        target.backend.on_format_list_response(true);
+        assert!(!target.clipboard.acks().pending());
     }
 
     #[test]
