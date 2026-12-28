@@ -1,20 +1,17 @@
-Fork of `ironrdp-connector` 0.12.0.
+Fork of `ironrdp-connector` 0.14.0.
 
 ## Credential-less CredSSP (interactive logon)
 
-Upstream hardcodes `CredSspMode::WithCredentials`, so every NLA connection delegates
-`TSPasswordCreds` and the server auto-logs the session on with them. Warpgate's
-interactive-logon target option needs the opposite: authenticate the connection over
-CredSSP but delegate nothing, leaving the server to present its own sign-in screen.
+Warpgate's interactive-logon target option authenticates the connection over CredSSP but
+delegates nothing, leaving the server to present its own sign-in screen. The fork adds
+`Config::credssp_credentialless`, which makes `CredsspSequence::init_for_connector` select
+`CredSspMode::CredentialLess` through a `Delegation::Withheld` variant.
 
-The fork adds `Config::credssp_credentialless` and `CredsspSequence::init_with_mode`, a
-copy of `init` with a trailing `credentialless: bool` that selects
-`CredSspMode::CredentialLess` (sspi already implements it — empty `TSCredentials` in the
-final TSRequest). `init` keeps its signature and delegates with `false`. The only caller
-that needs the knob is `perform_credssp_step` in `ironrdp-async`, which is vendored
-alongside (see `vendor/ironrdp-async/PATCHES.md`) solely to pass it.
+Upstream's `ClientConnector::with_restricted_admin` sends the same empty credentials but is
+not a replacement: it negotiates Restricted Admin Mode, which the server must support and
+which logs the session on as the target computer's network identity.
 
-Worth offering upstream as a `Config` field; drop both forks once a release carries an
+Worth offering upstream as a `Config` field; drop the fork once a release carries an
 equivalent knob.
 
 `Cargo.toml` is the published one plus `warnings = { level = "allow", priority = 1 }`

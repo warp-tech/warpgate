@@ -1,40 +1,20 @@
-diff -ru ironrdp-server-1f4dee6b/src/encoder/mod.rs base/ironrdp-server/src/encoder/mod.rs
---- ironrdp-server-1f4dee6b/src/encoder/mod.rs	2026-10-27 12:18:23.000000000 -0700
-+++ base/ironrdp-server/src/encoder/mod.rs	2026-11-03 23:26:08.140331035 -0800
-@@ -801,7 +801,7 @@
-         let len = loop {
-             match self
-                 .remotefx
--                .encode(bitmap, buffer.as_mut_slice(), self.desktop_size.take())
-+                .encode(bitmap, buffer.as_mut_slice(), self.desktop_size)
-             {
-                 Err(e) => match e.kind() {
-                     ironrdp_core::EncodeErrorKind::NotEnoughBytes { .. } => {
-diff -ru ironrdp-server-1f4dee6b/src/builder.rs base/ironrdp-server/src/builder.rs
---- ironrdp-server-1f4dee6b/src/builder.rs
-+++ base/ironrdp-server/src/builder.rs
-@@ -13,7 +13,7 @@
+diff -ru a/src/builder.rs b/src/builder.rs
+--- a/src/builder.rs	2026-12-28 12:11:02.912610256 +0100
++++ b/src/builder.rs	2026-12-28 12:11:02.921264453 +0100
+@@ -15,7 +15,7 @@
  use super::handler::{KeyboardEvent, MouseEvent, RdpServerInputHandler};
  use super::server::{
-     ConnectionBinder, ConnectionHandler, ConnectionPolicy, CredentialValidator, RdpServer, RdpServerOptions,
--    RdpServerSecurity, StaticChannelFactory,
-+    RdpServerSecurity, StaticChannelFactory, TlsConfigSelector,
+     ConnectionBinder, ConnectionHandler, ConnectionPolicy, CredentialValidator, DynamicChannelFactory, RdpServer,
+-    RdpServerOptions, RdpServerSecurity, StaticChannelFactory,
++    RdpServerOptions, RdpServerSecurity, StaticChannelFactory, TlsConfigSelector,
  };
  use crate::error::ServerResult;
  #[cfg(feature = "usb")]
-@@ -65,6 +65,8 @@
-     remotefx_quant: Quant,
-     remotefx_entropy_coder: Option<EntropyBits>,
-     udp_bind_addr: Option<SocketAddr>,
-+    max_static_channel_message_size: Option<usize>,
-+    max_dynamic_channel_message_size: Option<usize>,
- }
- 
- pub struct RdpServerBuilder<State> {
-@@ -109,6 +111,15 @@
+@@ -117,6 +117,15 @@
+             },
          }
      }
- 
++
 +    pub fn with_tls_config_per_client(self, select: TlsConfigSelector) -> RdpServerBuilder<WantsHandler> {
 +        RdpServerBuilder {
 +            state: WantsHandler {
@@ -43,84 +23,25 @@ diff -ru ironrdp-server-1f4dee6b/src/builder.rs base/ironrdp-server/src/builder.
 +            },
 +        }
 +    }
-+
+ 
      pub fn with_hybrid(self, acceptor: impl Into<TlsAcceptor>, pub_key: Vec<u8>) -> RdpServerBuilder<WantsHandler> {
          RdpServerBuilder {
-             state: WantsHandler {
-@@ -180,6 +191,8 @@
-                 remotefx_quant: Quant::default(),
-                 remotefx_entropy_coder: None,
-                 udp_bind_addr: None,
-+                max_static_channel_message_size: None,
-+                max_dynamic_channel_message_size: None,
-             },
-         }
-     }
-@@ -216,6 +229,8 @@
-                 remotefx_quant: Quant::default(),
-                 remotefx_entropy_coder: None,
-                 udp_bind_addr: None,
-+                max_static_channel_message_size: None,
-+                max_dynamic_channel_message_size: None,
-             },
-         }
-     }
-@@ -471,6 +486,28 @@
-         self
-     }
- 
-+    /// Bounds the messages a client sends on each static channel. A message over the limit,
-+    /// declared or received, ends the session. Clipboard content travels as one message, so
-+    /// the limit must exceed the largest clipboard payload worth supporting. Without a dynamic
-+    /// channel limit, it also bounds each DRDYNVC PDU, which a conforming client keeps under
-+    /// 1,600 bytes.
-+    ///
-+    /// Unset by default: a message is bounded only by its declared length, up to 4 GiB.
-+    pub fn with_max_static_channel_message_size(mut self, max_message_size: usize) -> Self {
-+        self.state.max_static_channel_message_size = Some(max_message_size);
-+        self
-+    }
-+
-+    /// Bounds the messages a client sends on each dynamic channel; a declared length over the
-+    /// limit ends the session. It must cover the largest legitimate message of every attached
-+    /// dynamic channel, e.g. a 65,542-byte EGFX cache import offer.
-+    ///
-+    /// Unset by default: a message is bounded only by its declared length, up to 4 GiB.
-+    pub fn with_max_dynamic_channel_message_size(mut self, max_message_size: usize) -> Self {
-+        self.state.max_dynamic_channel_message_size = Some(max_message_size);
-+        self
-+    }
-+
-     pub fn build(self) -> RdpServer {
-         let mut server = RdpServer::new(
-             RdpServerOptions {
-@@ -483,6 +520,8 @@
-                 remotefx_quant: self.state.remotefx_quant,
-                 remotefx_entropy_coder: self.state.remotefx_entropy_coder,
-                 udp_bind_addr: self.state.udp_bind_addr,
-+                max_static_channel_message_size: self.state.max_static_channel_message_size,
-+                max_dynamic_channel_message_size: self.state.max_dynamic_channel_message_size,
-             },
-             self.state.handler,
-             self.state.display,
-diff -ru ironrdp-server-1f4dee6b/src/lib.rs base/ironrdp-server/src/lib.rs
---- ironrdp-server-1f4dee6b/src/lib.rs
-+++ base/ironrdp-server/src/lib.rs
-@@ -67,8 +67,8 @@
-     ConnectionInfo, ConnectionPolicy, ConnectionSource, CredentialDecision, CredentialValidationError,
-     CredentialValidator, Credentials, ErrorInfoDisconnectHandle, ExactMatchCredentialValidator, IncomingConnection,
-     NextConnection, PostConnectionAction, RdpServer, RdpServerOptions, RdpServerSecurity, ServerEvent,
--    ServerEventSender, ServerRedirectionHandle, SessionOutcome, StaticChannelFactory, TransportTls,
--    pick_remotefx_entropy_coder,
-+    ServerEventSender, ServerRedirectionHandle, SessionOutcome, StaticChannelFactory, TlsConfigSelector,
-+    TransportTls, pick_remotefx_entropy_coder,
+diff -ru a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs	2026-12-28 12:11:02.908946136 +0100
++++ b/src/lib.rs	2026-12-28 12:11:02.918474582 +0100
+@@ -72,7 +72,7 @@
+     CredentialValidator, Credentials, DEFAULT_REDRAW_INTERVAL, DynamicChannelFactory, ErrorInfoDisconnectHandle,
+     ExactMatchCredentialValidator, IncomingConnection, NextConnection, PendingSession, PostConnectionAction, RdpServer,
+     RdpServerHandle, RdpServerOptions, RdpServerSecurity, ServerEvent, ServerEventSender, ServerRedirectionHandle,
+-    SessionOutcome, StaticChannelFactory, TransportTls, WindowingOrders, WindowingOrdersStatus,
++    SessionOutcome, StaticChannelFactory, TlsConfigSelector, TransportTls, WindowingOrders, WindowingOrdersStatus,
+     pick_remotefx_entropy_coder,
  };
- pub use sound::{RdpsndServerHandler, RdpsndServerMessage, SoundServerFactory};
- #[cfg(feature = "usb")]
-diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
---- ironrdp-server-1f4dee6b/src/server.rs
-+++ base/ironrdp-server/src/server.rs
-@@ -55,7 +55,7 @@
+ #[cfg(feature = "__test")]
+diff -ru a/src/server.rs b/src/server.rs
+--- a/src/server.rs	2026-12-28 12:11:02.909823926 +0100
++++ b/src/server.rs	2026-12-28 12:11:02.919289331 +0100
+@@ -60,7 +60,7 @@
  use tokio::net::{TcpSocket, TcpStream};
  use tokio::sync::{Mutex, mpsc, oneshot};
  use tokio::task;
@@ -128,19 +49,8 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
 +use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
  use tracing::{debug, error, info, trace, warn};
  
- use crate::autodetect::{AutoDetectHandles, AutoDetectManager, AutoDetectOutcome};
-@@ -736,6 +736,10 @@
-     /// multitransport is offered. `None` disables the feature entirely. Set
-     /// via [`RdpServerBuilder::with_udp_transport`](crate::RdpServerBuilder::with_udp_transport).
-     pub udp_bind_addr: Option<SocketAddr>,
-+    /// See [`RdpServerBuilder::with_max_static_channel_message_size`](crate::RdpServerBuilder::with_max_static_channel_message_size).
-+    pub max_static_channel_message_size: Option<usize>,
-+    /// See [`RdpServerBuilder::with_max_dynamic_channel_message_size`](crate::RdpServerBuilder::with_max_dynamic_channel_message_size).
-+    pub max_dynamic_channel_message_size: Option<usize>,
- }
- 
- impl RdpServerOptions {
-@@ -848,10 +852,22 @@
+ use crate::autodetect::AutoDetectHandles;
+@@ -1190,10 +1190,22 @@
      .find_map(|(codec, _)| pick(codec))
  }
  
@@ -163,7 +73,7 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
      /// Used for both hybrid + hybrid-ex.
      Hybrid((TlsAcceptor, Vec<u8>)),
  }
-@@ -860,7 +876,7 @@
+@@ -1202,7 +1214,7 @@
      pub fn flag(&self) -> nego::SecurityProtocol {
          match self {
              RdpServerSecurity::None => nego::SecurityProtocol::empty(),
@@ -172,7 +82,7 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
              RdpServerSecurity::Hybrid(_) => nego::SecurityProtocol::HYBRID | nego::SecurityProtocol::HYBRID_EX,
          }
      }
-@@ -874,7 +890,7 @@
+@@ -1216,7 +1228,7 @@
      /// anyway (Enhanced Security only).
      fn tls_acceptor(&self) -> Option<&TlsAcceptor> {
          match self {
@@ -181,7 +91,7 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
              RdpServerSecurity::Tls(acceptor) | RdpServerSecurity::Hybrid((acceptor, _)) => Some(acceptor),
          }
      }
-@@ -1696,12 +1712,24 @@
+@@ -2414,12 +2426,24 @@
                      // which is empty only for `None`, and `accept_begin` yields
                      // `ShouldUpgrade` only when the negotiated flags are non-empty
                      // -- `None` always yields `Continue` instead (the arm below).
@@ -210,7 +120,7 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
                          Ok(accept) => accept,
                          Err(e) => {
                              warn!("Failed to TLS accept: {}", e);
-@@ -1871,6 +1899,18 @@
+@@ -2729,6 +2753,18 @@
      }
  }
  
@@ -229,8 +139,8 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
  /// Advance a stream that is now past the security upgrade: mark the acceptor
  /// accordingly and, under [`RdpServerSecurity::Hybrid`], run the CredSSP
  /// exchange.
-@@ -1904,7 +1944,7 @@
-         ironrdp_acceptor::accept_credssp_with(
+@@ -2762,7 +2798,7 @@
+         let result = ironrdp_acceptor::accept_credssp_with(
              framed,
              acceptor,
 -            &mut ironrdp_tokio::reqwest::ReqwestNetworkClient::new(),
@@ -238,42 +148,12 @@ diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
              client_name.into(),
              pub_key.clone(),
              None,
-@@ -2392,7 +2432,7 @@
-     fn supports_auto_reconnect(&self) -> bool {
-         matches!(
-             &self.opts.security,
--            RdpServerSecurity::Tls(_) | RdpServerSecurity::Hybrid(_)
-+            RdpServerSecurity::Tls(_) | RdpServerSecurity::TlsPerClient(_) | RdpServerSecurity::Hybrid(_)
-         )
+@@ -3352,7 +3388,7 @@
+         self.connection_binder.is_none()
+             && matches!(
+                 &self.opts.security,
+-                RdpServerSecurity::Tls(_) | RdpServerSecurity::Hybrid(_)
++                RdpServerSecurity::Tls(_) | RdpServerSecurity::TlsPerClient(_) | RdpServerSecurity::Hybrid(_)
+             )
      }
  
-@@ -2763,6 +2803,10 @@
-             dvc
-         };
- 
-+        let dvc = match self.opts.max_dynamic_channel_message_size {
-+            Some(max_message_size) => dvc.with_max_message_size(max_message_size),
-+            None => dvc,
-+        };
-         acceptor.attach_static_channel(dvc);
- 
-         for factory in &self.static_channel_factories {
-@@ -5183,6 +5227,9 @@
-             server.set_client_frame_ack_limit(core_limit);
-         }
-         conn.static_channels = result.static_channels;
-+        if let Some(max_message_size) = self.opts.max_static_channel_message_size {
-+            conn.static_channels.set_max_message_size(max_message_size);
-+        }
-         conn.client_supports_heartbeat = result
-             .client_early_capability_flags
-             .contains(ironrdp_pdu::gcc::ClientEarlyCapabilityFlags::SUPPORT_HEART_BEAT_PDU);
-@@ -6303,6 +6350,8 @@
-                 remotefx_quant: Quant::default(),
-                 remotefx_entropy_coder: None,
-                 udp_bind_addr: None,
-+                max_static_channel_message_size: None,
-+                max_dynamic_channel_message_size: None,
-             },
-             creds: None,
-             display: Arc::new(Mutex::new(Box::new(NoDisplay))),

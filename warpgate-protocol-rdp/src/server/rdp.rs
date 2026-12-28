@@ -494,10 +494,10 @@ impl InputHandler {
 impl RdpServerInputHandler for InputHandler {
     fn keyboard(&mut self, event: KeyboardEvent) {
         match event {
-            KeyboardEvent::Pressed { code, extended } => {
+            KeyboardEvent::Pressed { code, extended, .. } => {
                 self.send_key(None, Some(Scancode { code, extended }), true);
             }
-            KeyboardEvent::Released { code, extended } => {
+            KeyboardEvent::Released { code, extended, .. } => {
                 self.send_key(None, Some(Scancode { code, extended }), false);
             }
             KeyboardEvent::UnicodePressed(unit) => {

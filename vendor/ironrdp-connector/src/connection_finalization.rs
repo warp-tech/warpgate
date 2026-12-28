@@ -257,6 +257,10 @@ impl Sequence for ConnectionFinalizationSequence {
                         self.monitor_layout = Some(monitor_layout);
                         ConnectionFinalizationState::WaitForResponse
                     }
+                    ShareDataPdu::StatusInfoPdu(data) => {
+                        log_server_status(&data);
+                        ConnectionFinalizationState::WaitForResponse
+                    }
                     ShareDataPdu::FontMap(_) => {
                         // https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/023f1e69-cfe8-4ee6-9ee0-7e759fb4e4ee
                         //
@@ -279,5 +283,26 @@ impl Sequence for ConnectionFinalizationSequence {
         self.state = next_state;
 
         Ok(written)
+    }
+}
+
+/// Logs a [2.2.5.2] Server Status Info PDU received before the session is active.
+///
+/// The client announces support for this PDU in its early capability flags, and accepts it after licensing: before
+/// the Demand Active PDU, for example while a broker starts the virtual machine that will host the session, and
+/// during the connection finalization.
+/// Like FreeRDP's `rdp_client_connect_license`, the licensing exchange accepts only licensing PDUs.
+/// It only informs the client, so a malformed one is logged and skipped, as the session does once it is active.
+/// A server can report several statuses in a row, so they are logged at debug level.
+///
+/// [2.2.5.2]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/21cda270-0923-4302-898a-1b89f4c4904d
+pub(crate) fn log_server_status(data: &[u8]) {
+    match ironrdp_core::decode::<ironrdp_pdu::rdp::server_notifications::StatusInfoPdu>(data) {
+        Ok(pdu) => debug!(
+            status_code = format_args!("{:#010x}", pdu.status_code.0),
+            description = pdu.status_code.description().unwrap_or("unknown status"),
+            "Server status"
+        ),
+        Err(error) => warn!(%error, "Ignored malformed Server Status Info PDU"),
     }
 }

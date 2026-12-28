@@ -5,6 +5,7 @@ use std::sync::Arc;
 use bytes::{Bytes, BytesMut};
 use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
 use ironrdp_graphics::diff;
+use ironrdp_pdu::geometry::{InclusiveRectangle, Rectangle as _};
 use ironrdp_pdu::pointer::PointerPositionAttribute;
 use tracing::{debug, warn};
 
@@ -24,16 +25,37 @@ pub use ironrdp_graphics::image_processing::PixelFormat;
 ///
 #[derive(Debug, Clone)]
 pub enum DisplayUpdate {
+    /// Resizes the desktop with a Deactivation-Reactivation Sequence ([MS-RDPBCGR 1.3.1.3]), after which the server
+    /// asks [`RdpServerDisplay::updates`] for a new display session.
+    ///
+    /// Use [`Self::GraphicsResize`] instead while the graphics pipeline carries the desktop: [MS-RDPEDISP 1.3] has the
+    /// server restart the pipeline with its surface management commands in that case, not reactivate the connection.
+    ///
+    /// [MS-RDPBCGR 1.3.1.3]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/dfc234ce-481a-4674-9a5d-2a7bafb14432
+    /// [MS-RDPEDISP 1.3]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpedisp/bdc90b21-4b14-43bc-9c03-b7fecbfc6a1f
     Resize(DesktopSize),
+    /// Records that the display session has restarted the graphics pipeline at a new desktop size with its surface
+    /// management commands ([MS-RDPEDISP 1.3]): a Reset Graphics PDU and new surfaces ([MS-RDPEGFX 2.2.2.14]).
+    ///
+    /// The server only takes the new size for its own encoders; nothing goes to the client, and the display session
+    /// goes on. Send it only once the pipeline's Reset Graphics PDU for this size is queued.
+    ///
+    /// When the pipeline isn't ready, or its output isn't at this size, nothing would tell the client the new size, so
+    /// the server handles it as a [`Self::Resize`] instead.
+    ///
+    /// [MS-RDPEDISP 1.3]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpedisp/bdc90b21-4b14-43bc-9c03-b7fecbfc6a1f
+    /// [MS-RDPEGFX 2.2.2.14]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/60c8841c-3288-473b-82c3-340e24f51f98
+    GraphicsResize(DesktopSize),
     Bitmap(BitmapUpdate),
     PointerPosition(PointerPositionAttribute),
     ColorPointer(ColorPointer),
     RGBAPointer(RGBAPointer),
-    /// A pointer shape wider or taller than the 96x96 ceiling `RGBAPointer` can carry
-    /// (MS-RDPBCGR 2.2.7.2.7), up to 384x384. Only usable when the client's negotiated
-    /// Large Pointer Capability Set includes `LARGE_POINTER_FLAG_384x384`; dropped
-    /// otherwise. See [`RGBAPointer`] for shapes up to 96x96 (32x32 without that
-    /// capability set at all).
+    /// A pointer shape up to 384x384, sent as a Fast-Path Large Pointer Update (MS-RDPBCGR 2.2.9.1.2.1.11).
+    /// Only usable when the client's negotiated Large Pointer Capability Set (MS-RDPBCGR 2.2.7.2.7)
+    /// includes `LARGE_POINTER_FLAG_384x384`; dropped otherwise.
+    /// An [`RGBAPointer`] or [`ColorPointer`] above the client's Color/New Pointer Update ceiling
+    /// (96x96 with `LARGE_POINTER_FLAG_96x96`, 32x32 otherwise) is promoted to one under the same conditions
+    /// and dropped otherwise.
     LargePointer(LargePointer),
     HidePointer,
     DefaultPointer,
@@ -62,10 +84,8 @@ impl core::fmt::Debug for RGBAPointer {
     }
 }
 
-/// Same shape as [`RGBAPointer`] (32bpp XOR mask; the encoder derives the AND mask from
-/// its alpha channel), for a pointer image
-/// above the 96x96 ceiling `RGBAPointer` can carry, up to 384x384
-/// (MS-RDPBCGR 2.2.9.1.2.1.11, Fast-Path Large Pointer Update).
+/// Same shape as [`RGBAPointer`] (32bpp XOR mask; the encoder derives the AND mask from its alpha channel),
+/// for a pointer image up to 384x384.
 #[derive(Clone)]
 pub struct LargePointer {
     pub cache_index: u16,
@@ -182,6 +202,37 @@ impl Framebuffer {
                 bitmap.sub(x, y, width, height)
             })
             .for_each(|sub| self.update(&sub));
+    }
+
+    /// A copy of the pixels in `area`, cut to the framebuffer, or `None` when `area` lies outside it.
+    #[cfg_attr(feature = "__test", visibility::make(pub))]
+    pub(crate) fn copy_area(&self, area: &InclusiveRectangle) -> Option<BitmapUpdate> {
+        let frame = InclusiveRectangle {
+            left: 0,
+            top: 0,
+            right: self.width.get() - 1,
+            bottom: self.height.get() - 1,
+        };
+        let area = area.intersect(&frame)?;
+        let bpp = usize::from(self.format.bytes_per_pixel());
+        let row_len = usize::from(area.width()) * bpp;
+        let mut data = Vec::with_capacity(row_len * usize::from(area.height()));
+        // `area` lies inside the frame by now, and the frame holds `height` rows of `stride` bytes, so every row slice
+        // below is in range.
+        for y in area.top..=area.bottom {
+            let start = usize::from(y) * self.stride + usize::from(area.left) * bpp;
+            data.extend_from_slice(&self.data[start..start + row_len]);
+        }
+
+        Some(BitmapUpdate {
+            x: area.left,
+            y: area.top,
+            width: NonZeroU16::new(area.width())?,
+            height: NonZeroU16::new(area.height())?,
+            format: self.format,
+            data: data.into(),
+            stride: NonZeroUsize::new(row_len)?,
+        })
     }
 }
 
@@ -305,6 +356,8 @@ pub struct DisplayContext {
     ///
     /// A backend can skip frame emission while it's set, so the client doesn't
     /// accumulate a backlog of frames it can't present until refocus.
+    /// When a `SuppressOutput { Some(rect) }` clears the flag, the server also draws `rect` again, through
+    /// [`RdpServerDisplay::request_redraw`] when it has no copy to draw from.
     ///
     /// **Caveat:** some clients (notably mstsc) send
     /// `SuppressOutput { desktop_rect: None }` during their connect
@@ -322,13 +375,45 @@ pub struct DisplayContext {
     /// The connection's auto-detect measurements, for flow control.
     pub autodetect: AutoDetectHandles,
 
-    /// The connection's EGFX server, when a
-    /// [`GfxServerFactory`](crate::GfxServerFactory) is configured. This is also
-    /// available when the factory uses the `build_gfx_handler` fallback.
-    /// The display calls `send_avc420_frame()` / `send_avc444_frame()` on it
-    /// and then signals the event loop via `ServerEvent::Egfx`.
+    /// The connection's EGFX server, when a [`GfxServerFactory`](crate::GfxServerFactory) is configured and the client
+    /// set RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL in its MS-RDPBCGR [2.2.1.3.2] Client Core Data (TS_UD_CS_CORE).
+    /// This is also available when the factory uses the `build_gfx_handler` fallback.
+    /// The display calls `send_avc420_frame()` / `send_avc444_frame()` on it and then signals the event loop via
+    /// `ServerEvent::Egfx`.
+    ///
+    /// [2.2.1.3.2]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/00f1da4a-ee9c-421a-852f-c19f92343d73
     #[cfg(feature = "egfx")]
     pub gfx_handle: Option<GfxServerHandle>,
+
+    /// Number of entries in the client's pointer cache, from its Pointer Capability Set
+    /// (MS-RDPBCGR 2.2.7.1.5, `pointerCacheSize`).
+    /// The `cache_index` of [`RGBAPointer`], [`LargePointer`], and a [`ColorPointer`] promoted to a Large Pointer
+    /// Update must be less than this.
+    /// `0` when the client does not support the New Pointer Update.
+    ///
+    /// mstsc sends 21, FreeRDP 128. The server drops a pointer update whose `cache_index` is out of
+    /// range, as mstsc ends the session and FreeRDP drops the connection on one.
+    pub pointer_cache_size: u16,
+
+    /// Number of entries in the client's color pointer cache (MS-RDPBCGR 2.2.7.1.5, `colorPointerCacheSize`).
+    /// The `cache_index` of a [`ColorPointer`] sent as a Color Pointer Update must be less than this;
+    /// one promoted to a Large Pointer Update is checked against [`Self::pointer_cache_size`].
+    pub color_pointer_cache_size: u16,
+
+    /// The largest [`ColorPointer`] width and height, in pixels, that the server sends; a larger one is dropped. An
+    /// [`RGBAPointer`] gets the same limit while [`Self::pointer_cache_size`] is nonzero, and is dropped at any size
+    /// while it is 0.
+    ///
+    /// It is 384 when the client's MS-RDPBCGR [2.2.7.2.7] Large Pointer Capability Set has
+    /// `LARGE_POINTER_FLAG_384x384` and [`Self::pointer_cache_size`] is nonzero, as the Large Pointer Update needs
+    /// both; otherwise 96 with `LARGE_POINTER_FLAG_96x96` and 32 without. A [`LargePointer`] needs both as well.
+    ///
+    /// A [`ColorPointer`] within the Color Pointer Update ceiling (96 or 32) goes as a Color Pointer Update, so its
+    /// `cache_index` must also be less than [`Self::color_pointer_cache_size`]; while that is 0, only a larger one,
+    /// promoted to a Large Pointer Update, is sent.
+    ///
+    /// [2.2.7.2.7]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/4ef45f93-42a2-4989-9308-9e1fd5eedd3e
+    pub max_pointer_size: u16,
 }
 
 impl core::fmt::Debug for DisplayContext {
@@ -336,6 +421,9 @@ impl core::fmt::Debug for DisplayContext {
         f.debug_struct("DisplayContext")
             .field("display_suppressed", &self.display_suppressed)
             .field("autodetect", &self.autodetect)
+            .field("pointer_cache_size", &self.pointer_cache_size)
+            .field("max_pointer_size", &self.max_pointer_size)
+            .field("color_pointer_cache_size", &self.color_pointer_cache_size)
             .finish_non_exhaustive()
     }
 }
@@ -383,6 +471,9 @@ pub trait RdpServerDisplay: Send {
 
     /// Request an initial size for the display.
     ///
+    /// The server asks once per connection, with the desktop size of the client's first Confirm Active PDU, and not
+    /// again after a [`DisplayUpdate::Resize`]: the reactivation keeps the size the display resized to.
+    ///
     /// This method should return the negotiated display size.
     async fn request_initial_size(&mut self, client_size: DesktopSize) -> DesktopSize {
         debug!(?client_size, "Requesting initial size");
@@ -394,11 +485,39 @@ pub trait RdpServerDisplay: Send {
     /// Called when a connection's session starts, and again after each
     /// Deactivation-Reactivation Sequence of that connection. `ctx` carries
     /// what the connection publishes to the display; see [`DisplayContext`].
+    ///
+    /// On an error, the server closes the connection. Return a
+    /// [`ServerErrorKind::ErrorInfo`](crate::ServerErrorKind::ErrorInfo) error to tell the client
+    /// why: the server sends its code in a Set Error Info PDU ([MS-RDPBCGR 2.2.5.1.1]), then an MCS
+    /// Disconnect Provider Ultimatum ([MS-RDPBCGR 3.1.5.1.1]), so a client that did not opt into the
+    /// PDU still knows that the server ended the session, and does not reconnect. With other errors,
+    /// the client gets no reason and typically reports a lost network connection, and it may
+    /// reconnect: return them for a failure that a new connection can get past.
+    ///
+    /// [MS-RDPBCGR 2.2.5.1.1]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/a21a1bd9-2303-49c1-90ec-3932435c248c
+    /// [MS-RDPBCGR 3.1.5.1.1]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/3efcb3f7-8fa5-488b-8388-bf4d32004b8c
     async fn updates(&mut self, ctx: DisplayContext) -> ServerResult<Box<dyn RdpServerDisplayUpdates>>;
 
     /// Request a new size for the display
     fn request_layout(&mut self, layout: DisplayControlMonitorLayout) {
         debug!(?layout, "Requesting layout")
+    }
+
+    /// Request that `area` of the desktop be sent again, because the client asked and the server can't do it itself.
+    ///
+    /// The server answers a Refresh Rect PDU ([MS-RDPBCGR] 2.2.11.2) from the desktop it keeps from bitmap updates.
+    /// It does the same for a Suppress Output PDU ([MS-RDPBCGR] 2.2.11.3) that resumes display updates.
+    /// It calls this instead when it has none to answer from: while the graphics pipeline has a surface, before a
+    /// bitmap update has covered the whole desktop, and after pipeline output until another one does.
+    /// The display sends the area again the way it draws it, as a bitmap update or through its surfaces.
+    /// The default only logs, which leaves the request unanswered.
+    ///
+    /// `area` bounds every area a Refresh Rect PDU lists, or is the desktop rectangle a Suppress Output PDU gives.
+    /// It's in desktop coordinates and can reach past the desktop.
+    ///
+    /// [MS-RDPBCGR]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/
+    fn request_redraw(&mut self, area: InclusiveRectangle) {
+        debug!(?area, "Requesting redraw")
     }
 
     /// The maximum number of monitors this display will honor in a client's
