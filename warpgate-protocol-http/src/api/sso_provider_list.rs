@@ -543,7 +543,7 @@ impl Api {
     ) -> Result<GetSsoTestResultResponse, WarpgateError> {
         if !admin_permission_set(&ctx)
             .await?
-            .contains(AdminPermission::ConfigEdit)
+            .contains(AdminPermission::SsoProvidersManage)
         {
             return Ok(GetSsoTestResultResponse::Forbidden);
         }

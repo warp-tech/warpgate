@@ -10,9 +10,12 @@
         type TestSsoProviderResponse,
     } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
+    import Section from 'admin/lib/Section.svelte'
+    import SectionedForm from 'admin/lib/SectionedForm.svelte'
     import CopyableTextArea from 'common/CopyableTextArea.svelte'
     import InfoBox from 'common/InfoBox.svelte'
     import SecretRefInput from 'common/SecretRefInput.svelte'
+    import type { Snippet } from 'svelte'
     import AuthPolicyEditor from '../users/AuthPolicyEditor.svelte'
     import {
         type SsoProviderForm,
@@ -21,9 +24,6 @@
     } from './common'
     import RoleMappingsEditor from './RoleMappingsEditor.svelte'
     import SsoSetupHint from './SsoSetupHint.svelte'
-    import SectionedForm from 'admin/lib/SectionedForm.svelte'
-    import Section from 'admin/lib/Section.svelte'
-    import type { Snippet } from 'svelte'
 
     interface Props {
         form: SsoProviderForm
@@ -335,7 +335,8 @@
                         <code>roles</code>
                         carries app role values.
                     {/if}
-                    {#if form.rolesClaim.trim() && !offersClaim(form.rolesClaim.trim())}
+                    {#if form.rolesClaim.trim() &&
+                        !offersClaim(form.rolesClaim.trim())}
                         <span class="d-block text-warning">
                             The provider does not offer a
                             <code>{form.rolesClaim.trim()}</code>

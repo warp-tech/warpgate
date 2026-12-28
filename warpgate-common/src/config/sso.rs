@@ -381,9 +381,9 @@ impl StoredSecrets for SsoInternalProviderConfig {
             Self::Custom(c) => (&mut c.client_secret, None),
         };
         client_secret
-            .inline_mut()
+            .stored_secrets_mut()
             .into_iter()
-            .chain(service_account_key.and_then(MaybeSecretRef::inline_mut))
+            .chain(service_account_key.map_or_default(StoredSecrets::stored_secrets_mut))
             .collect()
     }
 }
@@ -409,6 +409,16 @@ mod tests {
         .unwrap();
         let redacted = serde_json::to_string(&config.redacted()).unwrap();
         assert!(!redacted.contains("s3cret") && !redacted.contains("pem"));
+    }
+
+    #[test]
+    fn redaction_blanks_a_malformed_reference() {
+        let config: SsoInternalProviderConfig = serde_json::from_value(json!({
+            "type": "google", "client_id": "id", "client_secret": "secret://not a reference",
+        }))
+        .unwrap();
+        let redacted = serde_json::to_string(&config.redacted()).unwrap();
+        assert!(!redacted.contains("not a reference"));
     }
 
     #[test]

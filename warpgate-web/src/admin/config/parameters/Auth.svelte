@@ -1,9 +1,9 @@
 <script lang="ts">
     import { FormGroup, Input } from '@sveltestrap/sveltestrap'
     import {
-        PasswordLoginMode,
         type MfaEnforcement,
         type ParameterValues,
+        PasswordLoginMode,
     } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
     import Section from 'admin/lib/Section.svelte'
@@ -118,12 +118,14 @@
 
         <Section id="login" title="Login">
             {#if hasSsoProviders ||
-                (parameters.passwordLoginMode ?? PasswordLoginMode.Enabled) !== PasswordLoginMode.Enabled}
+                (parameters.passwordLoginMode ?? PasswordLoginMode.Enabled) !==
+                    PasswordLoginMode.Enabled}
                 <FormGroup floating label="Password login">
                     <select
                         id="passwordLoginMode"
                         class="form-select"
-                        value={parameters.passwordLoginMode ?? PasswordLoginMode.Enabled}
+                        value={parameters.passwordLoginMode ??
+                            PasswordLoginMode.Enabled}
                         onchange={e =>
                             (parameters.passwordLoginMode = e.currentTarget
                                 .value as PasswordLoginMode)}

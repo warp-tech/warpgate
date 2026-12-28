@@ -231,9 +231,11 @@ def test_the_last_way_to_log_in_cannot_be_removed(processes: ProcessManager):
     wait_port(wg.http_port, for_process=wg.process, recv=False)
     wg_url = f"https://127.0.0.1:{wg.http_port}"
     api = Api(wg_url)
+    disable_passwords = {"password_login_mode": "Disabled"}
 
-    only = api.create(_provider("only", _custom())).json()
     spare = api.create(_provider("spare", _custom(), enabled=False)).json()
+    assert api.call("PUT", "/parameters", disable_passwords).status_code == 400
+    only = api.create(_provider("only", _custom())).json()
     with admin_client(wg_url) as sdk_api:
         sdk_api.update_parameters(
             sdk.ParameterUpdate(password_login_mode=sdk.PasswordLoginMode.DISABLED)

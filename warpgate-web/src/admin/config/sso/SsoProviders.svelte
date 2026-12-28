@@ -26,7 +26,7 @@
         <a
             class="btn btn-primary ms-auto"
             href="/config/sso-providers/create"
-            class:disabled={!$adminPermissions.configEdit}
+            class:disabled={!$adminPermissions.ssoProvidersManage}
             use:link
         >
             Add provider
@@ -34,7 +34,7 @@
     </div>
 
     <PermissionGate
-        perm="configEdit"
+        perm="ssoProvidersManage"
         message="You have no permission to manage SSO providers."
     >
         <ItemList load={getProviders}>

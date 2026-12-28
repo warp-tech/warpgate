@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.32.0-19-gb4db002db-modified"
+    "version": "v0.32.0-23-g951bbd734-modified"
   },
   "servers": [
     {
@@ -5923,7 +5923,8 @@
           "gitops_manage",
           "ssh_keys_create",
           "ssh_keys_edit",
-          "ssh_keys_delete"
+          "ssh_keys_delete",
+          "sso_providers_manage"
         ],
         "properties": {
           "id": {
@@ -6006,6 +6007,9 @@
             "type": "boolean"
           },
           "ssh_keys_delete": {
+            "type": "boolean"
+          },
+          "sso_providers_manage": {
             "type": "boolean"
           }
         }
@@ -6109,6 +6113,9 @@
             "type": "boolean"
           },
           "ssh_keys_delete": {
+            "type": "boolean"
+          },
+          "sso_providers_manage": {
             "type": "boolean"
           }
         }

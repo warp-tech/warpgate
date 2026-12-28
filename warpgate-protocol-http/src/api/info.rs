@@ -93,6 +93,8 @@ pub struct AdminPermissions {
     ssh_keys_create: bool,
     ssh_keys_edit: bool,
     ssh_keys_delete: bool,
+
+    sso_providers_manage: bool,
 }
 
 impl From<AdminPermissionSet> for AdminPermissions {
@@ -121,6 +123,7 @@ impl From<AdminPermissionSet> for AdminPermissions {
             ssh_keys_create: set.contains(AdminPermission::SshKeysCreate),
             ssh_keys_edit: set.contains(AdminPermission::SshKeysEdit),
             ssh_keys_delete: set.contains(AdminPermission::SshKeysDelete),
+            sso_providers_manage: set.contains(AdminPermission::SsoProvidersManage),
         }
     }
 }

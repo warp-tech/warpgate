@@ -5,6 +5,7 @@ from uuid import uuid4
 import time
 
 from .api_client import admin_client, sdk
+from . import test_sso_providers as sso_providers
 from .conftest import ProcessManager
 from .test_api import make_limited_admin_role_payload
 from .util import wait_port
@@ -175,6 +176,10 @@ class TestLoginProtection:
 
         with admin_client(url) as api:
             user, _ = _create_test_user(api, echo_server_port)
+            # Password login can only be disabled with an SSO provider to fall back on
+            sso_providers.Api(url).create(
+                sso_providers._provider("idp", sso_providers._custom())
+            ).raise_for_status()
             api.update_parameters(
                 sdk.ParameterUpdate(password_login_mode=sdk.PasswordLoginMode.DISABLED)
             )

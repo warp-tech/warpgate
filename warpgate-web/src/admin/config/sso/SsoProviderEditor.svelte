@@ -4,6 +4,7 @@
     import AsyncButton from 'common/AsyncButton.svelte'
     import { stringifyError } from 'common/errors'
     import { navigateToExternalUrl } from 'common/helpers'
+    import StickyActionBar from 'common/StickyActionBar.svelte'
     import { api as gatewayApi } from 'gateway/lib/api'
     import { reloadServerInfo } from 'gateway/lib/store'
     import { push, replace } from 'svelte-spa-router'
@@ -14,7 +15,6 @@
         ssoProviderToForm,
     } from './common'
     import SsoProviderFields from './SsoProviderFields.svelte'
-    import StickyActionBar from 'common/StickyActionBar.svelte'
 
     interface Props {
         form: SsoProviderForm

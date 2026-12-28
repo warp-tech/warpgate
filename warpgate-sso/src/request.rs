@@ -3,8 +3,9 @@ use openidconnect::{CsrfToken, Nonce, PkceCodeVerifier, RedirectUrl};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tracing::{debug, error, warn};
+use warpgate_common::WarpgateError;
 
-use crate::{GroupClaim, SsoClient, SsoError, SsoLoginResponse, SsoResult, flatten_group_claim};
+use crate::{GroupClaim, SsoClient, SsoLoginResponse, SsoResult, flatten_group_claim};
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct SsoLoginRequest {
@@ -40,7 +41,7 @@ impl SsoLoginRequest {
         self,
         client: &SsoClient,
         code: String,
-    ) -> Result<SsoLoginResponse, SsoError> {
+    ) -> Result<SsoLoginResponse, WarpgateError> {
         let result = client
             .finish_login(self.pkce_verifier, self.redirect_url, &self.nonce, code)
             .await?;
@@ -93,10 +94,14 @@ pub async fn map_sso_result(client: &SsoClient, result: SsoResult) -> SsoLoginRe
         .map(ToString::to_string);
     let email_verified = get_claim!(email_verified);
 
+    let service_account_key = client.service_account_key().await.unwrap_or_else(|e| {
+        error!("Failed to read the Google service account key: {e}");
+        None
+    });
     let (access_groups, admin_groups) = match crate::google_groups::fetch_groups_if_configured(
         config,
         client.http_client(),
-        client.service_account_key(),
+        service_account_key.as_ref(),
         email.as_deref(),
     )
     .await
@@ -247,10 +252,9 @@ mod tests {
         .unwrap();
         let client = crate::SsoClient::new(
             &config,
-            &NoSecretBackend,
+            std::sync::Arc::new(NoSecretBackend),
             warpgate_tls::TlsCryptoLevel::Normal,
         )
-        .await
         .unwrap();
         let response = super::map_sso_result(&client, result).await;
         assert_eq!(

@@ -3,8 +3,8 @@
         Button,
         Modal,
         ModalBody,
-        ModalHeader,
         ModalFooter,
+        ModalHeader,
     } from '@sveltestrap/sveltestrap'
     import { api, type SsoProvider } from 'admin/lib/api'
     import Loadable from 'common/Loadable.svelte'

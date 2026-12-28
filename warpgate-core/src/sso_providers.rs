@@ -48,14 +48,13 @@ pub async fn client_for(
     services: &Services,
     config: &SsoProviderConfig,
 ) -> Result<SsoClient, WarpgateError> {
-    SsoClient::new(
+    Ok(SsoClient::new(
         config,
-        &*services.secret_backends,
+        services.secret_backends.clone(),
         services
             .service_crypto_level(PostQuantumService::Sso)
             .await?,
-    )
-    .await
+    )?)
 }
 
 /// Number of SSO credentials for `provider`. Deleting the provider leaves

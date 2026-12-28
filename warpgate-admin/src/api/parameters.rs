@@ -711,6 +711,17 @@ impl Api {
             ));
         }
 
+        if body.password_login_mode == Some(Parameters::PasswordLoginMode::Disabled)
+            && current.password_login_mode != Parameters::PasswordLoginMode::Disabled
+            && warpgate_core::sso_providers::list_enabled(db)
+                .await?
+                .is_empty()
+        {
+            return Err(WarpgateError::InvalidRequest(
+                "Password login cannot be disabled without an enabled SSO provider".into(),
+            ));
+        }
+
         let updated = Parameters::Entity::update(parameters).exec(db).await?;
         audit::updated(db, admin.changed_by(), &Audit(&current), &Audit(&updated)).await;
 

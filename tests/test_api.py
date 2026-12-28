@@ -90,6 +90,7 @@ def make_limited_admin_role_payload(**overrides):
         "ssh_keys_create": False,
         "ssh_keys_edit": False,
         "ssh_keys_delete": False,
+        "sso_providers_manage": False,
         **overrides,
     }
 
@@ -782,13 +783,13 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="get_sso_providers",
-        permission="config_edit",
+        permission="sso_providers_manage",
         call=lambda api, r: api.get_sso_providers_with_http_info(),
         expected_statuses={200},
     ),
     AdminApiTestCase(
         id="create_sso_provider",
-        permission="config_edit",
+        permission="sso_providers_manage",
         call=lambda api, r: api.create_sso_provider_with_http_info(
             _sso_provider_request(f"sso-{uuid4()}"),
         ),
@@ -796,7 +797,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="test_sso_provider",
-        permission="config_edit",
+        permission="sso_providers_manage",
         call=lambda api, r: api.test_sso_provider_with_http_info(
             _sso_provider_config("x"),
         ),
@@ -804,7 +805,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="preview_sso_provider_urls",
-        permission="config_edit",
+        permission="sso_providers_manage",
         call=lambda api, r: api.preview_sso_provider_urls_with_http_info(
             _sso_provider_config("x"),
         ),
@@ -812,7 +813,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="get_sso_provider_config",
-        permission="config_edit",
+        permission="sso_providers_manage",
         call=lambda api, r: api.get_sso_provider_config_with_http_info(
             r["sso_provider_id"]
         ),
@@ -820,7 +821,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="update_sso_provider",
-        permission="config_edit",
+        permission="sso_providers_manage",
         call=lambda api, r: api.update_sso_provider_with_http_info(
             r["sso_provider_id"],
             _sso_provider_request(r["sso_provider_name"]),
@@ -1116,7 +1117,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="delete_sso_provider",
-        permission="config_edit",
+        permission="sso_providers_manage",
         call=lambda api, r: api.delete_sso_provider_with_http_info(
             r["sso_provider_id"]
         ),

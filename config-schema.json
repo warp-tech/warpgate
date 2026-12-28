@@ -151,7 +151,7 @@
           "type": "string"
         },
         "client_secret": {
-          "description": "The EC private key that signs the client secret JWT. PEM, optionally\nbase64-encoded.\nBlank in responses; blank in an update keeps the stored secret",
+          "description": "The EC private key that signs the client secret JWT. PEM, optionally\nbase64-encoded.",
           "$ref": "#/$defs/MaybeSecretRef"
         },
         "key_id": {
@@ -169,7 +169,6 @@
       ]
     },
     "AzureProviderConfig": {
-      "description": "The claims that carry a user's groups or roles",
       "type": "object",
       "properties": {
         "admin_roles_claim": {
@@ -182,11 +181,10 @@
           "type": "string"
         },
         "client_secret": {
-          "description": "Blank in responses; blank in an update keeps the stored secret",
           "$ref": "#/$defs/MaybeSecretRef"
         },
         "roles_claim": {
-          "description": "OIDC claim to read group memberships from (e.g. \"groups\").\nIts values are mapped to roles via role_mappings / admin_role_mappings.\nWhen unset, the warpgate_roles / warpgate_admin_roles claims are used.",
+          "description": "OIDC claim to read group memberships from (e.g. \"groups\").\nWhen unset, the warpgate_roles / warpgate_admin_roles claims are used.",
           "type": [
             "string",
             "null"
@@ -215,7 +213,6 @@
       ]
     },
     "CustomProviderConfig": {
-      "description": "The claims that carry a user's groups or roles",
       "type": "object",
       "properties": {
         "additional_trusted_audiences": {
@@ -251,7 +248,7 @@
           "type": "string"
         },
         "roles_claim": {
-          "description": "OIDC claim to read group memberships from (e.g. \"groups\").\nIts values are mapped to roles via role_mappings / admin_role_mappings.\nWhen unset, the warpgate_roles / warpgate_admin_roles claims are used.",
+          "description": "OIDC claim to read group memberships from (e.g. \"groups\").\nWhen unset, the warpgate_roles / warpgate_admin_roles claims are used.",
           "type": [
             "string",
             "null"
@@ -289,7 +286,6 @@
           "type": "string"
         },
         "client_secret": {
-          "description": "Blank in responses; blank in an update keeps the stored secret",
           "$ref": "#/$defs/MaybeSecretRef"
         },
         "service_account_email": {

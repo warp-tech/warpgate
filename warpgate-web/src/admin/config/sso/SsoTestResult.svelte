@@ -83,19 +83,11 @@
     <CopyableTextArea
         class="mt-2"
         label="ID token claims"
-        value={JSON.stringify(
-            result.idTokenClaims,
-            null,
-            2,
-        )}
+        value={JSON.stringify(result.idTokenClaims, null, 2)}
     />
     <CopyableTextArea
         class="mt-2"
         label="UserInfo claims"
-        value={JSON.stringify(
-            result.userinfoClaims,
-            null,
-            2,
-        )}
+        value={JSON.stringify(result.userinfoClaims, null, 2)}
     />
 {/if}

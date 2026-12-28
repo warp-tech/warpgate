@@ -33,7 +33,7 @@ enum StartSsoResponse {
     /// with `external_host` while `return_url_domain` is `external_host`
     #[oai(status = 400)]
     IncompatibleSsoDomain,
-    /// A test login needs the permission to edit the configuration
+    /// A test login needs the permission to manage SSO providers
     #[oai(status = 403)]
     Forbidden,
 }
@@ -79,7 +79,7 @@ impl Api {
             let may_test = match auth_ctx {
                 Some(auth_ctx) => admin_permission_set(&auth_ctx)
                     .await?
-                    .contains(AdminPermission::ConfigEdit),
+                    .contains(AdminPermission::SsoProvidersManage),
                 None => false,
             };
             if !may_test {
@@ -139,7 +139,9 @@ impl Api {
         session.set(
             SSO_CONTEXT_SESSION_KEY,
             SsoContext {
-                provider: name,
+                // The lookup ignores case on some databases, and credentials
+                // and sessions are matched by the stored name
+                provider: provider_config.name.clone(),
                 request: sso_req,
                 next_url: next.0.clone(),
                 supports_single_logout: client.supports_single_logout().await?,

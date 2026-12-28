@@ -245,6 +245,8 @@ pub struct AdminRole {
     pub ssh_keys_create: bool,
     pub ssh_keys_edit: bool,
     pub ssh_keys_delete: bool,
+
+    pub sso_providers_manage: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema, strum::EnumIter)]
@@ -273,6 +275,7 @@ pub enum AdminPermission {
     SshKeysCreate,
     SshKeysEdit,
     SshKeysDelete,
+    SsoProvidersManage,
 }
 
 impl AdminRole {
@@ -301,6 +304,7 @@ impl AdminRole {
             AdminPermission::SshKeysCreate => self.ssh_keys_create,
             AdminPermission::SshKeysEdit => self.ssh_keys_edit,
             AdminPermission::SshKeysDelete => self.ssh_keys_delete,
+            AdminPermission::SsoProvidersManage => self.sso_providers_manage,
         }
     }
 }
@@ -403,6 +407,7 @@ mod admin_permission_set_tests {
             ssh_keys_create: false,
             ssh_keys_edit: false,
             ssh_keys_delete: false,
+            sso_providers_manage: false,
         }
     }
 

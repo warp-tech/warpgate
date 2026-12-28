@@ -37,7 +37,8 @@
             rel="noopener noreferrer"
         >
             Apple Developer → Identifiers
-        </a>. Apple does not offer group sync.
+        </a
+        >. Apple does not offer group sync.
     {:else}
         Register Warpgate as a confidential OpenID Connect client (authorization
         code flow) at the provider.

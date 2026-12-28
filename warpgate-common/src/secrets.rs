@@ -241,7 +241,7 @@ pub enum MaybeSecretRef {
     Reference(SecretRef),
     /// A stored string that starts with the reference scheme but does not
     /// parse. Kept verbatim so it stays visible and correctable; resolving
-    /// it fails. A target's walk still redacts and encrypts it.
+    /// it fails. A [`StoredSecrets`] walk still redacts and encrypts it.
     Malformed(String),
 }
 
@@ -365,6 +365,10 @@ impl StoredSecrets for StoredSecret {
 
 impl StoredSecrets for MaybeSecretRef {
     fn stored_secrets_mut(&mut self) -> Vec<&mut StoredSecret> {
+        // Only looks like a reference; it may be a legacy plaintext secret
+        if let Self::Malformed(raw) = self {
+            *self = Self::Inline(std::mem::take(raw).into());
+        }
         self.inline_mut().into_iter().collect()
     }
 }

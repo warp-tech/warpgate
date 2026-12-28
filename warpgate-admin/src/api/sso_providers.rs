@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::mem::{Discriminant, discriminant};
 
 use poem::Request;
 use poem_openapi::param::Path;
@@ -173,8 +174,17 @@ fn invalid(message: impl ToString) -> WarpgateError {
 /// The client secret is sent to this issuer and discovery URL for this client ID
 fn secret_destination(
     provider: &SsoInternalProviderConfig,
-) -> Result<(String, Option<String>, &str), WarpgateError> {
+) -> Result<
+    (
+        Discriminant<SsoInternalProviderConfig>,
+        String,
+        Option<String>,
+        &str,
+    ),
+    WarpgateError,
+> {
     Ok((
+        discriminant(provider),
         provider.issuer_url()?,
         provider.discovery_url()?.map(|url| url.to_string()),
         provider.client_id(),
@@ -332,7 +342,7 @@ async fn checked(
             &names::<AdminRole::Entity>(db, AdminRole::Column::Name).await?,
         )?;
         let client = sso_providers::client_for(admin.services(), &config).await?;
-        client.check_keys().map_err(invalid)?;
+        client.check_keys().await.map_err(invalid)?;
         client
             .discover()
             .await
@@ -357,7 +367,7 @@ impl Api {
         req: &Request,
         admin: AdminContext,
     ) -> Result<GetSsoProvidersResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SsoProvidersManage)?;
 
         let providers = SsoProvider::Entity::find()
             .order_by_asc(SsoProvider::Column::Name)
@@ -381,7 +391,7 @@ impl Api {
         admin: AdminContext,
         body: Json<SsoProviderRequest>,
     ) -> Result<CreateSsoProviderResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SsoProvidersManage)?;
         let db = &admin.services().db;
 
         check_new_name(&body.config.name)?;
@@ -416,7 +426,7 @@ impl Api {
         admin: AdminContext,
         body: Json<SsoProviderConfig>,
     ) -> Result<TestSsoProviderApiResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SsoProvidersManage)?;
 
         let discovered = match sso_providers::client_for(admin.services(), &body.0).await {
             Ok(client) => client.discover().await.map_err(WarpgateError::from),
@@ -449,7 +459,7 @@ impl Api {
         admin: AdminContext,
         body: Json<SsoProviderConfig>,
     ) -> Result<PreviewSsoProviderUrlsResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SsoProvidersManage)?;
 
         let config = admin.services().config.lock().await;
         Ok(PreviewSsoProviderUrlsResponse::Ok(Json(
@@ -468,7 +478,7 @@ impl Api {
         admin: AdminContext,
         Path(id): Path<Uuid>,
     ) -> Result<GetSsoProviderResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SsoProvidersManage)?;
 
         let Some(provider) = SsoProvider::Entity::find_by_id(id)
             .one(&admin.services().db)
@@ -493,7 +503,7 @@ impl Api {
         Path(id): Path<Uuid>,
         body: Json<SsoProviderRequest>,
     ) -> Result<GetSsoProviderResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SsoProvidersManage)?;
         let db = &admin.services().db;
 
         let Some(existing) = SsoProvider::Entity::find_by_id(id).one(db).await? else {
@@ -533,7 +543,7 @@ impl Api {
         admin: AdminContext,
         Path(id): Path<Uuid>,
     ) -> Result<DeleteSsoProviderResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SsoProvidersManage)?;
         let db = &admin.services().db;
 
         let Some(model) = SsoProvider::Entity::find_by_id(id).one(db).await? else {
@@ -578,6 +588,15 @@ mod tests {
         );
 
         assert!(with_stored_secrets(config("https://evil.example", ""), Some(&existing)).is_err());
+
+        let mut apple = config("https://appleid.apple.com", "key");
+        apple.provider = serde_json::from_value(json!({
+            "type": "apple", "client_id": "warpgate", "client_secret": "key",
+            "key_id": "k", "team_id": "t",
+        }))
+        .unwrap();
+        let custom = config("https://appleid.apple.com", "");
+        assert!(with_stored_secrets(custom, Some(&apple)).is_err());
         assert!(with_stored_secrets(config("https://idp.example", ""), None).is_err());
     }
 

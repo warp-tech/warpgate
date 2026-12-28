@@ -1,8 +1,8 @@
 <script lang="ts">
     import { faPlus, faTimes } from '@fortawesome/free-solid-svg-icons'
+    import { Button } from '@sveltestrap/sveltestrap'
     import Fa from 'svelte-fa'
     import { newRoleMappingRow, type RoleMappingRow } from './common'
-    import { Button } from '@sveltestrap/sveltestrap'
 
     interface Props {
         rows: RoleMappingRow[]
@@ -56,7 +56,9 @@
                     }}
                 >
                     <option value="">Add role…</option>
-                    {#each roles.filter(r => !row.roles.includes(r)) as role (role)}
+                    {#each roles.filter(
+                        r => !row.roles.includes(r),
+                    ) as role (role)}
                         <option value={role}>{role}</option>
                     {/each}
                 </select>
