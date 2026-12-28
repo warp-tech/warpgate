@@ -1225,7 +1225,7 @@ class ProcessManager:
                     json={
                         "return_url_domain": "external_host",
                         "return_url_prefix": "@",
-                        "match_by": "email",
+                        "bootstrap_claim": "email",
                         **provider,
                         "skip_verification": True,
                     },

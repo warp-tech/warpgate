@@ -15,13 +15,14 @@ use warpgate_common::{
     SsoProviderConfig, StoredSecrets, WarpgateConfig, WarpgateError,
 };
 use warpgate_common_http::ext::{construct_external_url, sso_return_url};
+use warpgate_core::logging::CredentialChange;
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
 use warpgate_core::{Services, role_key, sso_providers};
 use warpgate_db_entities::Parameters::PasswordLoginMode;
-use warpgate_db_entities::{AdminRole, Parameters, Role, SsoProvider};
+use warpgate_db_entities::{AdminRole, Parameters, Role, SsoProvider, User};
 
 use super::AdminContext;
-use crate::api::common::is_unique_violation;
+use crate::api::common::{audit_credential, is_unique_violation};
 
 #[derive(Object)]
 #[oai(rename = "SsoProvider")]
@@ -32,6 +33,8 @@ pub struct SsoProviderModel {
     pub service_account_key_set: bool,
     /// Number of SSO credentials for this provider
     pub credential_count: u64,
+    /// Number of them that have no subject yet
+    pub pending_credential_count: u64,
     #[oai(flatten)]
     pub urls: SsoProviderUrls,
 }
@@ -80,7 +83,9 @@ impl SsoProviderModel {
         Ok(Self {
             id: model.id,
             service_account_key_set: model.config.provider.service_account_key().is_some(),
-            credential_count: sso_providers::credential_count(&services.db, &model.name).await?,
+            credential_count: sso_providers::credential_count(&services.db, &model).await?,
+            pending_credential_count: sso_providers::pending_credential_count(&services.db, &model)
+                .await?,
             urls,
             config: model.config.redacted(),
         })
@@ -153,6 +158,23 @@ enum DeleteSsoProviderResponse {
     NotFound,
     #[oai(status = 409)]
     Conflict(Json<String>),
+}
+
+#[derive(Object)]
+struct SsoBindingsReset {
+    /// Number of credentials that are pending again
+    credentials: u64,
+    /// Number of credentials left bound because another credential has the
+    /// same value
+    ambiguous: u64,
+}
+
+#[derive(ApiResponse)]
+enum ResetSsoProviderBindingsResponse {
+    #[oai(status = 200)]
+    Ok(Json<SsoBindingsReset>),
+    #[oai(status = 404)]
+    NotFound,
 }
 
 #[derive(ApiResponse)]
@@ -511,7 +533,7 @@ impl Api {
         };
         if existing.name != body.config.name {
             return Err(invalid(
-                "An SSO provider cannot be renamed: credentials and sessions refer to it by name",
+                "An SSO provider cannot be renamed: its URLs and sessions refer to it by name",
             ));
         }
 
@@ -555,6 +577,44 @@ impl Api {
         model.clone().delete(db).await?;
         audit::deleted(admin.changed_by(), &Audit(&model));
         Ok(DeleteSsoProviderResponse::Deleted)
+    }
+
+    /// Clears the subject of the credentials that have a bootstrap value
+    #[oai(
+        path = "/sso-providers/:id/reset-bindings",
+        method = "post",
+        operation_id = "reset_sso_provider_bindings"
+    )]
+    async fn api_reset_sso_provider_bindings(
+        &self,
+        admin: AdminContext,
+        Path(id): Path<Uuid>,
+    ) -> Result<ResetSsoProviderBindingsResponse, WarpgateError> {
+        admin.require(AdminPermission::SsoProvidersManage)?;
+        admin.require(AdminPermission::UsersEdit)?;
+        let db = &admin.services().db;
+
+        let Some(provider) = SsoProvider::Entity::find_by_id(id).one(db).await? else {
+            return Ok(ResetSsoProviderBindingsResponse::NotFound);
+        };
+        let outcome = sso_providers::reset_bindings(db, &provider).await?;
+        for credential in &outcome.reset {
+            if let Some(user) = credential.find_related(User::Entity).one(db).await? {
+                audit_credential(
+                    &admin,
+                    CredentialChange::Updated,
+                    "sso",
+                    Some(credential.label()),
+                    &user,
+                );
+            }
+        }
+        Ok(ResetSsoProviderBindingsResponse::Ok(Json(
+            SsoBindingsReset {
+                credentials: outcome.reset.len() as u64,
+                ambiguous: outcome.ambiguous,
+            },
+        )))
     }
 }
 

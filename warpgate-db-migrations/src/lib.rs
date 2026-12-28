@@ -120,6 +120,7 @@ mod m00112_ssh_timeouts;
 mod m00113_user_role_sso_groups;
 mod m00114_sso_providers;
 mod m00115_sso_providers_permission;
+mod m00116_sso_subject_binding;
 
 pub(crate) mod helpers;
 
@@ -244,6 +245,7 @@ impl MigratorTrait for Migrator {
             Box::new(m00113_user_role_sso_groups::Migration),
             Box::new(m00114_sso_providers::Migration),
             Box::new(m00115_sso_providers_permission::Migration),
+            Box::new(m00116_sso_subject_binding::Migration),
         ]
     }
 }

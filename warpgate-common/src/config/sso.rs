@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 
+use poem_openapi::types::{ParseError, ParseFromJSON, ParseResult};
 use poem_openapi::{Enum, Object, Union};
 use schemars::JsonSchema;
 use sea_orm::FromJsonQueryResult;
@@ -9,6 +10,7 @@ use url::Url;
 
 use super::UserRequireCredentialsPolicy;
 use super::defaults::_default_true;
+use crate::auth::SsoIdentity;
 use crate::{MaybeSecretRef, StoredSecret, StoredSecrets};
 
 /// Roles granted by a group
@@ -75,17 +77,19 @@ impl SsoProviderKubernetesConfig {
     }
 }
 
-/// The claim that identifies a user
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Enum)]
-#[serde(rename_all = "snake_case")]
-#[oai(rename_all = "snake_case")]
-pub enum SsoMatchBy {
-    /// Match the `email` claim against the SSO credential's e-mail
-    #[default]
-    Email,
-    /// Match the `sub` claim against the subject of an SSO credential for this
-    /// provider. The `email` claim is not required
-    Subject,
+pub const EMAIL_CLAIM: &str = "email";
+
+#[allow(clippy::unnecessary_wraps)] // serde's default signature
+fn _default_bootstrap_claim() -> Option<String> {
+    Some(EMAIL_CLAIM.into())
+}
+
+/// An omitted key is the default. `null` is no claim
+fn _parse_bootstrap_claim(value: Option<serde_json::Value>) -> ParseResult<Option<String>> {
+    match value {
+        None => Ok(_default_bootstrap_claim()),
+        value => ParseFromJSON::parse_from_json(value).map_err(ParseError::propagate),
+    }
 }
 
 #[derive(
@@ -109,8 +113,15 @@ pub struct SsoProviderConfig {
     #[serde(default)]
     #[oai(default)]
     pub auto_create_users: bool,
-    #[serde(default)]
-    pub match_by: SsoMatchBy,
+    /// Claim used to match the user on first login and get their sub claim.
+    /// `email` if omitted. `null` is no claim
+    #[serde(default = "_default_bootstrap_claim")]
+    #[oai(
+        nullable,
+        deserialize_with = "_parse_bootstrap_claim",
+        validator(min_length = 1, max_length = 255)
+    )]
+    pub bootstrap_claim: Option<String>,
     /// Maps the user's groups to Warpgate role names. A login without a
     /// group removes the roles mapped to it.
     /// For Google the keys are group e-mail addresses, and "*" sets the roles
@@ -132,6 +143,13 @@ pub struct SsoProviderConfig {
 }
 
 impl SsoProviderConfig {
+    /// Whether a login that matches no credential gets a new user. Without a
+    /// usable value of the bootstrap claim, such as a verified e-mail,
+    /// nothing vouches for the name that the user would get
+    pub const fn creates_user_for(&self, identity: &SsoIdentity) -> bool {
+        self.auto_create_users && (identity.bootstrap.is_some() || self.bootstrap_claim.is_none())
+    }
+
     pub fn label(&self) -> &str {
         self.label
             .as_deref()
