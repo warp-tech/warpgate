@@ -185,7 +185,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MySqlSession<S> {
                 self.stream = self.stream.upgrade(self.tls_config.clone()).await?;
                 continue;
             }
-            self.send_error(1002, "Warpgate requires TLS - please enable it in your client: add `--ssl` on the CLI or add `?sslMode=PREFERRED` to your database URI").await?;
+            self.send_error(1002, "Warpgate requires TLS - please enable it in your client: add `--ssl-mode=REQUIRED` (MySQL) or `--ssl` (MariaDB) on the CLI, or add `?sslMode=PREFERRED` to your database URI").await?;
             return Err(MySqlError::TlsNotSupportedByClient);
         };
 

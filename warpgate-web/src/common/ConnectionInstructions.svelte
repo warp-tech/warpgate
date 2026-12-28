@@ -254,18 +254,18 @@
 
 {#if targetKind === TargetKind.MySql}
     <CopyableTextArea
-        label="Example MySQL command"
+        label="Example MySQL client command"
         value={makeExampleMySQLCommand(opts)}
+    />
+    <CopyableTextArea
+        label="Example MariaDB client command"
+        value={makeExampleMariaDBCommand(opts)}
     />
     <CollapsibleBlock
         label="Advanced"
         persistKey="connectionInstructionsAdvancedOpen"
     >
         <div class="mt-3">
-            <CopyableTextArea
-                label="Example MariaDB client command"
-                value={makeExampleMariaDBCommand(opts)}
-            />
             <CopyableTextArea
                 label="Example database URL"
                 value={makeExampleMySQLURI(opts)}
@@ -282,9 +282,8 @@
     </CollapsibleBlock>
 
     <Alert color="info" class="mt-3">
-        The commands above already require TLS and allow cleartext password
-        authentication. Other clients (e.g. GUI tools) need both set up
-        explicitly.
+        Other clients must be set to require TLS and allow cleartext password
+        authentication.
     </Alert>
 {/if}
 

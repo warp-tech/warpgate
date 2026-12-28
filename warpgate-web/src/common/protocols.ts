@@ -78,11 +78,9 @@ export function makeMySQLUsername(opt: ConnectionOptions): string {
     return `${opt.username ?? 'username'}#${opt.targetName ?? 'target'}`
 }
 
-// The MySQL client refuses cleartext passwords unless told otherwise, and
-// dropped `--ssl` in 8.0; the MariaDB client only knows `--ssl`, always
-// allows cleartext passwords, and since 11.4 verifies the server certificate
-// by default, which fails against a self-signed one. Neither command verifies
-// the certificate, the same as `--ssl-mode=REQUIRED`.
+// MySQL 8+ has no `--ssl` and needs cleartext passwords enabled explicitly.
+// MariaDB has no `--ssl-mode`, and since 11.4 verifies the server certificate
+// by default, which fails with a self-signed one.
 function makeExampleMySQLClientCommand(
     opt: ConnectionOptions,
     client: 'mysql' | 'mariadb',
