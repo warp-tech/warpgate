@@ -302,9 +302,15 @@ def test_api_recording_index_locates_each_exchange(shared_wg, ticket_setup):
     with ThreadPoolExecutor(max_workers=8) as pool:
         for response in pool.map(lambda path: request(shared_wg, ticket.secret, path), paths):
             assert response.status_code == 200, response.text
-    (session,) = api.get_sessions(username=user.username).items
+    # A concurrent first request can open a session of its own, which is deleted
+    # once it finds that another request has claimed the ticket
+    def only_session():
+        sessions = api.get_sessions(username=user.username).items
+        return len(sessions) == 1 and sessions
+
+    (session,) = poll(only_session)
     (recording,) = api.get_session_recordings(session.id)
-    url = f"https://localhost:{shared_wg.http_port}/@warpgate/admin/api/recordings/{recording.id}"
+    url =f"https://localhost:{shared_wg.http_port}/@warpgate/admin/api/recordings/{recording.id}"
 
     def get(file, **headers):
         return requests.get(
