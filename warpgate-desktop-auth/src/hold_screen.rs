@@ -12,6 +12,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use tokio::sync::Semaphore;
 use tokio::time::{MissedTickBehavior, Sleep, interval, sleep};
 use tracing::warn;
 use warpgate_common::UserSessionId;
@@ -27,9 +28,10 @@ use crate::{try_remembered_web_approval, web_approval_url};
 /// keypress to an [`EntryAction`] where one applies.
 pub enum HoldEvent {
     Entry(EntryAction),
-    /// Anything else (mouse, an unmapped key, a resize the source handled internally). The
-    /// driver just loops to re-check state and repaint.
-    Other,
+    /// The desktop size changed, or a VNC viewer requested a frame that it has not received
+    Repaint,
+    /// Input that leaves the screen unchanged: the pointer, a key release, an unmapped key
+    Ignored,
     /// The viewer disconnected.
     Disconnected,
 }
@@ -46,7 +48,7 @@ pub enum HoldFrame<'a> {
 impl HoldFrame<'_> {
     pub fn render(&self, screen: Screen, tick: u64) -> Vec<u8> {
         match self {
-            Self::Prompt(prompt) => ui::render_authentication(screen, tick, prompt),
+            Self::Prompt(prompt) => ui::render_authentication(screen, prompt),
             Self::Connecting => ui::render_connecting(screen, tick),
             Self::AwaitingApproval => ui::render_awaiting_approval(screen, tick),
         }
@@ -100,6 +102,11 @@ impl Deadline {
         self.sleep.as_mut()
     }
 }
+
+/// Limits the prompts painted at once on this node. Viewers that have not authenticated
+/// share about one core, however many connect
+// ponytail: one permit; scale with the core count if legitimate logins ever queue on it
+static PRE_AUTH_PAINTS: Semaphore = Semaphore::const_new(1);
 
 /// Await `until` while sending frames from `frame()` and draining input events
 /// Return `None` if the viewer disconnected before `until`
@@ -230,6 +237,9 @@ where
         };
 
         let awaiting_web = matches!(prompt, AuthPrompt::WebApproval { .. });
+        // A repaint costs a full-screen render and diff. Input repaints the prompt at most once
+        // per tick
+        let mut dirty = true;
         if let AuthPrompt::WebApproval { url, .. } = &prompt {
             painter.present_web_approval_url(url.as_deref()).await?;
         }
@@ -244,8 +254,10 @@ where
                 }
                 event = input.next() => match event {
                     HoldEvent::Disconnected => return Ok(None),
-                    HoldEvent::Other => {}
+                    HoldEvent::Ignored => {}
+                    HoldEvent::Repaint => dirty = true,
                     HoldEvent::Entry(action) => {
+                        dirty = true;
                         if let Some(entry) = entry.as_mut() && !awaiting_web {
                             match entry
                                 .apply(action, services, &state)
@@ -261,8 +273,10 @@ where
                         }
                     }
                 },
-                _ = ticker.tick() => {
+                _ = ticker.tick(), if dirty => {
+                    let _permit = PRE_AUTH_PAINTS.acquire().await?;
                     painter.paint(HoldFrame::Prompt(&prompt)).await?;
+                    dirty = false;
                 }
             }
         }

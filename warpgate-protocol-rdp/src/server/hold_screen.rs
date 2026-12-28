@@ -31,7 +31,7 @@ pub(super) async fn run_hold_screen(
     server_in_tx: &Sender<ServerInput>,
     screen: &mut ui::Screen,
 ) -> Result<Option<AuthorizedIdentity>> {
-    let mut hold = RdpHold::new(events, server_in_tx, *screen);
+    let mut hold = RdpHold::new(events, server_in_tx, *screen, Resizes::Defer(None));
     let result = run_hold_screen_driver(
         services,
         interactive.state_id,
@@ -41,6 +41,12 @@ pub(super) async fn run_hold_screen(
         Deadline::until_auth_state_expires(),
     )
     .await;
+    if matches!(result, Ok(Some(_)))
+        && let Resizes::Defer(Some(requested)) = hold.input.resizes
+    {
+        *hold.screen.lock().unwrap_or_else(PoisonError::into_inner) = requested;
+        hold.painter.paint(HoldFrame::Connecting).await?;
+    }
     *screen = hold.screen();
     result
 }
@@ -53,7 +59,7 @@ pub(super) async fn hold_while<T>(
     screen: &mut ui::Screen,
     frame: impl Fn() -> HoldFrame<'static>,
 ) -> Result<Option<T>> {
-    let mut hold = RdpHold::new(events, server_in_tx, *screen);
+    let mut hold = RdpHold::new(events, server_in_tx, *screen, Resizes::Apply);
     let result = hold_while_driver(wait, &mut hold.input, &mut hold.painter, frame).await;
     *screen = hold.screen();
     result
@@ -70,12 +76,14 @@ impl<'a> RdpHold<'a> {
         events: &'a mut UnboundedReceiver<ServerEvent>,
         server_in_tx: &Sender<ServerInput>,
         screen: ui::Screen,
+        resizes: Resizes,
     ) -> Self {
         let shared = Arc::new(Mutex::new(screen));
         Self {
             input: RdpHoldInput {
                 events,
                 screen: shared.clone(),
+                resizes,
                 modifiers: Modifiers::default(),
             },
             painter: RdpHoldPainter {
@@ -98,7 +106,17 @@ impl<'a> RdpHold<'a> {
 struct RdpHoldInput<'a> {
     events: &'a mut UnboundedReceiver<ServerEvent>,
     screen: Arc<Mutex<ui::Screen>>,
+    resizes: Resizes,
     modifiers: Modifiers,
+}
+
+/// What a viewer's resize request does
+#[derive(Clone, Copy)]
+enum Resizes {
+    Apply,
+    /// Each resize costs a reactivation and a full-frame encode. A viewer that has not
+    /// authenticated gets none. `Some` is its latest request
+    Defer(Option<ui::Screen>),
 }
 
 impl HoldInputSource for RdpHoldInput<'_> {
@@ -114,23 +132,29 @@ impl HoldInputSource for RdpHoldInput<'_> {
                     self.modifiers.observe(scancode, down);
                 }
                 if !down {
-                    return HoldEvent::Other;
+                    return HoldEvent::Ignored;
                 }
                 // A Unicode key is already a character in the viewer's layout. A scancode
                 // needs mapping
                 keysym
                     .and_then(key_entry_action)
                     .or_else(|| scancode.and_then(|s| scancode_entry_action(s, self.modifiers)))
-                    .map_or(HoldEvent::Other, HoldEvent::Entry)
+                    .map_or(HoldEvent::Ignored, HoldEvent::Entry)
+            }
+            Some(ServerEvent::ResizeRequest { width, height })
+                if let Resizes::Defer(requested) = &mut self.resizes =>
+            {
+                *requested = Some(ui::Screen { width, height });
+                HoldEvent::Ignored
             }
             Some(
                 ServerEvent::Size { width, height } | ServerEvent::ResizeRequest { width, height },
             ) => {
                 *self.screen.lock().unwrap_or_else(PoisonError::into_inner) =
                     ui::Screen { width, height };
-                HoldEvent::Other
+                HoldEvent::Repaint
             }
-            Some(_) => HoldEvent::Other,
+            Some(_) => HoldEvent::Ignored,
         }
     }
 }
@@ -424,6 +448,45 @@ mod hold_while_tests {
             events.try_recv().is_err(),
             "every event sent during the hold must have been taken off the channel",
         );
+    }
+
+    #[tokio::test]
+    async fn only_a_settled_size_repaints() {
+        let (tx, mut events) = unbounded_channel();
+        let mut input = RdpHoldInput {
+            events: &mut events,
+            screen: Arc::new(Mutex::new(screen())),
+            resizes: Resizes::Defer(None),
+            modifiers: Modifiers::default(),
+        };
+        tx.send(pointer()).unwrap();
+        tx.send(ServerEvent::Input(DesktopInput::Key {
+            keysym: Some(u32::from('a')),
+            scancode: None,
+            down: false,
+        }))
+        .unwrap();
+        tx.send(ServerEvent::ResizeRequest {
+            width: 4096,
+            height: 4096,
+        })
+        .unwrap();
+        tx.send(ServerEvent::Size {
+            width: 1024,
+            height: 768,
+        })
+        .unwrap();
+        for _ in 0..3 {
+            assert!(matches!(input.next().await, HoldEvent::Ignored));
+        }
+        assert!(matches!(input.next().await, HoldEvent::Repaint));
+        assert!(matches!(
+            input.resizes,
+            Resizes::Defer(Some(ui::Screen {
+                width: 4096,
+                height: 4096
+            }))
+        ));
     }
 
     /// What the hold produced still reaches the caller.

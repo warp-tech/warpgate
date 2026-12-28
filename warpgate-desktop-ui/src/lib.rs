@@ -83,7 +83,8 @@ pub enum AuthPrompt {
     },
 }
 
-pub fn render_authentication(screen: Screen, tick: u64, prompt: &AuthPrompt) -> Vec<u8> {
+/// A still frame, without the animation
+pub fn render_authentication(screen: Screen, prompt: &AuthPrompt) -> Vec<u8> {
     match prompt {
         AuthPrompt::WebApproval { url, security_key } => {
             let mut text = String::new();
@@ -101,11 +102,11 @@ pub fn render_authentication(screen: Screen, tick: u64, prompt: &AuthPrompt) -> 
                 slots: security_key.chars().count(),
             };
             text.push_str("\n\nSecurity key:");
-            render(screen, tick, &text, Some(boxes))
+            render(screen, 0, &text, Some(boxes))
         }
         AuthPrompt::Otp { entered } => render(
             screen,
-            tick,
+            0,
             "One-time password:",
             Some(CharBoxes {
                 text: entered,
@@ -114,7 +115,7 @@ pub fn render_authentication(screen: Screen, tick: u64, prompt: &AuthPrompt) -> 
         ),
         AuthPrompt::Password { entered_len } => render(
             screen,
-            tick,
+            0,
             &format!(
                 "Warpgate password:\n{}_",
                 "*".repeat((*entered_len).min(PASSWORD_MASK_MAX))

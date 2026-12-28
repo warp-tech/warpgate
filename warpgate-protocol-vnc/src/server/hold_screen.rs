@@ -163,6 +163,13 @@ impl HoldInputSource for VncHoldInput<'_> {
             }
             some => {
                 let mut render = self.render.lock().await;
+                // An incremental request only asks for what changed
+                let repaint = match &some {
+                    Some(ClientEvent::WantsFrame { incremental }) => {
+                        !incremental || render.frame_owed
+                    }
+                    _ => false,
+                };
                 match render
                     .note_event(some.as_ref())
                     .and_then(keysym_entry_action)
@@ -173,7 +180,8 @@ impl HoldInputSource for VncHoldInput<'_> {
                         render.pending_request = true;
                         HoldEvent::Entry(action)
                     }
-                    None => HoldEvent::Other,
+                    None if repaint => HoldEvent::Repaint,
+                    None => HoldEvent::Ignored,
                 }
             }
         }
@@ -191,6 +199,7 @@ impl<W: AsyncWrite + Unpin + Send> HoldPainter for VncHoldPainter<'_, W> {
     async fn paint(&mut self, frame: HoldFrame<'_>) -> Result<()> {
         let mut render = self.render.lock().await;
         if !render.pending_request {
+            render.frame_owed = true;
             return Ok(());
         }
         render
@@ -266,5 +275,41 @@ mod keysym_tests {
         ));
         assert!(keysym_entry_action(0xFFE1).is_none()); // Shift_L
         assert!(keysym_entry_action(0xFF1B).is_none()); // Escape
+    }
+}
+
+#[cfg(test)]
+mod repaint_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_incremental_request_repaints_only_an_owed_frame() {
+        let (tx, mut events_rx) = mpsc::channel(8);
+        let render = Arc::new(Mutex::new(RenderState::new()));
+        let mut input = VncHoldInput {
+            events_rx: &mut events_rx,
+            render: render.clone(),
+        };
+        let pointer = ClientEvent::Pointer {
+            x: 1,
+            y: 1,
+            buttons: 0,
+        };
+        tx.send(pointer).await.unwrap();
+        tx.send(ClientEvent::WantsFrame { incremental: false })
+            .await
+            .unwrap();
+        tx.send(ClientEvent::WantsFrame { incremental: true })
+            .await
+            .unwrap();
+        assert!(matches!(input.next().await, HoldEvent::Ignored));
+        assert!(matches!(input.next().await, HoldEvent::Repaint));
+        assert!(matches!(input.next().await, HoldEvent::Ignored));
+
+        render.lock().await.frame_owed = true;
+        tx.send(ClientEvent::WantsFrame { incremental: true })
+            .await
+            .unwrap();
+        assert!(matches!(input.next().await, HoldEvent::Repaint));
     }
 }

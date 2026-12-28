@@ -10,29 +10,26 @@ fn screen(n: u8, tick: u64) -> Vec<u8> {
     match n {
         2 => render_authentication(
             screen,
-            tick,
             &AuthPrompt::WebApproval {
                 url: Some("https://warpgate.acme.inc/test".into()),
                 security_key: "1234".into(),
             },
         ),
-        3 => render_authentication(screen, tick, &AuthPrompt::Otp { entered: "".into() }),
+        3 => render_authentication(screen, &AuthPrompt::Otp { entered: "".into() }),
         4 => render_authentication(
             screen,
-            tick,
             &AuthPrompt::Otp {
                 entered: "042".into(),
             },
         ),
         5 => render_authentication(
             screen,
-            tick,
             &AuthPrompt::WebApproval {
                 url: None,
                 security_key: "1234".into(),
             },
         ),
-        6 => render_authentication(screen, tick, &AuthPrompt::Password { entered_len: 5 }),
+        6 => render_authentication(screen, &AuthPrompt::Password { entered_len: 5 }),
         _ => render_connecting(screen, tick),
     }
 }

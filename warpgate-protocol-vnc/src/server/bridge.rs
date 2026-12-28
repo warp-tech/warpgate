@@ -144,7 +144,7 @@ pub(super) async fn run_proxy_session(session: ProxySession) -> Result<()> {
             // Viewer → us: input to forward, plus pixel-format/encoding/refresh updates.
             event = viewer_events.recv() => {
                 match event {
-                    Some(ClientEvent::WantsFrame) => render.pending_request = true,
+                    Some(ClientEvent::WantsFrame { .. }) => render.pending_request = true,
                     Some(ClientEvent::PixelFormat(pf)) => render.caps.pixel_format = pf,
                     Some(ClientEvent::Encodings {
                         desktop_size,
