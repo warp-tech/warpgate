@@ -28,7 +28,8 @@
                 <div>Prompt for a password on-screen</div>
             </label>
             <HelpText>
-                For clients without NLA, allow the connection and let the user type in their password on Warpgate's own hold screen.
+                For clients without NLA, allow the connection and let the user
+                type in their password on Warpgate's own hold screen.
             </HelpText>
         </Section>
     {/snippet}
