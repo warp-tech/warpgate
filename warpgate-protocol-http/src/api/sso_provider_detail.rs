@@ -51,7 +51,7 @@ pub struct SsoContext {
     /// `return_domain_whitelist` validation. The post-login redirect is
     /// resolved against it.
     pub return_origin: String,
-    /// Record response in session instead of loging in
+    /// Records the response in the session instead of logging in
     #[serde(default)]
     pub test: bool,
 }

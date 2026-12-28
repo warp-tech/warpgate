@@ -30,9 +30,9 @@ pub mod sso_provider {
 #[derive(DeriveMigrationName)]
 pub struct Migration;
 
-/// Copies the config file's providers into the table. Logins pick the first
-/// provider with a given name, so later duplicates are dropped. Secrets go in
-/// as they are; the startup encryption pass encrypts them.
+/// Copies the config file's providers into the table. A login used the first
+/// provider with a given name, and later duplicates are dropped. Secrets are
+/// stored as they are. The startup encryption pass encrypts them
 async fn import<C: ConnectionTrait>(db: &C, providers: &[SsoProviderConfig]) -> Result<(), DbErr> {
     let mut seen = HashSet::new();
     for provider in providers {

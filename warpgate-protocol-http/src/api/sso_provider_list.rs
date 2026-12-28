@@ -379,9 +379,11 @@ impl Api {
         if !context.request.verify_state(state) {
             return Ok(Err("Invalid SSO state parameter".to_string()));
         }
+        // A state is good for one code exchange. A replayed return must not
+        // reach the provider or a secret backend again
+        session.remove(SSO_CONTEXT_SESSION_KEY);
 
         if context.test {
-            session.remove(SSO_CONTEXT_SESSION_KEY);
             let redirect = post_login_redirect(context.next_url.as_deref(), &context.return_origin);
             session.set(
                 SSO_TEST_RESULT_SESSION_KEY,
@@ -496,7 +498,6 @@ impl Api {
 
         // Stored before any remaining factor so back-channel logout and SLO
         // can find the session even when TOTP or an approval is still pending.
-        session.remove(SSO_CONTEXT_SESSION_KEY);
         session.set_sso_login_state(SsoLoginState {
             provider: context.provider,
             token: response.id_token.clone(),

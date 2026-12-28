@@ -26,7 +26,7 @@ pub enum SsoProviderReturnUrlPrefix {
 }
 
 impl SsoProviderReturnUrlPrefix {
-    /// Path the identity provider sends the browser back to after a login
+    /// Path that the identity provider sends the browser back to after a login
     pub fn return_path(self) -> String {
         format!("{self}warpgate/api/sso/return")
     }
@@ -71,12 +71,11 @@ impl SsoProviderKubernetesConfig {
     pub fn scopes_or_default(&self) -> Vec<String> {
         self.scopes
             .clone()
-            // fall back to the OIDC defaults when unset
             .unwrap_or_else(|| ["openid", "email", "profile"].map(String::from).to_vec())
     }
 }
 
-/// claim name that identifies a user
+/// The claim that identifies a user
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Enum)]
 #[serde(rename_all = "snake_case")]
 #[oai(rename_all = "snake_case")]
@@ -112,8 +111,8 @@ pub struct SsoProviderConfig {
     pub auto_create_users: bool,
     #[serde(default)]
     pub match_by: SsoMatchBy,
-    /// Maps the user's groups to Warpgate role names. The mapped roles
-    /// follow the groups: a login without a group removes its roles.
+    /// Maps the user's groups to Warpgate role names. A login without a
+    /// group removes the roles mapped to it.
     /// For Google the keys are group e-mail addresses, and "*" sets the roles
     /// of any group that is not listed
     #[serde(default)]
@@ -180,7 +179,7 @@ pub struct AppleProviderConfig {
     #[oai(validator(min_length = 1, max_length = 255))]
     pub client_id: String,
     /// The EC private key that signs the client secret JWT. PEM, optionally
-    /// base64-encoded.
+    /// base64-encoded
     pub client_secret: MaybeSecretRef,
     #[oai(validator(min_length = 1, max_length = 255))]
     pub key_id: String,

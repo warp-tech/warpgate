@@ -230,8 +230,8 @@ pub struct SsoProviderCapabilities {
 
 impl SsoClient {
     /// The provider's secrets are resolved only by the calls that send or
-    /// check them. Requests that anyone can make must not reach a secret
-    /// backend
+    /// check them. A request that anyone can make must not cause a read from
+    /// a secret backend
     pub fn new(
         provider: &SsoProviderConfig,
         secrets: Arc<dyn SecretResolver>,
@@ -532,8 +532,8 @@ impl SsoClient {
 
         let claims = self
             .retry_on_unknown_key(&metadata, |metadata| {
-                // A bearer token is checked before anyone is authenticated,
-                // so the client secret stays unresolved
+                // A bearer token is checked before anyone is authenticated.
+                // The client secret must stay unresolved
                 let client = self.client_from_metadata(metadata.clone(), None)?;
                 // Disable the built-in audience check so we can enforce it ourselves
                 // below.  Signature / iss / exp are still fully enforced.

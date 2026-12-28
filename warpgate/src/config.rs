@@ -136,12 +136,12 @@ fn check_and_migrate_config(store: &mut yaml_serde::Value) {
             }
         }
 
-        // role_mappings previously allowed a single group name
+        // An older config may map a group to a single role name
         if let Some(Value::Sequence(providers)) = map.get_mut("sso_providers") {
             for entry in providers {
                 for key in ["role_mappings", "admin_role_mappings"] {
-                    // The mappings used to sit under `provider`, where an
-                    // entry-level key had no effect
+                    // An older config has the mappings under `provider`. An
+                    // entry-level key had no effect there
                     if let Some(Value::Mapping(provider)) = entry.get_mut("provider")
                         && let Some(mappings) = provider.remove(key)
                         && let Value::Mapping(entry) = entry

@@ -45,7 +45,7 @@ export function ssoKindLabel(kind: SsoKind): string {
     return SSO_KINDS.find(k => k.kind === kind)?.label ?? kind
 }
 
-/** Where the provider lives, for telling providers of one kind apart. */
+/** The issuer or tenant, which tells providers of one kind apart */
 export function ssoIssuerLabel(provider: SsoProviderSettings): string {
     switch (provider.type) {
         case 'azure':
@@ -72,7 +72,7 @@ export function newRoleMappingRow(
     return { id: nextRowId++, group, roles }
 }
 
-/** The form's flat view of a provider. Lists of words are edited as text. */
+/** The form's flat view of a provider. Lists of words are edited as text */
 export interface SsoProviderForm {
     kind: SsoKind
     name: string
@@ -347,9 +347,9 @@ export function ssoProviderRequest(
 }
 
 /**
- * Settings that reach only the provider's discovery document, so that it can
- * be checked before the rest of the form is filled in. `undefined` while the
- * kind has no issuer to get wrong or it is not entered yet.
+ * Settings that only the provider's discovery needs. The issuer can be
+ * checked before the rest of the form is filled in. `undefined` while the
+ * kind has a fixed issuer or the issuer is not entered yet
  */
 export function ssoDiscoveryProbe(
     form: SsoProviderForm,
@@ -380,7 +380,7 @@ export function ssoDiscoveryProbe(
     return undefined
 }
 
-/** Settings that decide a provider's URLs, with the rest filled in. */
+/** Settings that decide a provider's URLs, with the rest filled in */
 export function ssoUrlProbe(form: SsoProviderForm): SsoProviderConfig {
     return probe(form, {
         type: 'custom',

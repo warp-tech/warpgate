@@ -151,7 +151,7 @@
           "type": "string"
         },
         "client_secret": {
-          "description": "The EC private key that signs the client secret JWT. PEM, optionally\nbase64-encoded.",
+          "description": "The EC private key that signs the client secret JWT. PEM, optionally\nbase64-encoded",
           "$ref": "#/$defs/MaybeSecretRef"
         },
         "key_id": {
@@ -812,7 +812,7 @@
       ]
     },
     "SsoMatchBy": {
-      "description": "claim name that identifies a user",
+      "description": "The claim that identifies a user",
       "oneOf": [
         {
           "description": "Match the `email` claim against the SSO credential's e-mail",
@@ -913,7 +913,7 @@
           "default": "@"
         },
         "role_mappings": {
-          "description": "Maps the user's groups to Warpgate role names. The mapped roles\nfollow the groups: a login without a group removes its roles.\nFor Google the keys are group e-mail addresses, and \"*\" sets the roles\nof any group that is not listed",
+          "description": "Maps the user's groups to Warpgate role names. A login without a\ngroup removes the roles mapped to it.\nFor Google the keys are group e-mail addresses, and \"*\" sets the roles\nof any group that is not listed",
           "type": [
             "object",
             "null"

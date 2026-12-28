@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.32.0-23-g951bbd734-modified"
+    "version": "v0.32.0-24-g7710f1abb-modified"
   },
   "servers": [
     {
@@ -6164,7 +6164,7 @@
           },
           "client_secret": {
             "type": "string",
-            "description": "The EC private key that signs the client secret JWT. PEM, optionally\nbase64-encoded."
+            "description": "The EC private key that signs the client secret JWT. PEM, optionally\nbase64-encoded"
           },
           "key_id": {
             "type": "string",
@@ -9753,7 +9753,7 @@
       },
       "SsoMatchBy": {
         "type": "string",
-        "description": "claim name that identifies a user",
+        "description": "The claim that identifies a user",
         "enum": [
           "email",
           "subject"
@@ -9817,7 +9817,7 @@
           },
           "role_mappings": {
             "type": "object",
-            "description": "Maps the user's groups to Warpgate role names. The mapped roles\nfollow the groups: a login without a group removes its roles.\nFor Google the keys are group e-mail addresses, and \"*\" sets the roles\nof any group that is not listed",
+            "description": "Maps the user's groups to Warpgate role names. A login without a\ngroup removes the roles mapped to it.\nFor Google the keys are group e-mail addresses, and \"*\" sets the roles\nof any group that is not listed",
             "additionalProperties": {
               "type": "array",
               "items": {
@@ -9867,8 +9867,7 @@
           },
           "credential_count": {
             "type": "integer",
-            "format": "uint64",
-            "description": "Number of SSO credentials for this provider"
+            "format": "uint64"
           },
           "return_url": {
             "type": "string"
@@ -9933,7 +9932,7 @@
           },
           "role_mappings": {
             "type": "object",
-            "description": "Maps the user's groups to Warpgate role names. The mapped roles\nfollow the groups: a login without a group removes its roles.\nFor Google the keys are group e-mail addresses, and \"*\" sets the roles\nof any group that is not listed",
+            "description": "Maps the user's groups to Warpgate role names. A login without a\ngroup removes the roles mapped to it.\nFor Google the keys are group e-mail addresses, and \"*\" sets the roles\nof any group that is not listed",
             "additionalProperties": {
               "type": "array",
               "items": {
@@ -10060,7 +10059,7 @@
           },
           "role_mappings": {
             "type": "object",
-            "description": "Maps the user's groups to Warpgate role names. The mapped roles\nfollow the groups: a login without a group removes its roles.\nFor Google the keys are group e-mail addresses, and \"*\" sets the roles\nof any group that is not listed",
+            "description": "Maps the user's groups to Warpgate role names. A login without a\ngroup removes the roles mapped to it.\nFor Google the keys are group e-mail addresses, and \"*\" sets the roles\nof any group that is not listed",
             "additionalProperties": {
               "type": "array",
               "items": {

@@ -685,6 +685,36 @@ class TestHTTPUserAuthOIDC:
         assert resp.status_code in (302, 307)
         assert "login_error" in resp.headers.get("Location", "")
 
+    def test_oidc_return_cannot_be_replayed(
+        self,
+        echo_server_port,
+        processes: ProcessManager,
+    ):
+        wg_http_port = alloc_port()
+        oidc_port = processes.start_oidc_server(wg_http_port)
+        wg = _start_wg_with_oidc(processes, wg_http_port, oidc_port)
+        wg_url = f"https://127.0.0.1:{wg.http_port}"
+
+        wg_session, redirect_url = _follow_oidc_login_redirects(
+            wg_url,
+            oidc_port,
+            username="User1",
+            password="pwd",
+        )
+
+        parsed = urlparse(redirect_url)
+        params = parse_qs(parsed.query)
+        params["code"] = ["not-a-code"]
+        bad_code_url = urlunparse(
+            parsed._replace(query=urlencode(params, doseq=True))
+        )
+
+        # A failed exchange uses up the state, and the real code is refused after it
+        for url in (bad_code_url, redirect_url):
+            resp = wg_session.get(url, allow_redirects=False)
+            assert resp.status_code in (302, 307)
+            assert "login_error" in resp.headers.get("Location", "")
+
     def test_oidc_auth_wrong_credentials(
         self,
         echo_server_port,

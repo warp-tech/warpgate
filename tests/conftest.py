@@ -994,9 +994,9 @@ class ProcessManager:
     ) -> WarpgateProcess:
         args = args or ["run", "--enable-admin-token"]
 
-        # SSO providers live in the database; the config section only seeds it
-        # on upgrade. Tests still describe them in the config's shape, and get
-        # them created through the API unless they ask for the upgrade itself.
+        # SSO providers are stored in the database, and the config section is
+        # only imported on upgrade. Tests describe them in the config's shape.
+        # They are created through the API unless a test asks for the upgrade
         sso_providers = []
         if (
             config_patch
@@ -1165,9 +1165,9 @@ class ProcessManager:
                 yaml.safe_dump(config, f)
 
             if import_sso_from_config:
-                # Setup already ran every migration. Forgetting the one that
-                # imports the providers makes the start below an upgrade from
-                # a version that still read them from the config.
+                # Setup already ran every migration. Without the record of the
+                # provider import, the start below is an upgrade from a version
+                # that read the providers from the config
                 import sqlite3
 
                 assert not database_url, "the import rewind only knows SQLite"

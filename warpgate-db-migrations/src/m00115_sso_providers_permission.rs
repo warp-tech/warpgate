@@ -9,9 +9,9 @@ fn admin_roles() -> Alias {
     Alias::new("admin_roles")
 }
 
-/// An SSO provider decides who its users are and which roles they get, so
-/// only a role that could already edit both users and the configuration is
-/// granted the permission. Roles created later start without it
+/// An SSO provider decides who its users are and which admin roles they get.
+/// Only a role that could already edit the configuration and manage admin
+/// roles is granted the permission. Roles created later start without it
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
@@ -35,7 +35,7 @@ impl MigrationTrait for Migration {
                     .table(admin_roles())
                     .value(Alias::new(PERMISSION), true)
                     .and_where(Expr::col(Alias::new("config_edit")).eq(true))
-                    .and_where(Expr::col(Alias::new("users_edit")).eq(true))
+                    .and_where(Expr::col(Alias::new("admin_roles_manage")).eq(true))
                     .to_owned(),
             )
             .await
@@ -65,10 +65,11 @@ mod tests {
         let db = Database::connect("sqlite::memory:").await.unwrap();
         db.execute_unprepared(
             "CREATE TABLE admin_roles (
-                name TEXT NOT NULL, config_edit BOOLEAN NOT NULL, users_edit BOOLEAN NOT NULL
+                name TEXT NOT NULL, config_edit BOOLEAN NOT NULL,
+                admin_roles_manage BOOLEAN NOT NULL
              );
              INSERT INTO admin_roles VALUES
-                ('both', 1, 1), ('config', 1, 0), ('users', 0, 1), ('neither', 0, 0);",
+                ('both', 1, 1), ('config', 1, 0), ('admin_roles', 0, 1), ('neither', 0, 0);",
         )
         .await
         .unwrap();
@@ -78,7 +79,7 @@ mod tests {
         for (name, granted) in [
             ("both", true),
             ("config", false),
-            ("users", false),
+            ("admin_roles", false),
             ("neither", false),
         ] {
             let select = Query::select()

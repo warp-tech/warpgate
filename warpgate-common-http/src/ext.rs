@@ -106,7 +106,7 @@ mod tests {
     }
 }
 
-/// Where the identity provider sends the browser back to after a login.
+/// The identity provider sends the browser back to this URL after a login
 pub async fn sso_return_url(
     req: &poem::Request,
     config: &warpgate_common::WarpgateConfig,
