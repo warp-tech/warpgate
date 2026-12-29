@@ -52,6 +52,7 @@ pub fn parse_rds_region(host: &str) -> Option<String> {
 
 /// Get the region from EC2 Instance Metadata Service (IMDS).
 pub async fn get_imds_region() -> Option<String> {
+    #[allow(clippy::disallowed_methods)] // IMDS is plain HTTP on a link-local address
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()

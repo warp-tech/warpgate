@@ -9,7 +9,7 @@ RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates-java nodejs default-jre-headless \
     && rm -rf /var/lib/apt/lists/* \
-    && cargo install --locked just@1.4.0
+    && cargo install --locked just@1.4.0 cargo-auditable@0.7.8
 
 COPY . /opt/warpgate
 
@@ -24,7 +24,7 @@ WORKDIR /opt/warpgate
 RUN just npm ci \
     && just openapi \
     && just npm run build \
-    && cargo build --features mysql,postgres,rdp-openssl-tls --release
+    && cargo auditable build --features mysql,postgres,rdp-openssl-tls --release
 
 ARG USER_ID=1000
 RUN adduser warpgate --disabled-password --gecos "" --uid ${USER_ID} --home /data --shell /usr/sbin/nologin \

@@ -11,12 +11,11 @@ use warpgate_common::{UserId, UserSessionId, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::logging::get_client_socket_addr;
 use warpgate_common_http::{SessionAuthorization, SessionKeepalive};
-use warpgate_core::{State, UserSessionStateInit, WarpgateServerHandle};
+use warpgate_core::{AbortSessionHandle, State, UserSessionStateInit, WarpgateServerHandle};
 use warpgate_db_entities::HttpSession;
 
 use crate::common::{PROTOCOL_NAME, SessionExt};
 use crate::middleware::ticket::{TicketSessionKey, ticket_session_key};
-use crate::session_handle::{HttpSessionHandle, SessionHandleCommand};
 
 /// The node's view of one user session. Removing the entry fires its
 /// `close_sender`, aborting the requests and websockets served through it, and
@@ -186,7 +185,7 @@ impl SessionStore {
     ) -> poem::Result<Arc<Mutex<WarpgateServerHandle>>> {
         let session = <&Session>::from_request_without_body(req).await?;
 
-        let (session_handle, session_handle_rx) = HttpSessionHandle::new();
+        let (session_handle, session_handle_rx) = AbortSessionHandle::new();
         let init = Self::state_init_for(req, ctx, session_handle).await;
         // A header-ticket session is held open by this node's entry alone: it
         // has no stored browser session, so the orphan sweep would end it
@@ -243,7 +242,7 @@ impl SessionStore {
             ));
         }
 
-        let (session_handle, session_handle_rx) = HttpSessionHandle::new();
+        let (session_handle, session_handle_rx) = AbortSessionHandle::new();
         let server_handle = State::adopt_user_session(
             &ctx.services().state,
             id,
@@ -258,7 +257,7 @@ impl SessionStore {
     async fn state_init_for(
         req: &Request,
         ctx: &UnauthenticatedRequestContext,
-        session_handle: HttpSessionHandle,
+        session_handle: AbortSessionHandle,
     ) -> UserSessionStateInit {
         UserSessionStateInit {
             remote_address: get_client_socket_addr(req, ctx.services()).await,
@@ -272,7 +271,7 @@ impl SessionStore {
         ctx: &UnauthenticatedRequestContext,
         id: UserSessionId,
         server_handle: Arc<Mutex<WarpgateServerHandle>>,
-        session_handle_rx: mpsc::UnboundedReceiver<SessionHandleCommand>,
+        session_handle_rx: mpsc::UnboundedReceiver<()>,
     ) -> poem::Result<()> {
         let ticket_key = req
             .extensions()
@@ -305,22 +304,18 @@ impl SessionStore {
         this: Arc<Mutex<Self>>,
         db: DatabaseConnection,
         id: UserSessionId,
-        mut session_handle_rx: mpsc::UnboundedReceiver<SessionHandleCommand>,
+        mut session_handle_rx: mpsc::UnboundedReceiver<()>,
     ) {
         tokio::spawn(async move {
-            while let Some(command) = session_handle_rx.recv().await {
-                match command {
-                    SessionHandleCommand::Close => {
-                        // A cluster-wide logout, not just a local detach: the
-                        // stored browser sessions are what keep the login
-                        // valid on every node.
-                        if let Err(error) = warpgate_core::user_sessions::revoke(&db, id).await {
-                            error!(%id, %error, "Could not revoke the closed HTTP session");
-                        }
-                        info!(%id, "Removed HTTP session");
-                        this.lock().await.remove_session_by_id(id);
-                    }
+            while session_handle_rx.recv().await.is_some() {
+                // A cluster-wide logout, not just a local detach: the
+                // stored browser sessions are what keep the login
+                // valid on every node.
+                if let Err(error) = warpgate_core::user_sessions::revoke(&db, id).await {
+                    error!(%id, %error, "Could not revoke the closed HTTP session");
                 }
+                info!(%id, "Removed HTTP session");
+                this.lock().await.remove_session_by_id(id);
             }
         });
     }

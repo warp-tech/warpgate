@@ -31,6 +31,12 @@ export function navigateToExternalUrl(url: string): void {
     location.href = url
 }
 
+/** `values` with `value` added or removed */
+export function withMember<T>(values: T[], value: T, included: boolean): T[] {
+    const others = values.filter(v => v !== value)
+    return included ? [...others, value] : others
+}
+
 export function downloadBlob(content: string, filename: string): void {
     const blob = new Blob([content], { type: 'text/plain' })
     const url = URL.createObjectURL(blob)

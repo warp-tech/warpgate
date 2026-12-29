@@ -8,6 +8,7 @@
         AdminRole: 'admin role',
         LdapServer: 'LDAP server',
         SecretBackend: 'secret backend',
+        SsoProvider: 'SSO provider',
         KnownHost: 'SSH known host',
         Parameters: 'parameters',
     }

@@ -21,6 +21,10 @@
         Tooltip,
     } from '@sveltestrap/sveltestrap'
     import {
+        adminAccessWarning,
+        confirmWithWarning,
+    } from 'admin/lib/adminAccess'
+    import {
         type AdminRole,
         api,
         type Role,
@@ -34,6 +38,7 @@
     import { stringifyError } from 'common/errors'
     import { toLocalISO } from 'common/helpers'
     import Loadable from 'common/Loadable.svelte'
+    import { link } from 'common/link'
     import OnboardingHint from 'common/OnboardingHint.svelte'
     import PageSummaryBar from 'common/PageSummaryBar.svelte'
     import RateLimitInput from 'common/RateLimitInput.svelte'
@@ -44,7 +49,7 @@
     import { serverInfo } from 'gateway/lib/store'
     import { onDestroy, onMount } from 'svelte'
     import Fa from 'svelte-fa'
-    import { link, replace } from 'svelte-spa-router'
+    import { replace } from 'svelte-spa-router'
     import AdminRolePermissionsBadge from '../AdminRolePermissionsBadge.svelte'
     import AllowedIpRangesEditor from './AllowedIpRangesEditor.svelte'
     import CredentialEditor from './CredentialEditor.svelte'
@@ -151,7 +156,11 @@
         if (!user) {
             return
         }
-        if (confirm(`Delete user ${user.username}?`)) {
+        const warning = await adminAccessWarning({
+            kind: 'deleteUser',
+            userId: user.id,
+        })
+        if (confirmWithWarning(`Delete user ${user.username}?`, warning)) {
             await api.deleteUser(user)
             replace('/manage/users')
         }
@@ -279,11 +288,27 @@
         return { text, class: urgencyClass }
     }
 
-    async function toggleAdminRole(role: AdminRole) {
+    async function toggleAdminRole(role: AdminRole, input: HTMLInputElement) {
         if (!user) {
             return
         }
         if (adminRoleIsAllowed[role.id]) {
+            const warning = await adminAccessWarning({
+                kind: 'revokeRole',
+                userId: user.id,
+                roleId: role.id,
+            })
+            if (
+                warning &&
+                !confirmWithWarning(
+                    `Remove admin role ${role.name} from ${user.username}?`,
+                    warning,
+                )
+            ) {
+                // The switch has flipped already.
+                input.checked = true
+                return
+            }
             await api.deleteUserAdminRole({
                 id: user.id,
                 roleId: role.id,
@@ -356,12 +381,12 @@
                                 </DropdownToggle>
                                 <DropdownMenu right={true}>
                                     {#if user.ldapServerId}
-                                        <DropdownItem on:click={unlinkFromLdap}>
+                                        <DropdownItem onclick={unlinkFromLdap}>
                                             <Fa icon={faUnlink} fw />
                                             Unlink from LDAP
                                         </DropdownItem>
                                     {:else}
-                                        <DropdownItem on:click={autoLinkToLdap}>
+                                        <DropdownItem onclick={autoLinkToLdap}>
                                             <Fa icon={faLink} fw />
                                             Auto-link to LDAP
                                         </DropdownItem>
@@ -397,20 +422,26 @@
 
                     <div class="list-group list-group-flush">
                         {#each allRoles as role (role.id)}
-                            {@const activeAssignment = userRoles.find(
-                                ur => ur.id === role.id && ur.isActive,
+                            {const activeAssignment = $derived(
+                                userRoles.find(
+                                    ur => ur.id === role.id && ur.isActive,
+                                ),
                             )}
-                            {@const expiredAssignment = userRoles.find(
-                                ur => ur.id === role.id && ur.isExpired,
+                            {const expiredAssignment = $derived(
+                                userRoles.find(
+                                    ur => ur.id === role.id && ur.isExpired,
+                                ),
                             )}
-                            {@const isActive = !!activeAssignment}
-                            {@const isExpired =
-                                !!expiredAssignment && !isActive}
-                            {@const assignment =
-                                activeAssignment ?? expiredAssignment}
-                            {@const expiryStatus = assignment
-                                ? getExpiryStatus(assignment)
-                                : null}
+                            {const isActive = $derived(!!activeAssignment)}
+                            {const isExpired = $derived(
+                                !!expiredAssignment && !isActive,
+                            )}
+                            {const assignment = $derived(
+                                activeAssignment ?? expiredAssignment,
+                            )}
+                            {const expiryStatus = $derived(
+                                assignment ? getExpiryStatus(assignment) : null,
+                            )}
                             <div
                                 class="list-group-item d-flex align-items-center justify-content-between {isExpired
                                     ? 'opacity-75'
@@ -421,7 +452,7 @@
                                         id="role-{role.id}"
                                         class="mb-0"
                                         type="switch"
-                                        on:change={() => toggleRole(role)}
+                                        onchange={() => toggleRole(role)}
                                         checked={isActive}
                                     />
                                     <div>
@@ -490,7 +521,7 @@
                                         <Button
                                             id="options-button-{role.id}"
                                             color="link"
-                                            on:click={() =>
+                                            onclick={() =>
                                                 openExpiryModal(
                                                     activeAssignment,
                                                 )}
@@ -528,7 +559,11 @@
                                     id="admin-role-{role.id}"
                                     class="mb-0 me-2"
                                     type="switch"
-                                    on:change={() => toggleAdminRole(role)}
+                                    onchange={e =>
+                                        toggleAdminRole(
+                                            role,
+                                            e.target as HTMLInputElement,
+                                        )}
                                     disabled={!$adminPermissions.adminRolesManage}
                                     checked={adminRoleIsAllowed[role.id]}
                                 />
@@ -567,7 +602,7 @@
                 {#snippet start()}
                     <a
                         href="/log/user/{params.id}"
-                        use:link
+                        {@attach link}
                         class="btn btn-secondary"
                     >
                         Audit log
@@ -616,7 +651,7 @@
             <Input
                 type="select"
                 bind:value={selectedExpiryPreset}
-                on:change={() => applyPreset(selectedExpiryPreset)}
+                onchange={() => applyPreset(selectedExpiryPreset)}
             >
                 {#each expiryPresets as preset (preset.value)}
                     <option value={preset.value}>{preset.label}</option>
@@ -630,7 +665,7 @@
                     type="datetime-local"
                     bind:value={expiryDate}
                     min={nowLocalISO()}
-                    on:input={() => {
+                    oninput={() => {
                         selectedExpiryPreset = 'custom'
                     }}
                 />
@@ -647,7 +682,7 @@
         <Button
             class="modal-button"
             color="secondary"
-            on:click={() => (showExpiryModal = false)}
+            onclick={() => (showExpiryModal = false)}
         >
             Cancel
         </Button>

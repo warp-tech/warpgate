@@ -12,11 +12,11 @@ use serde::Serialize;
 use uuid::Uuid;
 use warpgate_common::secrets::validate_backend_name;
 use warpgate_common::{
-    AdminPermission, BackendType, SecretError, SecretRef, SecretResolver as _, StoredSecret,
-    StoredSecrets, VaultAuthConfig, WarpgateError,
+    AdminPermission, BackendType, MaybeSecretRef, SecretError, SecretRef, SecretResolver as _,
+    StoredSecret, StoredSecrets, VaultAuthConfig, WarpgateError,
 };
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
-use warpgate_db_entities::{SecretBackend, SshClientKey, Target};
+use warpgate_db_entities::{SecretBackend, SshClientKey, SsoProvider, Target};
 
 use super::AdminContext;
 use crate::api::common::is_unique_violation;
@@ -135,11 +135,18 @@ pub struct SecretReferenceUsageSshClientKey {
     pub label: String,
 }
 
+#[derive(Object)]
+pub struct SecretReferenceUsageSsoProvider {
+    pub id: Uuid,
+    pub name: String,
+}
+
 #[derive(Union)]
 #[oai(discriminator_name = "kind", one_of)]
 pub enum SecretReferenceUsageInstance {
     Target(SecretReferenceUsageTarget),
     SshClientKey(SecretReferenceUsageSshClientKey),
+    SsoProvider(SecretReferenceUsageSsoProvider),
 }
 
 impl Display for SecretReferenceUsageInstance {
@@ -147,6 +154,7 @@ impl Display for SecretReferenceUsageInstance {
         match self {
             Self::Target(target) => write!(f, "target '{}'", target.name),
             Self::SshClientKey(key) => write!(f, "SSH client key '{}'", key.label),
+            Self::SsoProvider(provider) => write!(f, "SSO provider '{}'", provider.name),
         }
     }
 }
@@ -349,6 +357,24 @@ async fn existing_references_to_backend(
                     label: key.label,
                 }),
             );
+        }
+    }
+    for provider in SsoProvider::Entity::find().all(db).await? {
+        let provider_config = &provider.config.provider;
+        for secret in [
+            Some(provider_config.client_secret()),
+            provider_config.service_account_key(),
+        ] {
+            if let Some(reference) = secret.and_then(MaybeSecretRef::as_reference)
+                && reference.backend == backend_name
+            {
+                found.entry(reference.clone()).or_default().push(
+                    SecretReferenceUsageInstance::SsoProvider(SecretReferenceUsageSsoProvider {
+                        id: provider.id,
+                        name: provider.name.clone(),
+                    }),
+                );
+            }
         }
     }
     Ok(found)

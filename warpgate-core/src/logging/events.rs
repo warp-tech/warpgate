@@ -32,6 +32,8 @@ pub enum CredentialChange {
 pub enum CredentialChangedVia {
     Admin,
     SelfService,
+    /// The user's first SSO login stored its subject on the credential
+    Login,
 }
 
 impl Display for CredentialChangedVia {
@@ -39,6 +41,7 @@ impl Display for CredentialChangedVia {
         match self {
             Self::Admin => write!(f, "admin"),
             Self::SelfService => write!(f, "self-service"),
+            Self::Login => write!(f, "login"),
         }
     }
 }
@@ -151,6 +154,18 @@ pub enum AuditEvent {
         role_id: RoleId,
         role_name: String,
         by: ChangedBy,
+    },
+    SocksConnectionClosed {
+        session_id: Uuid,
+        target_name: String,
+        target_id: TargetId,
+        user_id: UserId,
+        username: String,
+        /// From the client to the target
+        bytes_sent: u64,
+        /// From the target to the client
+        bytes_received: u64,
+        reason: &'static str,
     },
     // currently used for RDP logon PDU
     TargetLogon {
@@ -588,6 +603,31 @@ impl AuditEvent {
                     username = %username,
                     related_users = %format_related_ids(&[*user_id]),
                     "Target session ended"
+                );
+            }
+            Self::SocksConnectionClosed {
+                session_id,
+                target_name,
+                target_id,
+                user_id,
+                username,
+                bytes_sent,
+                bytes_received,
+                reason,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "SocksConnectionClosed1",
+                    session_id = %session_id,
+                    target_id = %target_id,
+                    target_name = %target_name,
+                    user_id = %user_id,
+                    username = %username,
+                    bytes_sent,
+                    bytes_received,
+                    reason,
+                    related_users = %format_related_ids(&[*user_id]),
+                    "SOCKS connection closed"
                 );
             }
             Self::TargetLogon {

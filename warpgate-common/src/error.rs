@@ -5,10 +5,18 @@ use poem_openapi::ApiResponse;
 use uuid::Uuid;
 use warpgate_ca::CaError;
 use warpgate_ldap::LdapError;
-use warpgate_sso::SsoError;
 use warpgate_tls::RustlsSetupError;
 
-use crate::{AdminPermission, SecretError};
+use crate::{AdminPermission, SecretError, SsoError};
+
+/// The reason that login protection refused a login
+#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginRefusal {
+    #[error("the address is blocked")]
+    IpBlocked,
+    #[error("the account is locked")]
+    UserLocked,
+}
 
 #[derive(thiserror::Error, Debug)]
 pub enum WarpgateError {
@@ -88,6 +96,8 @@ pub enum WarpgateError {
     Aws(Box<dyn Error + Send + Sync>),
     #[error("IP address {0} is not in the allowed range for user {1}")]
     IpAddrNotAllowed(String, String),
+    #[error("login refused: {0}")]
+    LoginRefused(LoginRefusal),
     #[error("could not parse IP network address: {0}")]
     InvalidNetworkAddress(String),
     #[error("session limit reached")]
@@ -98,6 +108,8 @@ pub enum WarpgateError {
     SessionNotApproved,
     #[error("cluster peer unreachable: {0}")]
     ClusterPeerUnreachable(String),
+    #[error("refusing to impersonate {0:?} on a Kubernetes target")]
+    ImpersonationRefused(String),
     #[error(transparent)]
     Encryption(#[from] crate::encryption::EncryptionError),
 }
@@ -136,6 +148,7 @@ impl UserFacingReason for WarpgateError {
             | Self::NoAdminPermission(_)
             | Self::TargetUserOutranksAdmin
             | Self::IpAddrNotAllowed(..)
+            | Self::LoginRefused(_)
             | Self::InvalidNetworkAddress(_)
             | Self::SessionLimitReached
             | Self::RateLimiterInvalidQuota(_)
@@ -144,6 +157,7 @@ impl UserFacingReason for WarpgateError {
             | Self::InvalidRequest(_)
             | Self::RequestBodyTooLarge
             | Self::RequestBodyTimeout
+            | Self::ImpersonationRefused(_)
             | Self::SessionEnd => self.to_string(),
 
             Self::Sso(e) => e.user_facing_reason(),
@@ -181,26 +195,6 @@ impl UserFacingReason for WarpgateError {
     }
 }
 
-impl UserFacingReason for SsoError {
-    fn user_facing_reason(&self) -> String {
-        match self {
-            Self::NotOidc | Self::Mitm | Self::LogoutNotSupported => self.to_string(),
-            Self::UrlParse(_)
-            | Self::ConfigError(_)
-            | Self::Configuration(_)
-            | Self::UnsupportedEndpointScheme { .. } => "SSO provider configuration error".into(),
-            Self::Discovery(_) => "provider discovery error".into(),
-            Self::Verification(_)
-            | Self::ClaimsVerification(_)
-            | Self::Signing(_)
-            | Self::Jwt(_)
-            | Self::SignatureVerification(_) => "SSO token verification failed".into(),
-            Self::Reqwest(_) | Self::Io(_) => "SSO provider request failed".into(),
-            Self::GoogleDirectory(_) => "Google Directory API error".into(),
-        }
-    }
-}
-
 impl UserFacingReason for LdapError {
     fn user_facing_reason(&self) -> String {
         match self {
@@ -224,7 +218,8 @@ impl ResponseError for WarpgateError {
             Self::InvalidTicket(_)
             | Self::UserNotFound(_)
             | Self::RoleNotFound(_)
-            | Self::IpAddrNotAllowed(..) => poem::http::StatusCode::UNAUTHORIZED,
+            | Self::IpAddrNotAllowed(..)
+            | Self::LoginRefused(_) => poem::http::StatusCode::UNAUTHORIZED,
             Self::NameTaken => poem::http::StatusCode::CONFLICT,
             Self::InvalidRequest(_) => poem::http::StatusCode::BAD_REQUEST,
             Self::RequestBodyTooLarge => poem::http::StatusCode::PAYLOAD_TOO_LARGE,
@@ -233,7 +228,9 @@ impl ResponseError for WarpgateError {
                 poem::http::StatusCode::FORBIDDEN
             }
             Self::SessionLimitReached => poem::http::StatusCode::TOO_MANY_REQUESTS,
-            Self::SessionNotApproved => poem::http::StatusCode::FORBIDDEN,
+            Self::SessionNotApproved | Self::ImpersonationRefused(_) => {
+                poem::http::StatusCode::FORBIDDEN
+            }
             Self::ClusterPeerUnreachable(_) => poem::http::StatusCode::BAD_GATEWAY,
             _ => poem::http::StatusCode::INTERNAL_SERVER_ERROR,
         }

@@ -1,13 +1,10 @@
-//! The shared interactive-second-factor hold-screen loop for the native desktop protocols.
+//! The hold-screen loop shared by the native desktop protocols.
 //!
-//! After a valid password, when the credential policy still needs a TOTP or an out-of-band
-//! web approval, both RDP and VNC render a "holding screen" to the viewer and collect that
-//! factor over the live session before dialing the target. The state machine — verify →
-//! prompt → feed keystrokes into the OTP field (or await a browser approval) → interpret —
-//! and the single enforced [`Deadline`] live here once. Each protocol supplies only its
-//! transport: how to read a keypress ([`HoldInputSource`]) and how to paint ([`HoldPainter`]),
-//! kept as separate objects so the driver can await input and paint without aliasing one
-//! `&mut` across the `select!`.
+//! RDP and VNC show the hold screen before dialing the target. It collects what the
+//! credential policy still needs: a password that the client did not send, a TOTP or a web
+//! approval. Each protocol supplies input ([`HoldInputSource`]) and painting
+//! ([`HoldPainter`]). They are separate objects because the driver's `select!` borrows both
+//! mutably at once
 
 use std::future::Future;
 use std::net::IpAddr;
@@ -15,31 +12,32 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use tokio::sync::Semaphore;
 use tokio::time::{MissedTickBehavior, Sleep, interval, sleep};
 use tracing::warn;
-use warpgate_common::auth::AuthResult;
-use warpgate_common::{Protocol, UserSessionId};
+use warpgate_common::UserSessionId;
+use warpgate_common::auth::{AuthResult, CredentialKind};
 use warpgate_core::{AuthorizedIdentity, Services, TIMEOUT};
 use warpgate_desktop_ui::{self as ui, AuthPrompt, Screen};
 
-use crate::{OtpAction, OtpActionApplyOutcome, OtpEntry, auth_prompt};
+use crate::entry::{CredentialEntry, EntryAction, EntryKind, EntryOutcome};
+use crate::{try_remembered_web_approval, web_approval_url};
 
 /// One viewer event, as the shared driver sees it. Protocol code has already applied any
 /// side effects (capability / size updates, repaint requests) to its own state and mapped a
-/// keypress to an [`OtpAction`] where one applies.
+/// keypress to an [`EntryAction`] where one applies.
 pub enum HoldEvent {
-    /// A key that maps to an OTP-field action.
-    Otp(OtpAction),
-    /// Anything else (mouse, an unmapped key, a resize the source handled internally). The
-    /// driver just loops to re-check state and repaint.
-    Other,
+    Entry(EntryAction),
+    /// The desktop size changed, or a VNC viewer requested a frame that it has not received
+    Repaint,
+    /// Input that leaves the screen unchanged: the pointer, a key release, an unmapped key
+    Ignored,
     /// The viewer disconnected.
     Disconnected,
 }
 
 /// What the driver asks the painter to render.
 pub enum HoldFrame<'a> {
-    /// The interactive prompt (OTP field / web-approval instructions).
     Prompt(&'a AuthPrompt),
     /// A "connecting to target" screen, shown once authentication completes.
     Connecting,
@@ -50,7 +48,7 @@ pub enum HoldFrame<'a> {
 impl HoldFrame<'_> {
     pub fn render(&self, screen: Screen, tick: u64) -> Vec<u8> {
         match self {
-            Self::Prompt(prompt) => ui::render_authentication(screen, tick, prompt),
+            Self::Prompt(prompt) => ui::render_authentication(screen, prompt),
             Self::Connecting => ui::render_connecting(screen, tick),
             Self::AwaitingApproval => ui::render_awaiting_approval(screen, tick),
         }
@@ -58,7 +56,7 @@ impl HoldFrame<'_> {
 }
 
 /// Reads viewer input for the hold screen, mapping the protocol's raw keyboard encoding
-/// (RDP scancodes / VNC X11 keysyms) to an [`OtpAction`]. Awaiting `next` must borrow only
+/// (RDP scancodes / VNC X11 keysyms) to an [`EntryAction`]. Awaiting `next` must borrow only
 /// the event source — never state the painter also touches — so the two can coexist in the
 /// driver's `select!`.
 pub trait HoldInputSource {
@@ -105,6 +103,11 @@ impl Deadline {
     }
 }
 
+/// Limits the prompts painted at once on this node. Viewers that have not authenticated
+/// share about one core, however many connect
+// ponytail: one permit; scale with the core count if legitimate logins ever queue on it
+static PRE_AUTH_PAINTS: Semaphore = Semaphore::const_new(1);
+
 /// Await `until` while sending frames from `frame()` and draining input events
 /// Return `None` if the viewer disconnected before `until`
 pub async fn hold_while<T, I, P>(
@@ -134,18 +137,27 @@ where
     }
 }
 
-/// Drive the interactive second-factor hold screen until the auth state is accepted.
+/// A password is shown only as its length
+fn entry_prompt(entry: &CredentialEntry) -> AuthPrompt {
+    match entry.kind() {
+        EntryKind::Password => AuthPrompt::Password {
+            entered_len: entry.entered().chars().count(),
+        },
+        EntryKind::Otp => AuthPrompt::Otp {
+            entered: entry.entered().to_owned(),
+        },
+    }
+}
+
+/// Drive the interactive hold screen until the auth state is accepted.
 ///
 /// Returns the authenticated user on success, or `None` on rejection, timeout, an
 /// uncollectable required factor, or viewer disconnect. On success, clears the user's
 /// brute-force counters and paints a "connecting" screen before returning, so every protocol
 /// clears counters at the same point.
-#[allow(clippy::too_many_arguments)]
 pub async fn run_hold_screen<I, P>(
     services: &Services,
     state_id: UserSessionId,
-    protocol: Protocol,
-    username: &str,
     remote_ip: IpAddr,
     input: &mut I,
     painter: &mut P,
@@ -157,19 +169,18 @@ where
 {
     let state = services
         .auth_state_store
-        .lock()
-        .await
         .get(&state_id)
         .context("auth state expired")?;
     let mut approval = state.lock().await.subscribe();
 
-    let mut otp = OtpEntry::new(protocol);
+    // The attempt budget is per credential kind. A change of kind starts a new field
+    let mut entry: Option<CredentialEntry> = None;
     let mut ticker = interval(painter.render_interval());
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     'next_prompt: loop {
         // Bind to a local so the `state` guard drops here — the arms below re-lock the same
-        // mutex (`auth_prompt`, OTP validation).
+        // mutex (web-approval URL, entry validation).
         let need = {
             let state = state.lock().await;
             match state.verify() {
@@ -189,14 +200,44 @@ where
             }
         };
 
-        let Some(mut prompt) = auth_prompt(services, &state, &need, otp.entered()).await else {
-            warn!(
-                "desktop auth policy requires a factor that can't be collected on the hold screen"
-            );
-            return Ok(None);
+        if try_remembered_web_approval(services, &state).await? {
+            continue 'next_prompt;
+        }
+
+        // When the policy accepts a TOTP or a web approval, the screen asks for the TOTP
+        let kind = if need.contains(&CredentialKind::Password) {
+            Some(EntryKind::Password)
+        } else if need.contains(&CredentialKind::Totp) {
+            Some(EntryKind::Otp)
+        } else {
+            None
+        };
+        let mut prompt = match kind {
+            Some(kind) => {
+                let field = entry
+                    .take()
+                    .filter(|field| field.kind() == kind)
+                    .unwrap_or_else(|| CredentialEntry::new(kind));
+                let prompt = entry_prompt(&field);
+                entry = Some(field);
+                prompt
+            }
+            None if need.contains(&CredentialKind::WebUserApproval) => AuthPrompt::WebApproval {
+                url: web_approval_url(services, &state).await,
+                security_key: state.lock().await.identification_string().to_owned(),
+            },
+            None => {
+                warn!(
+                    "desktop auth policy requires a factor that can't be collected on the hold screen"
+                );
+                return Ok(None);
+            }
         };
 
         let awaiting_web = matches!(prompt, AuthPrompt::WebApproval { .. });
+        // A repaint costs a full-screen render and diff. Input repaints the prompt at most once
+        // per tick
+        let mut dirty = true;
         if let AuthPrompt::WebApproval { url, .. } = &prompt {
             painter.present_web_approval_url(url.as_deref()).await?;
         }
@@ -211,29 +252,29 @@ where
                 }
                 event = input.next() => match event {
                     HoldEvent::Disconnected => return Ok(None),
-                    HoldEvent::Other => {}
-                    HoldEvent::Otp(action) => {
-                        if !awaiting_web
-                            && let AuthPrompt::Otp { entered } = &mut prompt
-                        {
-                            match otp
-                                .apply(action, services, &state, username, remote_ip)
+                    HoldEvent::Ignored => {}
+                    HoldEvent::Repaint => dirty = true,
+                    HoldEvent::Entry(action) => {
+                        dirty = true;
+                        if let Some(entry) = entry.as_mut() && !awaiting_web {
+                            match entry
+                                .apply(action, services, &state)
                                 .await
                             {
-                                OtpActionApplyOutcome::Applied => {
-                                    *entered = otp.entered().to_string();
-                                }
-                                OtpActionApplyOutcome::AcceptedAndValidated => continue 'next_prompt,
-                                OtpActionApplyOutcome::TooManyFailures => {
-                                    warn!("too many incorrect one-time passwords");
+                                EntryOutcome::Applied => prompt = entry_prompt(entry),
+                                EntryOutcome::Validated => continue 'next_prompt,
+                                EntryOutcome::TooManyFailures => {
+                                    warn!("too many incorrect entries on the holding screen");
                                     return Ok(None);
                                 }
                             }
                         }
                     }
                 },
-                _ = ticker.tick() => {
+                _ = ticker.tick(), if dirty => {
+                    let _permit = PRE_AUTH_PAINTS.acquire().await?;
                     painter.paint(HoldFrame::Prompt(&prompt)).await?;
+                    dirty = false;
                 }
             }
         }

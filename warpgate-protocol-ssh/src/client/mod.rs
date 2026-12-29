@@ -3,6 +3,7 @@ mod channel_direct_tcpip;
 mod channel_session;
 mod error;
 mod handler;
+mod tcp_target;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +21,7 @@ use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKey};
 use russh::{MethodKind, Preferred, Sig, kex, mac};
 use serde::Serialize;
+pub use tcp_target::TcpTargetClient;
 use tokio::sync::mpsc::{
     Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel,
 };
@@ -29,14 +31,18 @@ use tracing::*;
 use uuid::Uuid;
 use warpgate_aws::AwsError;
 use warpgate_common::{
-    SSHTargetAuth, TargetId, TargetOptionsVariant, TargetSSHOptions, UserFacingReason,
-    UserSessionId, WarpgateError, io_connect_reason,
+    FromTargetOptions, PostQuantumService, SSHTargetAuth, SshCryptoLevel, TargetId,
+    TargetSSHOptions, UserFacingReason, UserSessionId, WarpgateError, io_connect_reason,
 };
 use warpgate_core::{AdmittedTarget, ConfigProvider, Services};
+use warpgate_db_entities::Parameters;
 
 use self::handler::ClientHandlerEvent;
 use super::{ChannelOperation, DirectTCPIPParams};
-use crate::{ForwardedStreamlocalParams, ForwardedTcpIpParams, load_client_keys};
+use crate::{
+    ForwardedStreamlocalParams, ForwardedTcpIpParams, load_client_keys,
+    post_quantum_only_algorithms,
+};
 
 const MAX_KEYBOARD_INTERACTIVE_ROUNDS: usize = 10;
 
@@ -85,6 +91,9 @@ pub enum ConnectionError {
     #[error("SSH handshake timed out after {timeout:?}")]
     HandshakeTimeout { timeout: Duration },
 
+    #[error("A TCP target supports TCP port forwarding only")]
+    NotSupportedByTcpTarget,
+
     #[error(transparent)]
     Warpgate(#[from] WarpgateError),
 }
@@ -98,6 +107,7 @@ impl UserFacingReason for ConnectionError {
             | Self::Aborted
             | Self::Authentication
             | Self::HandshakeTimeout { .. }
+            | Self::NotSupportedByTcpTarget
             | Self::JumpHostTargetNotFound => self.to_string(),
             Self::CertificateRefusedLocally(_) => "Certificate refused by Warpgate".into(),
             Self::Io(e) | Self::Ssh(russh::Error::IO(e)) => io_connect_reason(e).into(),
@@ -173,10 +183,9 @@ async fn resolve_ssh_chain(
         let Some(t) = targets.iter().find(|t| t.id == id) else {
             return Err(unresolvable_jump_host(id));
         };
-        let Some(opts) = TargetSSHOptions::extract(&t.options) else {
+        let Some(mut opts) = TargetSSHOptions::extract(&t.options) else {
             return Err(unresolvable_jump_host(id));
         };
-        let mut opts = opts.clone();
 
         // Forward username from the authenticated user to the target, if target has no username
         if let Some(logged_in_username) = logged_in_username
@@ -206,9 +215,9 @@ pub async fn resolve_ssh_chain_for_admin(
 
 /// Resolve the target-side connection plan while consuming the capability
 /// minted for this target session.
-pub async fn resolve_approved_ssh_chain(
+pub async fn resolve_approved_ssh_chain<O>(
     services: &Services,
-    admitted: AdmittedTarget<TargetSSHOptions>,
+    admitted: AdmittedTarget<O>,
 ) -> Result<Vec<ResolvedSshChainHost>, WarpgateError> {
     resolve_ssh_chain(
         services,
@@ -350,7 +359,7 @@ struct Connector {
     requested_by: Option<String>,
 }
 
-pub struct RemoteClient {
+pub struct SshTargetClient {
     id: UserSessionId,
     tx: Sender<RCEvent>,
     session: Option<Arc<Handle<ClientHandler>>>,
@@ -374,7 +383,7 @@ pub struct RemoteClientHandles {
     pub abort_tx: UnboundedSender<()>,
 }
 
-impl RemoteClient {
+impl SshTargetClient {
     pub fn create(id: UserSessionId, services: Services) -> io::Result<RemoteClientHandles> {
         let (event_tx, event_rx) = channel(1024);
         let (command_tx, mut command_rx) = unbounded_channel();
@@ -755,16 +764,39 @@ impl RemoteClient {
     }
 }
 
-fn preferred_algos(allow_insecure: bool) -> Preferred {
-    let mut algos = Preferred::default();
-    // The only key exchange some FIPS-mode servers offer. Listed
-    // last, so it is picked only when nothing else matches.
-    algos.kex.to_mut().extend([
+fn preferred_algos(level: SshCryptoLevel) -> Preferred {
+    if level == SshCryptoLevel::PostQuantumOnly {
+        return post_quantum_only_algorithms();
+    }
+
+    // Each level adds to the previous one
+
+    let mut kex = Preferred::POST_QUANTUM.kex.into_owned();
+    let classical: Vec<_> = Preferred::DEFAULT
+        .kex
+        .iter()
+        .filter(|name| !kex.contains(name))
+        .copied()
+        .collect();
+    kex.extend(classical);
+
+    // The only key exchanges some hardened or FIPS-mode servers offer. Listed
+    // last, so they are picked only when nothing else matches.
+    kex.extend([
         kex::ECDH_SHA2_NISTP256,
         kex::ECDH_SHA2_NISTP384,
         kex::ECDH_SHA2_NISTP521,
+        kex::DH_G18_SHA512,
+        kex::DH_G17_SHA512,
+        kex::DH_G16_SHA512,
+        kex::DH_G15_SHA512,
     ]);
-    if allow_insecure {
+    let mut algos = Preferred {
+        kex: kex.into(),
+        ..Preferred::DEFAULT
+    };
+
+    if level == SshCryptoLevel::AllowLegacy {
         algos
             .kex
             .to_mut()
@@ -787,17 +819,18 @@ fn preferred_algos(allow_insecure: bool) -> Preferred {
 }
 
 impl Connector {
-    async fn build_ssh_config(&self, ssh_options: &TargetSSHOptions) -> Arc<russh::client::Config> {
-        let ssh_config = { self.services.config.lock().await.store.ssh.clone() };
-        let mut config = russh::client::Config {
-            preferred: preferred_algos(ssh_options.allow_insecure_algos),
-            nodelay: true,
-            // Extra time for the "closing due to inactivity" message to be sent
-            inactivity_timeout: Some(ssh_config.inactivity_timeout + Duration::from_secs(10)),
-            keepalive_interval: ssh_config.keepalive_interval,
-            ..Default::default()
-        };
-        if ssh_options.allow_insecure_algos
+    fn build_ssh_config(
+        ssh_options: &TargetSSHOptions,
+        parameters: &Parameters::Model,
+    ) -> Arc<russh::client::Config> {
+        let mut config = russh::client::Config::default();
+        config.preferred = preferred_algos(ssh_options.crypto_level);
+        config.nodelay = true;
+        // Extra time for the "closing due to inactivity" message to be sent
+        config.inactivity_timeout =
+            Some(parameters.ssh_inactivity_timeout() + Duration::from_secs(10));
+        config.keepalive_interval = parameters.ssh_keepalive_interval();
+        if ssh_options.crypto_level == SshCryptoLevel::AllowLegacy
             && let Ok(gex) = russh::client::GexParams::new(2048, 2048, 8192)
         {
             config.gex = gex;
@@ -819,16 +852,15 @@ impl Connector {
         let last = chain.len().saturating_sub(1);
         let mut hops = chain.into_iter().enumerate();
         let (_, first) = hops.next().ok_or(ConnectionError::Resolve)?;
-        let handshake_timeout = self
-            .services
-            .config
-            .lock()
+        let parameters = Parameters::Entity::get(&self.services.db)
             .await
-            .store
-            .ssh
-            .target_handshake_timeout;
+            .map_err(|error| {
+                error!(?error, "Failed to read the SSH parameters");
+                ConnectionError::Internal
+            })?;
+        let handshake_timeout = parameters.ssh_target_handshake_timeout();
 
-        let config = self.build_ssh_config(&first).await;
+        let config = Self::build_ssh_config(&first, &parameters);
         let address = (first.host.as_str(), first.port);
         info!(?address, username = %first.username, "Connecting");
         let (event_tx, event_rx) = unbounded_channel();
@@ -860,7 +892,7 @@ impl Connector {
                 port = ssh_options.port,
                 "Opening direct-tcpip channel through jump host"
             );
-            let config = self.build_ssh_config(&ssh_options).await;
+            let config = Self::build_ssh_config(&ssh_options, &parameters);
             let (event_tx, event_rx) = unbounded_channel();
             let handler = ClientHandler {
                 ssh_options: ssh_options.clone(),
@@ -906,7 +938,7 @@ impl Connector {
         ssh_options: &TargetSSHOptions,
         fut_connect: Fut,
         mut event_rx: UnboundedReceiver<ClientHandlerEvent>,
-        handshake_timeout: Duration,
+        handshake_timeout: Option<Duration>,
         stop_after_host_key: bool,
     ) -> Result<
         Option<(Handle<ClientHandler>, UnboundedReceiver<ClientHandlerEvent>)>,
@@ -917,7 +949,15 @@ impl Connector {
     {
         pin_mut!(fut_connect);
 
-        let deadline = tokio::time::sleep(handshake_timeout);
+        let deadline = async {
+            match handshake_timeout {
+                Some(timeout) => {
+                    tokio::time::sleep(timeout).await;
+                    timeout
+                }
+                None => std::future::pending().await,
+            }
+        };
         pin_mut!(deadline);
 
         // A host key prompt means the target has answered and shown its key, so
@@ -930,8 +970,8 @@ impl Connector {
                 // connection can resolve, so taking events first means a host key
                 // check always stops before authenticating.
                 biased;
-                () = &mut deadline, if !handshake_timeout.is_zero() && !host_key_prompted => {
-                    let error = ConnectionError::HandshakeTimeout { timeout: handshake_timeout };
+                timeout = &mut deadline, if !host_key_prompted => {
+                    let error = ConnectionError::HandshakeTimeout { timeout };
                     error!(?error, host=%ssh_options.host, port=ssh_options.port, "Connection error");
                     return Err(error);
                 }
@@ -964,7 +1004,7 @@ impl Connector {
                         &ssh_options.host,
                         &ssh_options.username,
                         &ssh_options.auth,
-                        ssh_options.allow_insecure_algos
+                        ssh_options.crypto_level
                     ).await?;
 
                     return Ok(Some((session, event_rx)));
@@ -1004,8 +1044,9 @@ impl Connector {
         host: &str,
         username: &str,
         auth: &SSHTargetAuth,
-        allow_insecure_algos: bool,
+        crypto_level: SshCryptoLevel,
     ) -> Result<(), ConnectionError> {
+        let allow_legacy = crypto_level == SshCryptoLevel::AllowLegacy;
         let mut auth_result = false;
         let mut auth_error_msg: Option<String> = None;
         match auth {
@@ -1041,9 +1082,9 @@ impl Connector {
                 }
                 for key in keys {
                     let key = Arc::new(key);
-                    if key.key_data().is_rsa() && best_hash.is_none() && !allow_insecure_algos {
+                    if key.key_data().is_rsa() && best_hash.is_none() && !allow_legacy {
                         info!(
-                            "Skipping ssh-rsa (SHA1) key authentication since insecure SSH algos are not allowed for this target"
+                            "Skipping ssh-rsa (SHA1) key authentication since legacy SSH algorithms are not allowed for this target"
                         );
                         continue;
                     }
@@ -1063,7 +1104,7 @@ impl Connector {
                     if !auth_result
                         && key.key_data().is_rsa()
                         && best_hash.is_some()
-                        && allow_insecure_algos
+                        && allow_legacy
                     {
                         response = session
                             .authenticate_publickey(
@@ -1094,8 +1135,13 @@ impl Connector {
 
                 let (valid_after, valid_before) =
                     (certificate.valid_after(), certificate.valid_before());
+                let best_hash = session.best_supported_rsa_hash().await?.flatten();
                 let response = session
-                    .authenticate_openssh_cert(username.to_string(), key, certificate)
+                    .authenticate_openssh_cert(
+                        username.to_string(),
+                        PrivateKeyWithHashAlg::new(key, best_hash),
+                        certificate,
+                    )
                     .await?;
                 // Not `_handle_auth_result`: its keyboard-interactive fallback
                 // would let a permissive PAM stack accept empty answers after
@@ -1119,7 +1165,12 @@ impl Connector {
                 }
             }
             SSHTargetAuth::IamRole(_) => {
-                let instance_info = warpgate_aws::find_instance_by_ip(host).await?;
+                let aws_crypto_level = self
+                    .services
+                    .service_crypto_level(PostQuantumService::Aws)
+                    .await?;
+                let instance_info =
+                    warpgate_aws::find_instance_by_ip(host, aws_crypto_level).await?;
 
                 let key =
                     load_client_keys(&self.services.db, None, &*self.services.secret_backends)
@@ -1141,6 +1192,7 @@ impl Connector {
                     &instance_info.region,
                     username,
                     &pub_key_str,
+                    aws_crypto_level,
                 )
                 .await?;
 
@@ -1270,7 +1322,7 @@ impl Connector {
     }
 }
 
-impl RemoteClient {
+impl SshTargetClient {
     /// open a channel and run it in a separate task
     async fn open_channel(
         &mut self,
@@ -1463,7 +1515,7 @@ async fn run_forward_requests(
     Ok(())
 }
 
-impl Drop for RemoteClient {
+impl Drop for SshTargetClient {
     fn drop(&mut self) {
         if let Some(attempt) = self.connecting.take() {
             attempt.abort();
@@ -1481,7 +1533,7 @@ mod tests {
     use std::collections::HashMap;
 
     use uuid::Uuid;
-    use warpgate_common::{TargetId, UserFacingReason};
+    use warpgate_common::{SshCryptoLevel, TargetId, UserFacingReason};
 
     use super::{ConnectionError, preferred_algos, resolve_chain_ids};
 
@@ -1490,9 +1542,17 @@ mod tests {
     }
 
     #[test]
-    fn insecure_algos_only_add_to_the_secure_ones() {
-        let secure = preferred_algos(false);
-        let insecure = preferred_algos(true);
+    fn each_level_only_adds_to_the_stricter_one() {
+        let post_quantum = preferred_algos(SshCryptoLevel::PostQuantumOnly);
+        let secure = preferred_algos(SshCryptoLevel::Modern);
+        let insecure = preferred_algos(SshCryptoLevel::AllowLegacy);
+        assert!(secure.kex.starts_with(&post_quantum.kex));
+        assert_eq!(secure.key, post_quantum.key);
+        assert!(secure.cipher.starts_with(&post_quantum.cipher));
+        assert!(!post_quantum.cipher.contains(&russh::cipher::AES_128_CTR));
+        assert_eq!(secure.mac, post_quantum.mac);
+        assert!(secure.kex.contains(&russh::kex::CURVE25519));
+        assert!(secure.kex.contains(&russh::kex::ECDH_SHA2_NISTP256));
         assert!(insecure.kex.starts_with(&secure.kex));
         assert!(insecure.key.starts_with(&secure.key));
         assert!(insecure.cipher.starts_with(&secure.cipher));
@@ -1500,6 +1560,17 @@ mod tests {
         assert!(insecure.kex.contains(&russh::kex::DH_G1_SHA1));
         assert!(!secure.kex.contains(&russh::kex::DH_G1_SHA1));
         assert!(insecure.mac.contains(&russh::mac::HMAC_SHA1));
+    }
+
+    #[test]
+    fn post_quantum_only_offers_only_hybrid_key_exchanges() {
+        let kex = preferred_algos(SshCryptoLevel::PostQuantumOnly).kex;
+        assert!(kex.contains(&russh::kex::MLKEM768X25519_SHA256));
+        for name in kex.iter().map(AsRef::as_ref) {
+            let hybrid = name.contains("mlkem") || name.contains("sntrup");
+            let extension_marker = name.starts_with("ext-info-") || name.starts_with("kex-strict-");
+            assert!(hybrid || extension_marker, "{name}");
+        }
     }
 
     #[test]

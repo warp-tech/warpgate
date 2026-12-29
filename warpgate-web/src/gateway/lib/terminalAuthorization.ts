@@ -1,17 +1,20 @@
 /**
  * Hand-off protocol for `#/authorize-terminal?app=…&redirect_uri=…&state=…`,
- * which lets a desktop client (e.g. Tabby) obtain an API token and register
- * its SSH key in one click.
+ * which lets a desktop client (e.g. Tabby) obtain an API token, register its
+ * SSH key and get a Kubernetes client certificate in one click.
  *
  * The client listens on `http://127.0.0.1:<port>/…` (`redirect_uri`) and
  * must answer CORS preflights from the Warpgate origin, including
  * `Access-Control-Allow-Private-Network: true`. The page then POSTs JSON:
- * - probe:  `{ type: 'probe', state }` → `{ public_key?, public_key_id? }`.
- *   The key comes from the live client rather than the link, so a crafted
+ * - probe:  `{ type: 'probe', state }` →
+ *   `{ public_key?, public_key_id?, certificate_public_key? }`.
+ *   The keys come from the live client rather than the link, so a crafted
  *   link can't plant someone else's key. A client re-authorizing with a key
  *   it registered before sends its id too; if the user still has that key,
- *   it is reused instead of being added again.
- * - result: `{ type: 'result', state, token, token_id, public_key_id? }`
+ *   it is reused instead of being added again. `certificate_public_key` is a
+ *   PEM `PUBLIC KEY` (SPKI); a new certificate is issued for it every time.
+ * - result: `{ type: 'result', state, token, token_id, public_key_id?,
+ *   certificate_pem?, certificate_id? }`
  *   or `{ type: 'result', state, error: 'denied' }`.
  * Nothing goes through the URL, so the token never lands in browser history.
  *
@@ -22,13 +25,19 @@
  * so accept that origin too.
  *
  * Each request times out after 10 s, and unless the page sees a 2xx to
- * `result` it revokes the token and key again. A reply that got lost leaves
- * the client holding a revoked token, so it should treat a later 401 as
- * "authorize again".
+ * `result` it revokes the token, key and certificate again. A reply that got
+ * lost leaves the client holding a revoked token, so it should treat a later
+ * 401 as "authorize again".
  */
 
 export type TerminalAuthorizationResult =
-    | { token: string; token_id: string; public_key_id?: string }
+    | {
+          token: string
+          token_id: string
+          public_key_id?: string
+          certificate_pem?: string
+          certificate_id?: string
+      }
     | { error: 'denied' }
 
 /**
@@ -75,7 +84,11 @@ async function post(url: URL, body: object): Promise<unknown> {
 export async function probeClient(
     url: URL,
     state: string,
-): Promise<{ publicKey?: string; publicKeyId?: string }> {
+): Promise<{
+    publicKey?: string
+    publicKeyId?: string
+    certificatePublicKey?: string
+}> {
     let body: unknown
     try {
         body = await post(url, { type: 'probe', state })
@@ -84,11 +97,16 @@ export async function probeClient(
             'The application could not be reached on this computer. Make sure it is still waiting, and allow access to local network devices if the browser asks.',
         )
     }
-    const { public_key: key, public_key_id: keyId } =
-        (body as { public_key?: unknown; public_key_id?: unknown } | null) ?? {}
+    const {
+        public_key: key,
+        public_key_id: keyId,
+        certificate_public_key: certKey,
+    } = (body as Record<string, unknown> | null) ?? {}
     return {
         publicKey: typeof key === 'string' ? key.trim() : undefined,
         publicKeyId: typeof keyId === 'string' ? keyId : undefined,
+        certificatePublicKey:
+            typeof certKey === 'string' ? certKey.trim() : undefined,
     }
 }
 

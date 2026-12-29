@@ -37,7 +37,15 @@ pub async fn init_logging(config: Option<&WarpgateConfig>, cli: &Cli) -> Result<
 
     let offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
 
-    let env_filter = Arc::new(EnvFilter::from_default_env());
+    // fast-socks5 logs password bytes at debug level
+    let env_filter = Arc::new(
+        EnvFilter::from_default_env().add_directive(
+            "fast_socks5=info"
+                .parse()
+                .context("Failed to parse a log filter")?,
+        ),
+    );
+
     let enable_colors = console::user_attended();
 
     // Determine effective log format (CLI overrides config)

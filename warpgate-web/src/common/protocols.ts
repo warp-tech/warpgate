@@ -59,6 +59,25 @@ export function makeExampleSSHCommand(opt: ConnectionOptions): string {
     ])
 }
 
+export function makeExampleSSHForwardCommand(opt: ConnectionOptions): string {
+    return shellEscape([
+        'ssh',
+        '-N',
+        '-L',
+        `local-port:${opt.targetName ?? 'target'}:1`,
+        `${makeCommonSelectorUsername(opt)}@${protocolHost(opt, 'ssh')}`,
+        '-p',
+        protocolPortString(opt, 'ssh'),
+    ])
+}
+
+export function makeSocksProxyURL(opt: ConnectionOptions): string {
+    const password = opt.ticketSecret ? 'x' : '<password>'
+    // A bare `:` in the username would end it
+    const username = encodeURIComponent(makeCommonSelectorUsername(opt))
+    return `socks5://${username}:${password}@${protocolHost(opt, 'socks')}:${protocolPortString(opt, 'socks')}`
+}
+
 export function makeExampleSCPCommand(opt: ConnectionOptions): string {
     return shellEscape([
         'scp',
@@ -78,23 +97,41 @@ export function makeMySQLUsername(opt: ConnectionOptions): string {
     return `${opt.username ?? 'username'}#${opt.targetName ?? 'target'}`
 }
 
-export function makeExampleMySQLCommand(opt: ConnectionOptions): string {
+// MySQL 8+ has no `--ssl` and needs cleartext passwords enabled explicitly.
+// MariaDB has no `--ssl-mode`, and since 11.4 verifies the server certificate
+// by default, which fails with a self-signed one.
+function makeExampleMySQLClientCommand(
+    opt: ConnectionOptions,
+    client: 'mysql' | 'mariadb',
+): string {
     const dbName = opt.targetDefaultDatabaseName?.trim() || 'database-name'
+    const tlsArgs =
+        client === 'mysql'
+            ? ['--ssl-mode', 'REQUIRED', '--enable-cleartext-plugin']
+            : ['--ssl', '--disable-ssl-verify-server-cert']
     let cmd = shellEscape([
-        'mysql',
+        client,
         '-u',
         makeMySQLUsername(opt),
         '--host',
         protocolHost(opt, 'mysql'),
         '--port',
         protocolPortString(opt, 'mysql'),
-        '--ssl',
+        ...tlsArgs,
         dbName,
     ])
     if (!opt.ticketSecret) {
         cmd += ' -p'
     }
     return cmd
+}
+
+export function makeExampleMySQLCommand(opt: ConnectionOptions): string {
+    return makeExampleMySQLClientCommand(opt, 'mysql')
+}
+
+export function makeExampleMariaDBCommand(opt: ConnectionOptions): string {
+    return makeExampleMySQLClientCommand(opt, 'mariadb')
 }
 
 export function makeExampleMySQLURI(opt: ConnectionOptions): string {
@@ -170,6 +207,7 @@ export const possibleCredentials: Record<string, Set<CredentialKind>> = {
         CredentialKind.Totp,
         CredentialKind.WebUserApproval,
     ]),
+    socks: new Set([CredentialKind.Password]),
 }
 
 export function abbreviatePublicKey(key: string): string {
@@ -318,6 +356,7 @@ export const PROTOCOL_PROPERTIES: Record<string, ProtocolProperties> = {
     Kubernetes: { sessionsCanBeClosed: false },
     VNC: { sessionsCanBeClosed: true },
     RDP: { sessionsCanBeClosed: true },
+    SOCKS: { sessionsCanBeClosed: true },
 }
 
 export type ProtocolID =
@@ -328,6 +367,7 @@ export type ProtocolID =
     | 'kubernetes'
     | 'vnc'
     | 'rdp'
+    | 'socks'
 
 // Get effective possible credentials for a protocol, considering global SSH auth settings
 export function getEffectivePossibleCredentials(

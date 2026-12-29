@@ -105,3 +105,22 @@ mod tests {
         assert_eq!(url.as_str(), "https://config.example:8888/");
     }
 }
+
+/// The identity provider sends the browser back to this URL after a login
+pub async fn sso_return_url(
+    req: &poem::Request,
+    config: &warpgate_common::WarpgateConfig,
+    provider: &warpgate_common::SsoProviderConfig,
+) -> Result<Url, WarpgateError> {
+    let mut url = construct_external_url(
+        match provider.return_url_domain {
+            warpgate_common::SsoReturnUrlDomainPreference::ExternalHost => None,
+            warpgate_common::SsoReturnUrlDomainPreference::HostHeader => Some(req),
+        },
+        config,
+        provider.return_domain_whitelist.as_deref(),
+    )
+    .await?;
+    url.set_path(&provider.return_url_prefix.return_path());
+    Ok(url)
+}

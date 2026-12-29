@@ -24,6 +24,7 @@ macro_rules! with_every_table_in_order {
             LdapServer,
             SshClientKey,
             SecretBackend,
+            SsoProvider,
             TargetGroup,
             KnownHost,
             IpBlock,

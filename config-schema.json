@@ -100,23 +100,31 @@
         }
       ]
     },
+    "socks": {
+      "$ref": "#/$defs/SocksConfig",
+      "default": {
+        "allow_cleartext": false,
+        "enable": false,
+        "external_host": null,
+        "external_port": null,
+        "listen": "127.0.0.1:1080",
+        "proxy_protocol": false
+      }
+    },
     "ssh": {
       "$ref": "#/$defs/SshConfig",
       "default": {
         "enable": false,
         "external_host": null,
         "external_port": null,
-        "host_key_verification": "prompt",
-        "inactivity_timeout": "5m",
-        "keepalive_interval": null,
+        "host_key_verification": null,
         "listen": "[::]:2222",
-        "proxy_protocol": false,
-        "target_handshake_timeout": "30s"
+        "proxy_protocol": false
       }
     },
     "sso_providers": {
+      "description": "Imported into the database once on upgrade and ignored afterwards",
       "type": "array",
-      "default": [],
       "items": {
         "$ref": "#/$defs/SsoProviderConfig"
       }
@@ -136,6 +144,174 @@
     }
   },
   "$defs": {
+    "AppleProviderConfig": {
+      "type": "object",
+      "properties": {
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "description": "The EC private key that signs the client secret JWT. PEM, optionally\nbase64-encoded",
+          "$ref": "#/$defs/MaybeSecretRef"
+        },
+        "key_id": {
+          "type": "string"
+        },
+        "team_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "client_id",
+        "client_secret",
+        "key_id",
+        "team_id"
+      ]
+    },
+    "AzureProviderConfig": {
+      "type": "object",
+      "properties": {
+        "admin_roles_claim": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "$ref": "#/$defs/MaybeSecretRef"
+        },
+        "roles_claim": {
+          "description": "OIDC claim to read group memberships from (e.g. \"groups\").\nWhen unset, the warpgate_roles / warpgate_admin_roles claims are used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tenant": {
+          "description": "Tenant ID or domain. It becomes a path segment of the issuer URL",
+          "type": "string"
+        }
+      },
+      "required": [
+        "client_id",
+        "client_secret",
+        "tenant"
+      ]
+    },
+    "CredentialKind": {
+      "type": "string",
+      "enum": [
+        "password",
+        "publickey",
+        "certificate",
+        "otp",
+        "sso",
+        "web"
+      ]
+    },
+    "CustomProviderConfig": {
+      "type": "object",
+      "properties": {
+        "additional_trusted_audiences": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "admin_roles_claim": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "description": "Blank in responses; blank in an update keeps the stored secret",
+          "$ref": "#/$defs/MaybeSecretRef"
+        },
+        "discovery_url": {
+          "description": "Full discovery document URL when it is hosted separately from the issuer.\nThe document and ID tokens must still match issuer_url exactly.\nKubernetes OIDC clients discover from issuer_url and ignore this",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issuer_url": {
+          "type": "string"
+        },
+        "roles_claim": {
+          "description": "OIDC claim to read group memberships from (e.g. \"groups\").\nWhen unset, the warpgate_roles / warpgate_admin_roles claims are used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "trust_unknown_audiences": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "client_id",
+        "client_secret",
+        "issuer_url",
+        "scopes"
+      ]
+    },
+    "GoogleProviderConfig": {
+      "type": "object",
+      "properties": {
+        "admin_email": {
+          "description": "A Google Workspace admin email for domain-wide delegation",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "$ref": "#/$defs/MaybeSecretRef"
+        },
+        "service_account_email": {
+          "description": "Service account email for Google Directory API group lookups",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_account_key": {
+          "description": "PEM private key from the service account JSON key file",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MaybeSecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "client_id",
+        "client_secret"
+      ]
+    },
     "HttpConfig": {
       "type": "object",
       "properties": {
@@ -286,6 +462,10 @@
         "json"
       ]
     },
+    "MaybeSecretRef": {
+      "description": "A literal value, or a reference to one: secret://backend/mount/path#field",
+      "type": "string"
+    },
     "MySqlConfig": {
       "type": "object",
       "properties": {
@@ -433,20 +613,6 @@
         }
       }
     },
-    "RoleMapping": {
-      "description": "A role mapping value that accepts either a single role or a list of roles.\nIn YAML config: `\"group\": \"role\"` or `\"group\": [\"role1\", \"role2\"]`",
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      ]
-    },
     "SniCertificateConfig": {
       "type": "object",
       "properties": {
@@ -461,6 +627,46 @@
         "certificate",
         "key"
       ]
+    },
+    "SocksConfig": {
+      "type": "object",
+      "properties": {
+        "allow_cleartext": {
+          "description": "Required to listen on anything except a loopback address",
+          "type": "boolean",
+          "default": false
+        },
+        "enable": {
+          "type": "boolean",
+          "default": false
+        },
+        "external_host": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "external_port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "listen": {
+          "$ref": "#/$defs/ListenEndpoint",
+          "default": "127.0.0.1:1080"
+        },
+        "proxy_protocol": {
+          "description": "Accept HAProxy PROXY protocol v1/v2 headers from the listener's peer.",
+          "type": "boolean",
+          "default": false
+        }
+      }
     },
     "SshConfig": {
       "type": "object",
@@ -488,19 +694,31 @@
         },
         "host_key_verification": {
           "description": "Only seeds the `ssh_host_key_verification` parameter when the database\nrow is first created; the admin UI owns the setting afterwards.",
-          "$ref": "#/$defs/SshHostKeyVerificationMode",
-          "default": "prompt"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshHostKeyVerificationMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "inactivity_timeout": {
-          "type": "string",
-          "default": "5m"
-        },
-        "keepalive_interval": {
+          "description": "Deprecated: the `ssh_inactivity_timeout_seconds` parameter replaces\nit. Only seeds the parameter during the upgrade that adds it.",
           "type": [
             "string",
             "null"
           ],
-          "default": null
+          "deprecated": true
+        },
+        "keepalive_interval": {
+          "description": "Deprecated: the `ssh_keepalive_interval_seconds` parameter replaces\nit. Only seeds the parameter during the upgrade that adds it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "deprecated": true
         },
         "keys": {
           "description": "Legacy directory for the SSH host keys (`host-ed25519`, `host-rsa`).\nIf set, key files are re-imported into the database, after which the option can be removed from the config.",
@@ -519,9 +737,12 @@
           "default": false
         },
         "target_handshake_timeout": {
-          "description": "Deadline for a target to accept the connection and complete key exchange.\nCovers the TCP connect (or the direct-tcpip hop through a jump host) and the\nSSH handshake, but not authentication. Set to `0s` to wait forever.",
-          "type": "string",
-          "default": "30s"
+          "description": "Deprecated: the `ssh_target_handshake_timeout_seconds` parameter\nreplaces it. Only seeds the parameter during the upgrade that adds it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "deprecated": true
         }
       }
     },
@@ -539,230 +760,105 @@
         {
           "type": "object",
           "properties": {
-            "admin_email": {
-              "description": "A Google Workspace admin email for domain-wide delegation",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "admin_role_mappings": {
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": {
-                "$ref": "#/$defs/RoleMapping"
-              }
-            },
-            "client_id": {
-              "type": "string"
-            },
-            "client_secret": {
-              "type": "string"
-            },
-            "role_mappings": {
-              "description": "Maps Google group email addresses to Warpgate role names.\nUse \"*\" as a key to set a default role for any group not explicitly mapped.",
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": {
-                "$ref": "#/$defs/RoleMapping"
-              }
-            },
-            "service_account_email": {
-              "description": "Service account email for Google Directory API group lookups",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "service_account_key": {
-              "description": "PEM private key from the service account JSON key file",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "type": {
               "type": "string",
               "const": "google"
             }
           },
+          "$ref": "#/$defs/GoogleProviderConfig",
           "required": [
-            "type",
-            "client_id",
-            "client_secret"
+            "type"
           ]
         },
         {
           "type": "object",
           "properties": {
-            "client_id": {
-              "type": "string"
-            },
-            "client_secret": {
-              "type": "string"
-            },
-            "key_id": {
-              "type": "string"
-            },
-            "team_id": {
-              "type": "string"
-            },
             "type": {
               "type": "string",
               "const": "apple"
             }
           },
+          "$ref": "#/$defs/AppleProviderConfig",
           "required": [
-            "type",
-            "client_id",
-            "client_secret",
-            "key_id",
-            "team_id"
+            "type"
           ]
         },
         {
           "type": "object",
           "properties": {
-            "client_id": {
-              "type": "string"
-            },
-            "client_secret": {
-              "type": "string"
-            },
-            "tenant": {
-              "type": "string"
-            },
             "type": {
               "type": "string",
               "const": "azure"
             }
           },
+          "$ref": "#/$defs/AzureProviderConfig",
           "required": [
-            "type",
-            "client_id",
-            "client_secret",
-            "tenant"
+            "type"
           ]
         },
         {
           "type": "object",
           "properties": {
-            "additional_trusted_audiences": {
-              "type": [
-                "array",
-                "null"
-              ],
-              "items": {
-                "type": "string"
-              }
-            },
-            "admin_role_mappings": {
-              "description": "Like role_mappings, for admin roles and the admin roles claim.",
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": {
-                "$ref": "#/$defs/RoleMapping"
-              }
-            },
-            "admin_roles_claim": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "client_id": {
-              "type": "string"
-            },
-            "client_secret": {
-              "type": "string"
-            },
-            "discovery_url": {
-              "description": "Full discovery document URL when it is hosted separately from the issuer.\nThe document and ID tokens must still match issuer_url exactly.\nKubernetes OIDC clients discover from issuer_url and ignore this",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "issuer_url": {
-              "type": "string"
-            },
-            "role_mappings": {
-              "description": "Maps the groups in the roles claim to Warpgate role names. The\nmapped roles follow the claim: a login without it removes them.",
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": {
-                "$ref": "#/$defs/RoleMapping"
-              }
-            },
-            "roles_claim": {
-              "description": "OIDC claim to read group memberships from (e.g. \"groups\").\nIts values are mapped to roles via role_mappings / admin_role_mappings.\nWhen unset, the warpgate_roles / warpgate_admin_roles claims are used.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "scopes": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "trust_unknown_audiences": {
-              "type": "boolean",
-              "default": false
-            },
             "type": {
               "type": "string",
               "const": "custom"
             }
           },
+          "$ref": "#/$defs/CustomProviderConfig",
           "required": [
-            "type",
-            "client_id",
-            "client_secret",
-            "issuer_url",
-            "scopes"
+            "type"
           ]
-        }
-      ]
-    },
-    "SsoMatchBy": {
-      "description": "Which claim identifies a Warpgate user at this provider",
-      "oneOf": [
-        {
-          "description": "Match the `email` claim against the SSO credential's e-mail",
-          "type": "string",
-          "const": "email"
-        },
-        {
-          "description": "Match the `sub` claim against the subject of an SSO credential for this\nprovider. The `email` claim is not required",
-          "type": "string",
-          "const": "subject"
         }
       ]
     },
     "SsoProviderConfig": {
       "type": "object",
       "properties": {
+        "admin_role_mappings": {
+          "description": "Like role_mappings, for admin roles",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": null
+        },
         "auto_create_users": {
           "type": "boolean",
           "default": false
         },
+        "bootstrap_claim": {
+          "description": "Claim used to match the user on first login and get their sub claim.\n`email` if omitted. `null` is no claim",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "email"
+        },
         "default_credential_policy": {
-          "description": "Default credential policy for auto-created users.\nKeys: \"http\", \"ssh\", \"mysql\", \"postgres\"\nValues: list of credential kinds e.g. [\"sso\"], [\"web\"], []"
+          "description": "Default credential policy for auto-created users.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UserRequireCredentialsPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "disable_local_logout": {
-          "description": "Disables \"log out from Warpgate\" functionality when the provider supports single logout",
+          "description": "Disable the \"log out from Warpgate\" link when the provider supports SLO",
           "type": "boolean",
           "default": false
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
         },
         "kubernetes": {
           "description": "kubectl OIDC parameters for generating a kubelogin kubeconfig.",
@@ -781,10 +877,6 @@
             "string",
             "null"
           ]
-        },
-        "match_by": {
-          "$ref": "#/$defs/SsoMatchBy",
-          "default": "email"
         },
         "name": {
           "type": "string"
@@ -808,6 +900,20 @@
         "return_url_prefix": {
           "$ref": "#/$defs/SsoProviderReturnUrlPrefix",
           "default": "@"
+        },
+        "role_mappings": {
+          "description": "Maps the user's groups to Warpgate role names. A login without a\ngroup removes the roles mapped to it.\nFor Google the keys are group e-mail addresses, and \"*\" sets the roles\nof any group that is not listed",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": null
         }
       },
       "required": [
@@ -823,7 +929,7 @@
           "type": "string"
         },
         "client_secret": {
-          "description": "Optional client secret (only for confidential kubectl clients).",
+          "description": "Optional client secret (only for confidential kubectl clients).\nEvery user receives it in their kubeconfig",
           "type": [
             "string",
             "null"
@@ -857,6 +963,83 @@
         "external_host",
         "host_header"
       ]
+    },
+    "UserRequireCredentialsPolicy": {
+      "type": "object",
+      "properties": {
+        "http": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/CredentialKind"
+          }
+        },
+        "kubernetes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/CredentialKind"
+          }
+        },
+        "mysql": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/CredentialKind"
+          }
+        },
+        "postgres": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/CredentialKind"
+          }
+        },
+        "rdp": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/CredentialKind"
+          }
+        },
+        "socks": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/CredentialKind"
+          }
+        },
+        "ssh": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/CredentialKind"
+          }
+        },
+        "vnc": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/CredentialKind"
+          }
+        }
+      }
     },
     "VncConfig": {
       "type": "object",

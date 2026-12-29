@@ -15,20 +15,36 @@
     // heatmap, and fullscreen. The parent owns the actual seek/playback logic and passes
     // it in, so protocol-specific behaviour (e.g. keyframe-aware desktop seeks) stays out
     // of here.
-    export let playing: boolean
-    export let timestamp: number
-    export let seekInputValue: number
-    export let hidden = false
-    // Show the LIVE button; `liveActive` highlights it when tailing the live edge.
-    export let isLive = false
-    export let liveActive = false
-    // Optional per-bucket (0..1) input-density band drawn behind the scrubber.
-    export let heatmap: number[] | null = null
-    export let onTogglePlaying: () => void
-    export let onToggleFullscreen: () => void
-    export let onGoLive: () => void
-    // Called with the new scrubber position as a percentage (0..100).
-    export let onSeek: (percent: number) => void
+    interface Props {
+        playing: boolean
+        timestamp: number
+        seekInputValue: number
+        hidden?: boolean
+        // Show the LIVE button; `liveActive` highlights it when tailing the live edge.
+        isLive?: boolean
+        liveActive?: boolean
+        // Optional per-bucket (0..1) input-density band drawn behind the scrubber.
+        heatmap?: number[] | null
+        onTogglePlaying: () => void
+        onToggleFullscreen: () => void
+        onGoLive: () => void
+        // Called with the new scrubber position as a percentage (0..100).
+        onSeek: (percent: number) => void
+    }
+
+    let {
+        playing,
+        timestamp,
+        seekInputValue = $bindable(),
+        hidden = false,
+        isLive = false,
+        liveActive = false,
+        heatmap = null,
+        onTogglePlaying,
+        onToggleFullscreen,
+        onGoLive,
+        onSeek,
+    }: Props = $props()
 
     function isTextEntry(el: HTMLElement | null): boolean {
         if (!el) {
@@ -50,10 +66,10 @@
     }
 </script>
 
-<svelte:window on:keydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} />
 
-<div class="toolbar" class:invisible={hidden}>
-    <button type="button" class="btn btn-link" on:click={onTogglePlaying}>
+<div class={['toolbar', { invisible: hidden }]}>
+    <button type="button" class="btn btn-link" onclick={onTogglePlaying}>
         <Fa icon={playing ? faPause : faPlay} fw />
     </button>
     <pre
@@ -70,7 +86,7 @@
                 type="button"
                 id="go-live-button"
                 class="btn btn-link text-danger d-flex align-items-center gap-2"
-                on:click={onGoLive}
+                onclick={onGoLive}
             >
                 <Fa icon={faFastForward} size="xs" />
             </button>
@@ -95,10 +111,10 @@
             step="0.001"
             style="background-size: {seekInputValue}% 100%;"
             bind:value={seekInputValue}
-            on:input={() => onSeek(seekInputValue)}
+            oninput={() => onSeek(seekInputValue)}
         >
     </div>
-    <button type="button" class="btn btn-link" on:click={onToggleFullscreen}>
+    <button type="button" class="btn btn-link" onclick={onToggleFullscreen}>
         <Fa icon={faExpand} fw />
     </button>
 </div>

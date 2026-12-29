@@ -2,9 +2,11 @@ use std::borrow::Cow;
 
 use poem_openapi::registry::{MetaSchemaRef, Registry};
 use poem_openapi::types::{ParseError, ParseFromJSON, ParseResult, ToJSON, Type};
-use poem_openapi::{NewType, Object};
+use poem_openapi::{Enum, NewType, Object};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::TargetKind;
 
 /// A row ID that code generic over the kind of row can erase to its UUID and
 /// rebuild. Deliberately not `From`/`Into`: sea-orm takes `impl Into<Id>`, and
@@ -198,11 +200,23 @@ impl ToJSON for ProviderId {
     }
 }
 
-/// Identity of a Warpgate protocol. Used wherever code branches on the
-/// protocol (credential policies, auth states) so that a protocol can't be
-/// misspelled or silently unmatched; the wire/DB/audit string form is
-/// [`Protocol::name`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumIter)]
+// Code branches on this enum and not on protocol names, to get exhaustive
+// matches. Stored policies and audit entries use `Protocol::name`. serde and
+// the API use the variant name.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    Enum,
+    strum::EnumIter,
+)]
 pub enum Protocol {
     Http,
     Ssh,
@@ -211,6 +225,7 @@ pub enum Protocol {
     Kubernetes,
     Vnc,
     Rdp,
+    Socks,
 }
 
 impl Protocol {
@@ -227,12 +242,65 @@ impl Protocol {
             Self::Kubernetes => "Kubernetes",
             Self::Vnc => "VNC",
             Self::Rdp => "RDP",
+            Self::Socks => "SOCKS",
         }
+    }
+
+    /// A client that connected over this protocol may open a target of this
+    /// kind
+    pub const fn serves(self, kind: TargetKind) -> bool {
+        matches!(
+            (self, kind),
+            (Self::Http, TargetKind::Http)
+                | (Self::Ssh, TargetKind::Ssh | TargetKind::Tcp)
+                | (Self::MySql, TargetKind::MySql)
+                | (Self::Postgres, TargetKind::Postgres)
+                | (Self::Kubernetes, TargetKind::Kubernetes)
+                | (Self::Vnc, TargetKind::Vnc)
+                | (Self::Rdp, TargetKind::Rdp)
+                | (Self::Socks, TargetKind::Tcp)
+        )
     }
 }
 
 impl std::fmt::Display for Protocol {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sea_orm::Iterable;
+
+    use super::*;
+
+    #[test]
+    fn every_target_kind_has_a_protocol() {
+        for kind in TargetKind::iter() {
+            assert!(Protocol::all().any(|p| p.serves(kind)), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_tcp_target_is_served_over_ssh_and_socks_only() {
+        for protocol in Protocol::all() {
+            assert_eq!(
+                protocol.serves(TargetKind::Tcp),
+                matches!(protocol, Protocol::Ssh | Protocol::Socks),
+                "{protocol}"
+            );
+        }
+    }
+
+    #[test]
+    fn socks_serves_tcp_targets_only() {
+        for kind in TargetKind::iter() {
+            assert_eq!(
+                Protocol::Socks.serves(kind),
+                kind == TargetKind::Tcp,
+                "{kind:?}"
+            );
+        }
     }
 }

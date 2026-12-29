@@ -1,8 +1,10 @@
 //! Each failure test first asserts that the failure it injects actually fired,
 //! so a pass is not vacuous.
 
+use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 
+use bytes::Bytes;
 use poem::http::{Method, StatusCode};
 use poem::listener::{Acceptor, Listener, TcpListener};
 use poem::{Request, Response};
@@ -15,9 +17,12 @@ use warpgate_db_entities::Parameters::{
     self, ConfigMigrationValues, RecordingsStorageConfig, set_config_migration_values,
 };
 use warpgate_db_migrations::migrate_database;
+use warpgate_tls::TlsCryptoLevel;
 
 use super::storage::{RecordingSink, RemoteUpload};
 use super::*;
+use crate::protocols::framebuffer::{Framebuffer, encode_png_rgba};
+use crate::{DesktopEvent, DesktopRect};
 
 /// A recording made of two files, like a terminal recording's data + index.
 struct TwoFiles {
@@ -359,8 +364,16 @@ async fn a_failed_finalize_keeps_the_other_files_scratch() {
         .await
         .unwrap()
         .unwrap();
-    recording.data.write(b"data\n").await.unwrap();
-    recording.index.write(b"index\n").await.unwrap();
+    recording
+        .data
+        .write(Bytes::from_static(b"data\n"))
+        .await
+        .unwrap();
+    recording
+        .index
+        .write(Bytes::from_static(b"index\n"))
+        .await
+        .unwrap();
     drop(recording);
     h.wait_for_writers(0).await;
 
@@ -446,7 +459,9 @@ async fn a_failed_local_write_does_not_end() {
     let scratch = h.scratch(RecordingFile::NDJsonData).await;
     std::fs::create_dir_all(scratch.parent().unwrap()).unwrap();
     std::fs::write(&scratch, b"").unwrap();
-    let s3 = S3Storage::new(h.s3_config.as_ref().unwrap()).await.unwrap();
+    let s3 = S3Storage::new(h.s3_config.as_ref().unwrap(), TlsCryptoLevel::Normal)
+        .await
+        .unwrap();
     let sink = RecordingSink::Remote {
         // Read-only, so writing to it fails.
         scratch: tokio::fs::File::open(&scratch).await.unwrap(),
@@ -469,8 +484,8 @@ async fn a_failed_local_write_does_not_end() {
     .await
     .unwrap();
     let written = b"first\n".len() + b"second\n".len();
-    writer.write(b"first\n").await.unwrap();
-    writer.write(b"second\n").await.unwrap();
+    writer.write(Bytes::from_static(b"first\n")).await.unwrap();
+    writer.write(Bytes::from_static(b"second\n")).await.unwrap();
     drop(writer);
     h.wait_for_writers(0).await;
 
@@ -508,7 +523,7 @@ async fn a_failed_s3_part_does_not_end() {
         .unwrap()
         .unwrap();
     let data = vec![b'x'; 6 * 1024 * 1024];
-    recording.data.write(&data).await.unwrap();
+    recording.data.write(data.clone().into()).await.unwrap();
     drop(recording);
     h.wait_for_writers(0).await;
 
@@ -559,8 +574,16 @@ async fn a_failed_ended_update_keeps_the_scratch() {
         .await
         .unwrap()
         .unwrap();
-    recording.data.write(b"data\n").await.unwrap();
-    recording.index.write(b"index\n").await.unwrap();
+    recording
+        .data
+        .write(Bytes::from_static(b"data\n"))
+        .await
+        .unwrap();
+    recording
+        .index
+        .write(Bytes::from_static(b"index\n"))
+        .await
+        .unwrap();
     drop(recording.index);
     h.wait_for_writers(1).await;
 
@@ -633,7 +656,9 @@ async fn s3_reads_from_an_offset_and_reports_the_size() {
         .unwrap()
         .objects
         .push(("rec.bin".into(), b"0123456789".to_vec()));
-    let s3 = S3Storage::new(h.s3_config.as_ref().unwrap()).await.unwrap();
+    let s3 = S3Storage::new(h.s3_config.as_ref().unwrap(), TlsCryptoLevel::Normal)
+        .await
+        .unwrap();
 
     assert_eq!(s3.len("rec.bin").await.unwrap(), 10);
     let mut body = Vec::new();
@@ -644,4 +669,247 @@ async fn s3_reads_from_an_offset_and_reports_the_size() {
         .await
         .unwrap();
     assert_eq!(body, b"456789");
+}
+
+#[tokio::test]
+async fn connections_that_share_a_capture_keep_it_readable() {
+    let h = Harness::new(None).await;
+    let recorder: TrafficRecorder = h
+        .recordings
+        .start(&h.session_id, ())
+        .await
+        .unwrap()
+        .unwrap();
+    let recorder = Arc::new(recorder);
+
+    // `ssh -W` reports the same source port for every connection
+    let mut first = recorder.connection(TrafficConnectionParams::tcp(65535, 80));
+    first.write_connection_setup().await.unwrap();
+    let mut second = recorder.connection(TrafficConnectionParams::tcp(65535, 80));
+    second.write_connection_setup().await.unwrap();
+    first.write_tx(b"ping").await.unwrap();
+    // More than one IPv4 packet can hold
+    let large = vec![7; 100_000];
+    second.write_rx(&large).await.unwrap();
+    first.write_rx(b"pong").await.unwrap();
+
+    let folder = h
+        .recordings
+        .storage()
+        .await
+        .unwrap()
+        .recording_folder(&h.session_id, &h.recording().await.name);
+    drop((first, second, recorder));
+    h.wait_for_writers(0).await;
+
+    let capture = std::fs::read(folder.join(RecordingFile::TcpDumpData.filename())).unwrap();
+    let (file_header, records) = capture.split_at(24);
+    assert_eq!(&file_header[..4], [0xd4, 0xc3, 0xb2, 0xa1]);
+    assert_eq!(file_header[20..], 101u32.to_le_bytes(), "raw IP link type");
+    let packets = traffic::tests::packets(records);
+
+    let endpoint = |address: &str| address.parse::<SocketAddrV4>().unwrap();
+    let first_client = endpoint("10.0.0.1:65535");
+    let second_client = endpoint("10.0.0.2:65535");
+    let target = endpoint("192.168.0.1:80");
+
+    let [syn, syn_ack, ack, ..] = packets.as_slice() else {
+        panic!("no handshake");
+    };
+    let first_seq = syn.seq.wrapping_add(1);
+    assert_eq!((syn_ack.ack, ack.seq), (first_seq, first_seq));
+    assert_eq!(ack.ack, syn_ack.seq.wrapping_add(1));
+    let first_data = packets.iter().find(|p| !p.payload.is_empty()).unwrap();
+    assert_eq!((first_data.from, first_data.seq), (first_client, first_seq));
+
+    // The bytes that one endpoint sent to another, checked for sequence gaps
+    let stream = |from: SocketAddrV4, to: SocketAddrV4| {
+        let mut data = vec![];
+        let mut next_seq = None;
+        for packet in packets
+            .iter()
+            .filter(|p| p.from == from && p.to == to && !p.payload.is_empty())
+        {
+            assert_eq!(next_seq.unwrap_or(packet.seq), packet.seq);
+            next_seq = Some(packet.seq.wrapping_add(packet.payload.len() as u32));
+            data.extend_from_slice(&packet.payload);
+        }
+        data
+    };
+    assert_eq!(stream(first_client, target), b"ping");
+    assert_eq!(stream(target, first_client), b"pong");
+    assert_eq!(stream(target, second_client), large);
+
+    // Each data packet is followed by an acknowledgement of all of it
+    for pair in packets.windows(2) {
+        if let [data, ack] = pair
+            && !data.payload.is_empty()
+        {
+            assert_eq!((ack.from, ack.to), (data.to, data.from));
+            assert_eq!(ack.ack, data.seq.wrapping_add(data.payload.len() as u32));
+        }
+    }
+}
+
+const fn rect(x: u16, y: u16, width: u16, height: u16) -> DesktopRect {
+    DesktopRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn raw_image(rect: DesktopRect, shade: u8) -> DesktopEvent {
+    let pixels = usize::from(rect.width) * usize::from(rect.height);
+    DesktopEvent::RawImage {
+        rect,
+        data: [shade, 0, 0, 255].repeat(pixels).into(),
+    }
+}
+
+fn png_image(rect: DesktopRect, shade: u8) -> DesktopEvent {
+    let pixels = usize::from(rect.width) * usize::from(rect.height);
+    let mut data = Vec::new();
+    encode_png_rgba(
+        rect.width.into(),
+        rect.height.into(),
+        &[0, shade, 0, 255].repeat(pixels),
+        &mut data,
+    )
+    .unwrap();
+    DesktopEvent::PngImage {
+        rect,
+        data: data.into(),
+    }
+}
+
+impl Harness {
+    async fn desktop_recorder(&self, frame_rate: i16) -> DesktopRecorder {
+        let mut parameters = Parameters::Entity::get(&self.db)
+            .await
+            .unwrap()
+            .into_active_model();
+        parameters.desktop_recording_frame_rate = Set(frame_rate);
+        parameters.update(&self.db).await.unwrap();
+        self.recordings
+            .start(&self.session_id, DesktopRecordingMetadata::Desktop)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn items(&self) -> Vec<DesktopRecordingItem> {
+        self.wait_for_writers(0).await;
+        let storage = self.recordings.storage().await.unwrap();
+        let path = storage
+            .recording_folder(&self.session_id, &self.recording().await.name)
+            .join(RecordingFile::NDJsonData.filename());
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+/// (time, rect width) of every image
+fn frames(items: &[DesktopRecordingItem]) -> Vec<(f32, u16)> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            DesktopRecordingItem::PngImage { time, rect, .. } => Some((*time, rect.width)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn replay(items: Vec<DesktopRecordingItem>) -> Framebuffer {
+    let mut fb = Framebuffer::default();
+    let desktop_rect = |r: RecordingRect| rect(r.x, r.y, r.width, r.height);
+    for item in items {
+        fb.apply(&match item {
+            DesktopRecordingItem::Resize { width, height, .. } => {
+                DesktopEvent::Resize { width, height }
+            }
+            DesktopRecordingItem::PngImage { rect, data, .. } => DesktopEvent::PngImage {
+                rect: desktop_rect(rect),
+                data,
+            },
+            DesktopRecordingItem::CopyRect {
+                dst, src_x, src_y, ..
+            } => DesktopEvent::CopyRect {
+                dst: desktop_rect(dst),
+                src_x,
+                src_y,
+            },
+            item => panic!("unexpected {item:?}"),
+        });
+    }
+    fb
+}
+
+#[tokio::test]
+async fn a_burst_is_recorded_as_one_frame_without_a_later_event() {
+    let h = Harness::new(None).await;
+    let recorder = h.desktop_recorder(5).await;
+    let resize = DesktopEvent::Resize {
+        width: 64,
+        height: 64,
+    };
+    recorder.write_event(&resize).await.unwrap();
+    for size in [8, 16] {
+        for shade in 1..5 {
+            let event = raw_image(rect(0, 0, size, size), shade);
+            recorder.write_event(&event).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    drop(recorder);
+
+    let frames = frames(&h.items().await);
+    let [(first, 8), (second, 16)] = frames[..] else {
+        panic!("{frames:?}");
+    };
+    // A frame written by `Drop` would carry the time of the last event
+    assert!(first >= 0.19 && second >= 0.79, "{frames:?}");
+}
+
+/// Dropping and merging held updates must not change the replayed image
+#[tokio::test]
+async fn a_replayed_recording_matches_the_screen() {
+    let h = Harness::new(None).await;
+    let recorder = h.desktop_recorder(1).await;
+    let mut screen = Framebuffer::default();
+    for event in [
+        DesktopEvent::Resize {
+            width: 400,
+            height: 400,
+        },
+        png_image(rect(0, 0, 40, 40), 10),
+        raw_image(rect(20, 20, 40, 40), 20),
+        png_image(rect(30, 30, 40, 40), 30),
+        DesktopEvent::CopyRect {
+            dst: rect(200, 200, 50, 50),
+            src_x: 25,
+            src_y: 25,
+        },
+        raw_image(rect(100, 0, 40, 40), 40),
+        raw_image(rect(140, 0, 40, 40), 45),
+        raw_image(rect(300, 0, 40, 40), 50),
+        png_image(rect(130, 30, 40, 40), 60),
+        // Covered by the next one
+        png_image(rect(300, 300, 10, 10), 70),
+        png_image(rect(290, 290, 40, 40), 80),
+        raw_image(rect(310, 310, 40, 40), 90),
+    ] {
+        screen.apply(&event);
+        recorder.write_event(&event).await.unwrap();
+    }
+    drop(recorder);
+
+    let items = h.items().await;
+    let widths: Vec<_> = frames(&items).iter().map(|(_, width)| *width).collect();
+    assert_eq!(widths, [40, 40, 40, 80, 40, 40, 40, 40]);
+    assert!(replay(items).rgba() == screen.rgba());
 }

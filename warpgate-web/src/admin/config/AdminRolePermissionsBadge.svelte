@@ -3,10 +3,10 @@
     import type { AdminRole } from 'admin/lib/api'
     import { ADMIN_PERMISSIONS } from '../lib/store'
 
-    export let role: AdminRole
+    let { role }: { role: AdminRole } = $props()
 
     // unique id for tooltip target
-    const id = `role-${role.id}`
+    const id = $derived(`role-${role.id}`)
 
     function permissionCount(role: AdminRole): number {
         return ADMIN_PERMISSIONS.reduce((n, p) => n + (role[p.key] ? 1 : 0), 0)
@@ -38,9 +38,10 @@
 </span>
 <Tooltip target={id} delay="250">
     <div class="text-start">
-        {#each permissionLists(
-            role,
-        ) as [category, perms] (`${category}:${JSON.stringify(perms)}`)}
+        {#each permissionLists(role) as [
+            category,
+            perms,
+        ] (`${category}:${JSON.stringify(perms)}`)}
             <div>{category}: <span class="text-muted">{perms}</span></div>
         {/each}
     </div>

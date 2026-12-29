@@ -6,6 +6,7 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
+async-trait.workspace = true
 # Default features carry the reqwest-backed HTTP client. Turning them off still
 # compiles, and then panics on the first request with "the reqwest feature is
 # required to use the default HTTP client" -- a runtime failure on a tokio
@@ -18,6 +19,7 @@ azure_storage_sas = "1.0"
 futures.workspace = true
 http.workspace = true
 poem-openapi.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 time.workspace = true
@@ -25,8 +27,8 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 warpgate-common = { path = "../warpgate-common", default-features = false }
+warpgate-tls = { path = "../warpgate-tls" }
 
 [dev-dependencies]
-reqwest.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

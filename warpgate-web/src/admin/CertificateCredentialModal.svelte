@@ -213,7 +213,7 @@
             <Button
                 color="primary"
                 class="d-block w-100"
-                on:click={downloadCertificate}
+                onclick={downloadCertificate}
             >
                 Save certificate
             </Button>
@@ -222,7 +222,7 @@
             <Button
                 color="primary"
                 class="d-block w-100"
-                on:click={downloadPrivateKey}
+                onclick={downloadPrivateKey}
             >
                 Save private key
             </Button>
@@ -235,7 +235,7 @@
                 label="Copy both as kubeconfig"
             />
         {/if}
-        <Button color="secondary" on:click={close} class="modal-button">
+        <Button color="secondary" onclick={close} class="modal-button">
             Close
         </Button>
     </ModalFooter>

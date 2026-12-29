@@ -31,7 +31,17 @@
     }
 </script>
 
-<ParametersForm title="UI" bind:parameters onsaved={saveLogo}>
+<ParametersForm
+    title="UI"
+    fields={[
+        'openTargetsInNewTab',
+        'showSessionMenu',
+        'targetClickAction',
+        'webClientsEnabled',
+    ]}
+    bind:parameters
+    onsaved={saveLogo}
+>
     {#snippet children(parameters)}
         <Section id="logo" title="Custom logo">
             <LogoInput etag={parameters.logoEtag} bind:value={pendingLogo} />

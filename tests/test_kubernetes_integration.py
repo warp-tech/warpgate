@@ -1622,6 +1622,7 @@ class TestKubernetesIntegration:
         oidc_port,
         role_mappings,
         target_role_name,
+        impersonation=sdk.KubernetesImpersonation.OFF,
     ):
         """Start a dedicated warpgate wired to the OIDC mock and a token-auth
         Kubernetes target backed by k3s.
@@ -1660,7 +1661,7 @@ class TestKubernetesIntegration:
                             kind="Kubernetes",
                             cluster_url=f"https://127.0.0.1:{k3s.port}",
                             tls=sdk.Tls(mode=sdk.TlsMode.PREFERRED, verify=False),
-                            impersonation=sdk.KubernetesImpersonation.OFF,
+                            impersonation=impersonation,
                             auth=sdk.KubernetesTargetAuth(
                                 sdk.KubernetesTargetAuthKubernetesTargetTokenAuth(
                                     kind="Token", token=k3s.token
@@ -1673,6 +1674,166 @@ class TestKubernetesIntegration:
             api.add_target_role(target.id, role.id)
 
         return wg, target_name, k3s
+
+    @pytest.mark.asyncio
+    async def test_kubectl_oidc_impersonates_claim_groups(
+        self, processes: ProcessManager
+    ):
+        """``warpgate_username_and_sso_groups`` sends the identity provider's
+        group names, not the roles that they map to. A group whose role does
+        not grant this target is sent too. Exec gets the same headers"""
+        suffix = uuid.uuid4().hex[:8]
+        readers, writers = f"idp-readers-{suffix}", f"idp-writers-{suffix}"
+        target_role = f"k8s-oidc-role-{suffix}"
+        elsewhere_role = f"k8s-oidc-elsewhere-{suffix}"
+        oidc_port, redirect_uri = self._start_oidc_mock_for_roles(
+            processes, [readers, writers, "idp-elsewhere"]
+        )
+        wg, target_name, k3s = self._start_wg_and_k3s_target(
+            processes,
+            oidc_port=oidc_port,
+            role_mappings={
+                readers: target_role,
+                writers: target_role,
+                "idp-elsewhere": elsewhere_role,
+            },
+            target_role_name=target_role,
+            impersonation=sdk.KubernetesImpersonation.WARPGATEUSERNAMEANDSSOGROUPS,
+        )
+        url = f"https://localhost:{wg.http_port}"
+        with admin_client(url) as api:
+            api.create_role(sdk.RoleDataRequest(name=elsewhere_role))
+
+        id_token = _obtain_oidc_id_token(oidc_port, redirect_uri)
+
+        # The identity that the API server sees, as in `kubectl auth whoami`
+        def whoami(token=id_token, path=f"/{target_name}", **headers):
+            resp = requests.post(
+                f"https://localhost:{wg.kubernetes_port}{path}"
+                "/apis/authentication.k8s.io/v1/selfsubjectreviews",
+                headers={"Authorization": f"Bearer {token}", **headers},
+                json={
+                    "apiVersion": "authentication.k8s.io/v1",
+                    "kind": "SelfSubjectReview",
+                },
+                verify=False,
+                timeout=30,
+            )
+            assert resp.status_code == 201, resp.text[:300]
+            info = resp.json()["status"]["userInfo"]
+            return {**info, "groups": sorted(info["groups"])}
+
+        expected = {
+            "username": "sam_tailor",
+            "groups": sorted(
+                [readers, writers, "idp-elsewhere", "system:authenticated"]
+            ),
+        }
+        assert whoami() == expected
+
+        with admin_client(url) as api:
+            user = next(u for u in api.get_users() if u.username == "sam_tailor")
+            assigned = {
+                r.name: sorted(r.sso_groups)
+                for r in api.get_user_roles(user.id)
+                if r.is_active
+            }
+        assert assigned == {
+            target_role: sorted([readers, writers]),
+            elsewhere_role: ["idp-elsewhere"],
+        }
+
+        spoofed = whoami(
+            **{"Impersonate-User": "admin", "Impersonate-Group": "system:masters"}
+        )
+        assert spoofed == expected
+
+        # A ticket has no claim. Its groups are the ones that the login above
+        # recorded on the role assignment
+        with admin_client(url) as api:
+            secret = api.create_ticket(
+                sdk.CreateTicketRequest(target_name=target_name, username="sam_tailor")
+            ).secret
+        assert whoami(token=f"ticket-{secret}", path="") == expected
+
+        # Exec runs over an upgraded connection. Warpgate's credential may exec
+        # into both pods. Only the impersonated group's RBAC allows one of them
+        allowed, denied = f"exec-{suffix}-a", f"exec-{suffix}-b"
+        for pod in (allowed, denied):
+            _create_running_pod(k3s, pod)
+        k3s.kubectl(
+            ["apply", "-f", "-"],
+            input=json.dumps(
+                {
+                    "apiVersion": "v1",
+                    "kind": "List",
+                    "items": [
+                        {
+                            "apiVersion": "rbac.authorization.k8s.io/v1",
+                            "kind": "Role",
+                            "metadata": {"name": readers, "namespace": "default"},
+                            "rules": [
+                                {
+                                    "apiGroups": [""],
+                                    "resources": ["pods"],
+                                    "verbs": ["get"],
+                                },
+                                {
+                                    "apiGroups": [""],
+                                    "resources": ["pods/exec"],
+                                    "resourceNames": [allowed],
+                                    "verbs": ["create", "get"],
+                                },
+                            ],
+                        },
+                        {
+                            "apiVersion": "rbac.authorization.k8s.io/v1",
+                            "kind": "RoleBinding",
+                            "metadata": {"name": readers, "namespace": "default"},
+                            "roleRef": {
+                                "apiGroup": "rbac.authorization.k8s.io",
+                                "kind": "Role",
+                                "name": readers,
+                            },
+                            "subjects": [
+                                {
+                                    "apiGroup": "rbac.authorization.k8s.io",
+                                    "kind": "Group",
+                                    "name": readers,
+                                }
+                            ],
+                        },
+                    ],
+                }
+            ).encode(),
+        )
+
+        def kubectl_exec(pod):
+            return run_kubectl(
+                [
+                    "kubectl",
+                    "--server",
+                    f"https://127.0.0.1:{wg.kubernetes_port}/{target_name}",
+                    "--insecure-skip-tls-verify",
+                    "--token",
+                    id_token,
+                    "exec",
+                    "-n",
+                    "default",
+                    pod,
+                    "--",
+                    "echo",
+                    "exec-ok",
+                ],
+                timeout=30,
+            )
+
+        p = kubectl_exec(allowed)
+        assert p.returncode == 0, p.stderr
+        assert b"exec-ok" in p.stdout
+        p = kubectl_exec(denied)
+        assert p.returncode != 0
+        assert b"forbidden" in p.stderr.lower(), p.stderr
 
     @pytest.mark.asyncio
     async def test_kubectl_oidc_bearer_authenticates(self, processes: ProcessManager):

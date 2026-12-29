@@ -1,17 +1,23 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use azure_core::credentials::{Secret, TokenCredential};
-use azure_core::http::RequestContent;
+use azure_core::http::{
+    AsyncRawResponse, ClientOptions, HttpClient, Request, RequestContent, Transport,
+};
 use azure_core::time::OffsetDateTime;
 use azure_identity::{
-    ClientSecretCredential, DeveloperToolsCredential, ManagedIdentityCredential,
-    ManagedIdentityCredentialOptions, UserAssignedId, WorkloadIdentityCredential,
+    ClientAssertionCredentialOptions, ClientSecretCredential, ClientSecretCredentialOptions,
+    DeveloperToolsCredential, ManagedIdentityCredential, ManagedIdentityCredentialOptions,
+    UserAssignedId, WorkloadIdentityCredential, WorkloadIdentityCredentialOptions,
 };
 use azure_storage_blob::models::{
     BlobClientDownloadOptions, BlobClientGetPropertiesResultHeaders, BlockLookupList, KeyInfo,
 };
-use azure_storage_blob::{BlobContainerClient, BlobServiceClient, BlockBlobClient};
+use azure_storage_blob::{
+    BlobContainerClient, BlobServiceClient, BlobServiceClientOptions, BlockBlobClient,
+};
 use azure_storage_common::models::UserDelegationKey;
 use azure_storage_sas::SasBuilder;
 use futures::TryStreamExt;
@@ -21,6 +27,9 @@ use tokio::sync::RwLock;
 use tracing::error;
 use warpgate_common::StoredSecret;
 use warpgate_common::helpers::object_key;
+use warpgate_tls::{
+    ServerVerification, TlsCryptoLevel, UnencryptedHttp, http_client_builder, refuses_plain_text,
+};
 
 use crate::AzureError;
 
@@ -98,19 +107,25 @@ pub struct ServicePrincipalCredentials {
 pub struct DeveloperToolsCredentials {}
 
 impl AzureCredentials {
-    fn build(&self) -> Result<Arc<dyn TokenCredential>, AzureError> {
+    fn build(
+        &self,
+        client_options: &ClientOptions,
+    ) -> Result<Arc<dyn TokenCredential>, AzureError> {
+        let client_options = client_options.clone();
         match self {
             Self::ManagedIdentity(mi) => {
-                let options = mi
-                    .client_id
-                    .as_ref()
-                    .map(|id| ManagedIdentityCredentialOptions {
-                        user_assigned_id: Some(UserAssignedId::ClientId(id.clone())),
-                        ..Default::default()
-                    });
-                Ok(ManagedIdentityCredential::new(options)?)
+                let options = ManagedIdentityCredentialOptions {
+                    user_assigned_id: mi.client_id.clone().map(UserAssignedId::ClientId),
+                    client_options,
+                };
+                Ok(ManagedIdentityCredential::new(Some(options))?)
             }
-            Self::WorkloadIdentity(_) => Ok(WorkloadIdentityCredential::new(None)?),
+            Self::WorkloadIdentity(_) => Ok(WorkloadIdentityCredential::new(Some(
+                WorkloadIdentityCredentialOptions {
+                    credential_options: ClientAssertionCredentialOptions { client_options },
+                    ..Default::default()
+                },
+            ))?),
             Self::ServicePrincipal(sp) => {
                 let secret = sp
                     .client_secret
@@ -120,7 +135,7 @@ impl AzureCredentials {
                     &sp.tenant_id,
                     sp.client_id.clone(),
                     Secret::new(secret.expose_secret().clone()),
-                    None,
+                    Some(ClientSecretCredentialOptions { client_options }),
                 )?)
             }
             Self::DeveloperTools(_) => Ok(DeveloperToolsCredential::new(None)?),
@@ -211,6 +226,56 @@ fn checked_service_url(url: &str) -> Result<azure_core::http::Url, AzureError> {
     Ok(url)
 }
 
+/// Refuses plain HTTP per request. Managed identity fetches its token from a
+/// plain HTTP credential endpoint
+#[derive(Debug)]
+struct ReqwestHttpClient {
+    crypto_level: TlsCryptoLevel,
+    client: reqwest::Client,
+}
+
+#[async_trait]
+impl HttpClient for ReqwestHttpClient {
+    async fn execute_request(&self, request: &Request) -> azure_core::Result<AsyncRawResponse> {
+        let url = request.url();
+        if refuses_plain_text(self.crypto_level, Some(url.scheme()), url.host_str()) {
+            return Err(azure_core::Error::with_message(
+                azure_core::error::ErrorKind::Other,
+                format!("the post-quantum policy refuses the plain-text endpoint {url}"),
+            ));
+        }
+        self.client.execute_request(request).await
+    }
+}
+
+fn http_client(crypto_level: TlsCryptoLevel) -> Result<ReqwestHttpClient, AzureError> {
+    // The timeouts and redirect policy of the SDK's default client. A proxy
+    // from the environment would receive the plain HTTP credential requests
+    let client = http_client_builder(
+        ServerVerification::SYSTEM_ROOTS,
+        crypto_level,
+        UnencryptedHttp::Allow,
+    )
+    .map_err(|e| AzureError::Config(format!("TLS setup: {e}")))?
+    .connect_timeout(Duration::from_secs(20))
+    .read_timeout(Duration::from_secs(60))
+    .redirect(reqwest::redirect::Policy::none())
+    .no_proxy()
+    .build()
+    .map_err(|e| AzureError::Config(format!("HTTP client: {e}")))?;
+    Ok(ReqwestHttpClient {
+        crypto_level,
+        client,
+    })
+}
+
+fn client_options(crypto_level: TlsCryptoLevel) -> Result<ClientOptions, AzureError> {
+    Ok(ClientOptions {
+        transport: Some(Transport::new(Arc::new(http_client(crypto_level)?))),
+        ..Default::default()
+    })
+}
+
 /// How long a fetched user-delegation key is requested for.
 ///
 /// Seven days is Azure's maximum. The key is only the signing material — each
@@ -252,10 +317,18 @@ pub struct AzureBlobStorage {
 }
 
 impl AzureBlobStorage {
-    pub fn new(config: &AzureBlobConfig) -> Result<Self, AzureError> {
+    pub fn new(config: &AzureBlobConfig, crypto_level: TlsCryptoLevel) -> Result<Self, AzureError> {
         let url = checked_service_url(&config.service_url())?;
 
-        let service = BlobServiceClient::new(url, Some(config.credentials.build()?), None)?;
+        let client_options = client_options(crypto_level)?;
+        let service = BlobServiceClient::new(
+            url,
+            Some(config.credentials.build(&client_options)?),
+            Some(BlobServiceClientOptions {
+                client_options,
+                ..Default::default()
+            }),
+        )?;
         let container = service.blob_container_client(&config.container);
 
         Ok(Self {
@@ -524,6 +597,17 @@ fn block_id(index: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_plain_text_request_to_another_host_is_refused() {
+        let client = http_client(TlsCryptoLevel::PostQuantumOnly).unwrap();
+        let request = Request::new(
+            "http://acct.blob.core.windows.net/".parse().unwrap(),
+            azure_core::http::Method::Get,
+        );
+        let error = client.execute_request(&request).await.err().unwrap();
+        assert!(error.to_string().contains("plain-text"), "{error}");
+    }
 
     fn config(endpoint: Option<&str>) -> AzureBlobConfig {
         AzureBlobConfig {

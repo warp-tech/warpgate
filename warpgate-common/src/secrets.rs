@@ -241,7 +241,7 @@ pub enum MaybeSecretRef {
     Reference(SecretRef),
     /// A stored string that starts with the reference scheme but does not
     /// parse. Kept verbatim so it stays visible and correctable; resolving
-    /// it fails. A target's walk still redacts and encrypts it.
+    /// it fails. A [`StoredSecrets`] walk still redacts and encrypts it.
     Malformed(String),
 }
 
@@ -255,6 +255,10 @@ impl MaybeSecretRef {
 
     pub const fn is_inline(&self) -> bool {
         matches!(self, Self::Inline(_))
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.as_inline().is_some_and(StoredSecret::is_blank)
     }
 
     pub const fn as_inline(&self) -> Option<&StoredSecret> {
@@ -281,6 +285,14 @@ impl MaybeSecretRef {
             Self::Reference(r) => Ok(backend.resolve(r).await?),
             Self::Malformed(raw) => Err(SecretError::InvalidRef(raw.clone()).into()),
         }
+    }
+
+    /// Decrypts an inline value in place
+    pub fn reveal_inline(&mut self) -> Result<(), EncryptionError> {
+        if let Self::Inline(secret) = self {
+            *secret = StoredSecret::new(secret.reveal()?);
+        }
+        Ok(())
     }
 
     /// An already stored value. Unlike [`Self::from_str`], a malformed
@@ -353,6 +365,10 @@ impl StoredSecrets for StoredSecret {
 
 impl StoredSecrets for MaybeSecretRef {
     fn stored_secrets_mut(&mut self) -> Vec<&mut StoredSecret> {
+        // Only looks like a reference; it may be a legacy plaintext secret
+        if let Self::Malformed(raw) = self {
+            *self = Self::Inline(std::mem::take(raw).into());
+        }
         self.inline_mut().into_iter().collect()
     }
 }

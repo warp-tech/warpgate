@@ -1,12 +1,25 @@
 <script lang="ts">
     import { Alert, FormGroup, Input } from '@sveltestrap/sveltestrap'
-    import { api, type ParameterValues } from 'admin/lib/api'
+    import {
+        api,
+        type ParameterValues,
+        PostQuantumService,
+        Protocol,
+    } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
     import Section from 'admin/lib/Section.svelte'
     import AsyncButton from 'common/AsyncButton.svelte'
     import ParametersForm from './ParametersForm.svelte'
 
     let parameters: ParameterValues | undefined = $state()
+
+    const streamedByPolicy = $derived(
+        !!parameters &&
+            (parameters.postQuantumOnlyClients.includes(Protocol.Http) ||
+                parameters.postQuantumOnlyServices.includes(
+                    PostQuantumService.RecordingStorage,
+                )),
+    )
 
     // Switching the storage kind / credential mode replaces the object with a
     // fresh variant, since the tagged enum can't hold both shapes at once.
@@ -88,7 +101,17 @@
     }
 </script>
 
-<ParametersForm title="recordings" bind:parameters>
+<ParametersForm
+    title="recordings"
+    fields={[
+        'desktopRecordingFrameRate',
+        'recordDesktopKeyboardInput',
+        'recordScp',
+        'recordingsEnable',
+        'recordingsStorage',
+    ]}
+    bind:parameters
+>
     {#snippet children(parameters)}
         <label for="recordingsEnable" class="d-flex align-items-center mb-4">
             <Input
@@ -120,7 +143,7 @@
                 </HelpText>
 
                 {#if parameters.recordingsStorage.kind === 'Disk'}
-                    {@const disk = parameters.recordingsStorage}
+                    {const disk = $derived(parameters.recordingsStorage)}
                     <FormGroup floating label="Recordings path">
                         <input
                             type="text"
@@ -129,7 +152,7 @@
                         >
                     </FormGroup>
                 {:else if parameters.recordingsStorage.kind === 'S3'}
-                    {@const s3 = parameters.recordingsStorage}
+                    {const s3 = $derived(parameters.recordingsStorage)}
                     <FormGroup floating label="Bucket">
                         <input
                             type="text"
@@ -198,7 +221,7 @@
                     </FormGroup>
 
                     {#if s3.credentials.mode === 'Static'}
-                        {@const creds = s3.credentials}
+                        {const creds = $derived(s3.credentials)}
                         <FormGroup floating label="Access key ID">
                             <input
                                 type="text"
@@ -218,7 +241,7 @@
                         </FormGroup>
                     {/if}
                 {:else if parameters.recordingsStorage.kind === 'Azure'}
-                    {@const azure = parameters.recordingsStorage}
+                    {const azure = $derived(parameters.recordingsStorage)}
                     <FormGroup floating label="Storage account">
                         <input
                             type="text"
@@ -287,7 +310,7 @@
                     </HelpText>
 
                     {#if azure.credentials.mode === 'ManagedIdentity'}
-                        {@const creds = azure.credentials}
+                        {const creds = $derived(azure.credentials)}
                         <FormGroup
                             floating
                             label="Client ID (blank = system-assigned)"
@@ -311,7 +334,7 @@
                             AZURE_CLIENT_ID and AZURE_FEDERATED_TOKEN_FILE.
                         </HelpText>
                     {:else if azure.credentials.mode === 'ServicePrincipal'}
-                        {@const creds = azure.credentials}
+                        {const creds = $derived(azure.credentials)}
                         <FormGroup floating label="Tenant ID">
                             <input
                                 type="text"
@@ -348,7 +371,7 @@
                 {/if}
 
                 {#if parameters.recordingsStorage.kind !== 'Disk'}
-                    {@const remote = parameters.recordingsStorage}
+                    {const remote = $derived(parameters.recordingsStorage)}
                     <FormGroup floating label="Local scratch directory">
                         <input
                             type="text"
@@ -378,7 +401,13 @@
                         <div>Serve recordings through Warpgate</div>
                     </label>
                     <HelpText>
-                        {#if remote.serveThroughWarpgate}
+                        {#if streamedByPolicy}
+                            Playback is always streamed by Warpgate since
+                            post-quantum enforcement is currently active for
+                            HTTP or recording storage and Warpgate cannot
+                            guarantee post-quantum key exchange via presigned
+                            URLs.
+                        {:else if remote.serveThroughWarpgate}
                             Playback is streamed by Warpgate, so the browser
                             never needs to reach the storage directly. Works
                             behind a private endpoint.
@@ -428,6 +457,20 @@
                     Disable if recording passwords typed in by users in various
                     applications is a security concern.
                 </HelpText>
+                <FormGroup
+                    floating
+                    label="Remote desktop frame rate limit (fps)"
+                    class="mt-2"
+                >
+                    <input
+                        type="number"
+                        min="1"
+                        max="30"
+                        required
+                        class="form-control"
+                        bind:value={parameters.desktopRecordingFrameRate}
+                    >
+                </FormGroup>
                 <label for="recordScp" class="d-flex align-items-center mt-2">
                     <Input
                         id="recordScp"

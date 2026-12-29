@@ -15,11 +15,11 @@
     import { stringifyError } from 'common/errors'
     import { downloadBlob } from 'common/helpers'
     import Loadable from 'common/Loadable.svelte'
+    import { link } from 'common/link'
     import SecretRefInput from 'common/SecretRefInput.svelte'
     import StickyActionBar from 'common/StickyActionBar.svelte'
     import { reloadServerInfo } from 'gateway/lib/store'
     import Fa from 'svelte-fa'
-    import { link } from 'svelte-spa-router'
     import GitopsSourceCheck from './GitopsSourceCheck.svelte'
 
     let source: GitopsSource | undefined = $state()
@@ -141,7 +141,7 @@
     async function exportUnmanaged(): Promise<void> {
         if (
             !confirm(
-                'The export contains the credentials of every unmanaged target and SSH client key in plain text. Download it?',
+                'The export contains the credentials of every unmanaged target and SSH client key in plain text unless encryption at rest is on. Download it?',
             )
         ) {
             return
@@ -161,14 +161,14 @@
 <div class="container-max-md">
     <div class="page-summary-bar">
         <h1>gitops settings</h1>
-        <a class="ms-auto" href="/status/gitops" use:link>
+        <a class="ms-auto" href="/status/gitops" {@attach link}>
             Sync status &amp; history
         </a>
     </div>
 
     <PermissionGate
-        perm="configEdit"
-        message="You have no permission to edit GitOps settings."
+        perm="gitopsManage"
+        message="You have no permission to manage GitOps."
     >
         {#if error}
             <Alert color="danger">{error}</Alert>
@@ -193,7 +193,7 @@
                 </FormGroup>
 
                 {#if source?.kind === 'Directory'}
-                    {@const dir = source}
+                    {const dir = $derived(source)}
                     <FormGroup floating label="Path">
                         <input
                             type="text"
@@ -205,7 +205,7 @@
                     </FormGroup>
                     <HelpText>Must be mounted on every node</HelpText>
                 {:else if source?.kind === 'Git'}
-                    {@const git = source}
+                    {const git = $derived(source)}
                     <FormGroup floating label="URL">
                         <input
                             type="url"

@@ -1,52 +1,37 @@
-diff -ru ironrdp-connector-0.12.0/src/credssp.rs base/ironrdp-connector/src/credssp.rs
---- ironrdp-connector-0.12.0/src/credssp.rs	2026-11-03 23:33:29.897921149 -0800
-+++ base/ironrdp-connector/src/credssp.rs	2026-11-03 23:23:38.208473654 -0800
-@@ -99,6 +99,28 @@
-         server_public_key: Vec<u8>,
-         kerberos_config: Option<KerberosConfig>,
-     ) -> ConnectorResult<(Self, credssp::TsRequest)> {
-+        Self::init_with_mode(
-+            credentials,
-+            domain,
-+            protocol,
-+            server_name,
-+            server_public_key,
-+            kerberos_config,
-+            false,
-+        )
-+    }
-+
-+    /// Like [`Self::init`]; `credentialless` authenticates over CredSSP but delegates no
-+    /// credentials, so the server presents its own sign-in screen.
-+    pub fn init_with_mode(
-+        credentials: Credentials,
-+        domain: Option<&str>,
-+        protocol: nego::SecurityProtocol,
-+        server_name: ServerName,
-+        server_public_key: Vec<u8>,
-+        kerberos_config: Option<KerberosConfig>,
-+        credentialless: bool,
-+    ) -> ConnectorResult<(Self, credssp::TsRequest)> {
-         let credentials: sspi::Credentials = match &credentials {
-             Credentials::UsernamePassword { username, password } => {
-                 let username = Username::new(username, domain).map_err(|e| custom_err!("invalid username", e))?;
-@@ -158,7 +180,11 @@
-         let client = CredSspClient::new(
-             server_public_key,
-             credentials,
--            credssp::CredSspMode::WithCredentials,
-+            if credentialless {
-+                credssp::CredSspMode::CredentialLess
-+            } else {
-+                credssp::CredSspMode::WithCredentials
-+            },
-             client_mode,
-             service_principal_name,
-         )
-diff -ru ironrdp-connector-0.12.0/src/lib.rs base/ironrdp-connector/src/lib.rs
---- ironrdp-connector-0.12.0/src/lib.rs	2026-11-03 23:33:29.897308522 -0800
-+++ base/ironrdp-connector/src/lib.rs	2026-11-03 23:23:38.208669572 -0800
-@@ -234,6 +234,9 @@
+diff -ru a/src/credssp.rs b/src/credssp.rs
+--- a/src/credssp.rs	2026-12-28 12:11:02.878035343 +0100
++++ b/src/credssp.rs	2026-12-28 12:11:02.884256085 +0100
+@@ -130,6 +130,8 @@
+     Credentials,
+     /// Delegate empty credentials (Restricted Admin Mode).
+     None,
++    /// Delegate empty credentials without Restricted Admin Mode, so the server shows its sign-in screen.
++    Withheld,
+     /// Delegate a Remote Credential Guard logon (`TSRemoteGuardCreds`).
+     RemoteGuard,
+ }
+@@ -196,6 +198,8 @@
+                 Delegation::RemoteGuard
+             } else if connector.restricted_admin_enabled() {
+                 Delegation::None
++            } else if connector.config.credssp_credentialless {
++                Delegation::Withheld
+             } else {
+                 Delegation::Credentials
+             },
+@@ -365,7 +369,7 @@
+ 
+         let mode = match delegation {
+             Delegation::Credentials => credssp::CredSspMode::WithCredentials,
+-            Delegation::None => credssp::CredSspMode::CredentialLess,
++            Delegation::None | Delegation::Withheld => credssp::CredSspMode::CredentialLess,
+             #[cfg(feature = "remote-guard")]
+             Delegation::RemoteGuard => credssp::CredSspMode::RemoteGuard,
+             #[cfg(not(feature = "remote-guard"))]
+diff -ru a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs	2026-12-28 12:11:02.877126094 +0100
++++ b/src/lib.rs	2026-12-28 12:11:02.883254419 +0100
+@@ -336,6 +336,9 @@
      /// computers.
      #[doc(alias("enable_nla", "nla"))]
      pub enable_credssp: bool,

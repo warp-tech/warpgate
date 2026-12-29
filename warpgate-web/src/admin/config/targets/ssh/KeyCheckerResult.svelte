@@ -57,7 +57,7 @@
 {#if result.state === 'key-invalid'}
     <Alert color="danger" class="d-flex align-items-center">
         <Fa icon={faWarning} class="me-3" />
-        <div style="min-width: 0">
+        <div style="min-width: 0;">
             <h5>Remote host key has changed!</h5>
             {#if result.trustedKeys.length}
                 <div class="mb-2">

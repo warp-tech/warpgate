@@ -11,7 +11,7 @@ mod client;
 mod clipboard;
 mod desktop_size;
 mod server;
-mod session_handle;
+mod us_layout;
 
 use std::sync::Arc;
 
@@ -59,11 +59,7 @@ impl ProtocolServer for RdpProtocolServer {
             .into_iter()
             .next()
             .context("RDP requires a TLS certificate and key")?;
-        let cert_pem = String::from_utf8(certificate_and_key.certificate.bytes().to_vec())
-            .context("RDP TLS certificate is not valid UTF-8 PEM")?;
-        let key_pem = String::from_utf8(certificate_and_key.private_key.bytes().to_vec())
-            .context("RDP TLS private key is not valid UTF-8 PEM")?;
-        bind_server(self.services, address, proxy_protocol, cert_pem, key_pem).await
+        bind_server(self.services, address, proxy_protocol, certificate_and_key).await
     }
 
     fn name(&self) -> &'static str {

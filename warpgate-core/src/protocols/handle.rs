@@ -2,22 +2,57 @@ use std::sync::Arc;
 
 use sea_orm::{ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
+use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info_span};
 use uuid::Uuid;
 use warpgate_common::auth::AuthStateUserInfo;
 use warpgate_common::{
-    NodeId, Protocol, Target, TargetOptionsVariant, TargetSessionId, UserSessionId, WarpgateError,
+    FromTargetOptions, NodeId, PostQuantumPolicy, Protocol, Target, TargetSessionId, UserSessionId,
+    WarpgateError,
 };
 use warpgate_db_entities::TargetSession::TargetSessionOpenOutcome;
 use warpgate_db_entities::{TargetSession, UserSession};
 
 use crate::logging::AuditEvent;
 use crate::rate_limiting::{RateLimiterRegistry, stack_rate_limiters};
-use crate::{ApprovedTarget, State, TargetAuthorization, UserSessionState};
+use crate::{ApprovedTarget, CachedParameter, State, TargetAuthorization, UserSessionState};
 
 pub trait SessionHandle {
     fn close(&mut self);
+}
+
+pub struct AbortSessionHandle(AbortSignal);
+
+enum AbortSignal {
+    Channel(mpsc::UnboundedSender<()>),
+    Token(CancellationToken),
+}
+
+impl AbortSessionHandle {
+    /// The session must stop when the receiver yields. The receiver ends
+    /// without yielding when the handle is dropped
+    pub fn new() -> (Self, mpsc::UnboundedReceiver<()>) {
+        let (abort_tx, abort_rx) = mpsc::unbounded_channel();
+        (Self(AbortSignal::Channel(abort_tx)), abort_rx)
+    }
+
+    /// For a session whose parts already stop on `token`. Dropping the
+    /// handle does not cancel it
+    pub const fn cancelling(token: CancellationToken) -> Self {
+        Self(AbortSignal::Token(token))
+    }
+}
+
+impl SessionHandle for AbortSessionHandle {
+    fn close(&mut self) {
+        match &self.0 {
+            AbortSignal::Channel(abort_tx) => {
+                let _ = abort_tx.send(());
+            }
+            AbortSignal::Token(token) => token.cancel(),
+        }
+    }
 }
 
 // Deliberately not Clone: `Drop` tears the session down, so a second copy
@@ -35,6 +70,7 @@ pub struct WarpgateServerHandle {
     node_owned: bool,
     node_id: NodeId,
     provisional: bool,
+    post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
 }
 
 impl WarpgateServerHandle {
@@ -48,6 +84,7 @@ impl WarpgateServerHandle {
         protocol: Protocol,
         node_owned: bool,
         node_id: NodeId,
+        post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
     ) -> Self {
         Self {
             user_session_id,
@@ -59,6 +96,7 @@ impl WarpgateServerHandle {
             node_owned,
             node_id,
             provisional: false,
+            post_quantum_policy,
         }
     }
 
@@ -103,6 +141,12 @@ impl WarpgateServerHandle {
     ) -> Result<(), WarpgateError> {
         use sea_orm::ActiveValue::Set;
 
+        // Only a completed authentication gives a session an identity. A ticket
+        // login has no auth state and ends its unauthenticated phase here
+        if let Some(pre_auth) = state.pre_auth() {
+            pre_auth.credential_accepted();
+        }
+
         if state.user_info.as_ref() == Some(&user_info) {
             return Ok(());
         }
@@ -134,7 +178,7 @@ impl WarpgateServerHandle {
         Ok(())
     }
 
-    pub async fn start_target_session<O>(
+    pub async fn start_target_session<O: FromTargetOptions>(
         &self,
         authorization: TargetAuthorization<O>,
     ) -> Result<TargetSessionStart<O>, WarpgateError> {
@@ -144,19 +188,27 @@ impl WarpgateServerHandle {
             return Ok(TargetSessionStart::NeedsApproval(authorization));
         }
 
-        let id = self.open_target_session_row(&authorization).await?;
-        Ok(TargetSessionStart::Started(AdmittedTarget {
-            id,
-            approved: ApprovedTarget::new(authorization),
-        }))
+        Ok(TargetSessionStart::Started(
+            self.admit(ApprovedTarget::new(authorization)).await?,
+        ))
     }
 
     /// Register the target session in the DB and issue an ID
-    pub async fn register_approved_target_session<O>(
+    pub async fn register_approved_target_session<O: FromTargetOptions>(
         &self,
         approved: ApprovedTarget<O>,
     ) -> Result<AdmittedTarget<O>, WarpgateError> {
         self.stamp_target_session_identity(&approved).await?;
+        self.admit(approved).await
+    }
+
+    /// The target was resolved earlier, possibly before a wait for approval.
+    /// The post-quantum policy may have changed since, and is applied here
+    async fn admit<O: FromTargetOptions>(
+        &self,
+        approved: ApprovedTarget<O>,
+    ) -> Result<AdmittedTarget<O>, WarpgateError> {
+        let approved = approved.for_connection(&self.post_quantum_policy.get().await?)?;
         let id = self.open_target_session_row(&approved).await?;
         Ok(AdmittedTarget { id, approved })
     }
@@ -281,7 +333,7 @@ impl<O> AdmittedTarget<O> {
 }
 
 impl AdmittedTarget {
-    pub fn narrow<O: TargetOptionsVariant>(self) -> Result<AdmittedTarget<O>, WarpgateError> {
+    pub fn narrow<O: FromTargetOptions>(self) -> Result<AdmittedTarget<O>, WarpgateError> {
         Ok(AdmittedTarget {
             id: self.id,
             approved: self.approved.narrow()?,
@@ -345,5 +397,25 @@ impl Drop for WarpgateServerHandle {
             let span = info_span!("Teardown", protocol=protocol.name(), session=%id, session_username=%username);
             state.lock().await.remove_session(id).instrument(span).await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn close_reaches_both_kinds_of_session() {
+        let (mut handle, mut abort_rx) = AbortSessionHandle::new();
+        handle.close();
+        assert_eq!(abort_rx.recv().await, Some(()));
+        drop(handle);
+        assert_eq!(abort_rx.recv().await, None);
+
+        let token = CancellationToken::new();
+        let mut handle = AbortSessionHandle::cancelling(token.clone());
+        assert!(!token.is_cancelled());
+        handle.close();
+        assert!(token.is_cancelled());
     }
 }

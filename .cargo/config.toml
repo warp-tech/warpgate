@@ -1,9 +1,10 @@
 # https://github.com/rust-lang/cargo/issues/5376#issuecomment-2163350032
 [target.'cfg(all())']
-rustflags = [
-    "--cfg", "tokio_unstable",
-    "-Zthreads=8",
-]
+rustflags = ["--cfg", "tokio_unstable", "-Zthreads=8"]
 
 [unstable]
 profile-hint-mostly-unused = true
+
+# The bundled SQLite's memstatus has a global mutex over every query that wastes over half of the time
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"

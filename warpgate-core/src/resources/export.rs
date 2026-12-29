@@ -16,7 +16,8 @@ use crate::consts::BUILTIN_ADMIN_ROLE_NAME;
 
 /// One YAML stream of every unmanaged row, in the order they apply. Each
 /// sets `adopt_existing`, so syncing the file takes the rows over.
-/// Inline credentials are written in plain text.
+/// Inline credentials are written as stored: encrypted with this
+/// installation's key, or in plain text without encryption.
 ///
 /// A row that a sync would refuse is left out and listed in a comment at the
 /// top. One refused resource fails the whole sync.
@@ -87,13 +88,16 @@ mod tests {
     use sea_orm::DatabaseConnection;
     use serde_json::json;
     use uuid::Uuid;
+    use warpgate_common::{SshHostKeyKind, StoredSecret};
     use warpgate_db_entities::ProviderSync::PlanAction;
+    use warpgate_gitops::plan::Change;
     use warpgate_gitops::validate::check_files;
 
     use super::*;
     use crate::resources::roles::RoleDataRequest;
+    use crate::resources::ssh_client_keys::{KeyMaterial, SshClientKeyDataRequest};
     use crate::resources::tests::{db, target};
-    use crate::resources::{Actor, roles, targets};
+    use crate::resources::{Actor, roles, ssh_client_keys, targets};
 
     async fn planned(db: &DatabaseConnection, yaml: String) -> Vec<PlanAction> {
         let files = [("export.yaml".into(), yaml)];
@@ -151,5 +155,66 @@ mod tests {
         assert!(yaml.contains(&refused), "{yaml}");
         assert!(!yaml.contains("key_id"), "{yaml}");
         assert_eq!(planned(&db, yaml).await, [PlanAction::Adopt]);
+    }
+
+    #[tokio::test]
+    async fn a_row_with_an_unreadable_credential_is_left_out() {
+        let db = db().await;
+        // Well-formed, encrypted with a key no test environment has
+        let foreign = format!("wgenc:v1:deadbeef:{}", "A".repeat(40));
+        for (name, password) in [("lost", foreign.as_str()), ("kept", "hunter2")] {
+            let ssh = json!({"host": "h", "auth": {"kind": "password", "password": password}});
+            targets::create(&db, Actor::Admin, &target(name, json!({ "ssh": ssh })))
+                .await
+                .unwrap()
+                .skip_audit();
+        }
+
+        let yaml = unmanaged(&db).await.unwrap();
+        assert!(yaml.contains("#   blocked Target lost: "), "{yaml}");
+        assert!(!yaml.contains(&foreign), "{yaml}");
+        assert_eq!(planned(&db, yaml).await, [PlanAction::Adopt]);
+    }
+
+    #[tokio::test]
+    async fn credentials_are_exported_as_stored_and_adopt_unchanged() {
+        let db = db().await;
+        let ssh = json!({"host": "h", "auth": {"kind": "password", "password": "hunter2"}});
+        targets::create(&db, Actor::Admin, &target("pw", json!({ "ssh": ssh })))
+            .await
+            .unwrap()
+            .skip_audit();
+        let openssh_key = SshHostKeyKind::Ed25519.generate_openssh().unwrap();
+        let key = russh::keys::decode_secret_key(&openssh_key, None).unwrap();
+        ssh_client_keys::create(
+            &db,
+            Actor::Admin,
+            &SshClientKeyDataRequest {
+                label: "deploy".into(),
+                is_default: true,
+            },
+            KeyMaterial::inline(&key).unwrap(),
+        )
+        .await
+        .unwrap()
+        .skip_audit();
+
+        let yaml = unmanaged(&db).await.unwrap();
+        // Tests run with and without `WARPGATE_ENCRYPTION_KEY`
+        let encrypting = StoredSecret::encrypted("x".into()).unwrap().stored_value() != "x";
+        assert_eq!(yaml.contains("hunter2"), !encrypting, "{yaml}");
+        assert_eq!(yaml.contains("PRIVATE KEY"), !encrypting, "{yaml}");
+
+        let files = [("export.yaml".into(), yaml)];
+        let resources = check_files(&files).unwrap().resources;
+        let current = load_current(&db).await.unwrap();
+        let plan = plan(ProviderId::GITOPS, &resources, &current, Prune::Off);
+        assert_eq!(plan.changes.len(), 2, "{plan:?}");
+        for change in &plan.changes {
+            assert!(
+                matches!(change, Change::Adopt { fields, .. } if fields.is_empty()),
+                "{change:?}"
+            );
+        }
     }
 }
