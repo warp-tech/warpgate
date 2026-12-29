@@ -79,7 +79,7 @@
                     : 'invisible'}"
                 id="certificate-edit"
                 color="secondary"
-                on:click={() => (caModalOpen = true)}
+                onclick={() => (caModalOpen = true)}
             >
                 <FaLayers>
                     <Fa icon={faFile} />

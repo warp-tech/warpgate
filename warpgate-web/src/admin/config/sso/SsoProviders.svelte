@@ -7,8 +7,8 @@
         type LoadOptions,
         type PaginatedResponse,
     } from 'common/ItemList.svelte'
+    import { link } from 'common/link'
     import { from, map, type Observable } from 'rxjs'
-    import { link } from 'svelte-spa-router'
     import { ssoIssuerLabel, ssoKindLabel } from './common'
 
     function getProviders(
@@ -24,10 +24,12 @@
     <div class="page-summary-bar">
         <h1>SSO providers</h1>
         <a
-            class="btn btn-primary ms-auto"
+            class={[
+                'btn btn-primary ms-auto',
+                { disabled: !$adminPermissions.ssoProvidersManage },
+            ]}
             href="/config/sso-providers/create"
-            class:disabled={!$adminPermissions.ssoProvidersManage}
-            use:link
+            {@attach link}
         >
             Add provider
         </a>
@@ -48,7 +50,7 @@
                 <a
                     class="list-group-item list-group-item-action d-block"
                     href="/config/sso-providers/{provider.id}"
-                    use:link
+                    {@attach link}
                 >
                     <strong>{provider.label ?? provider.name}</strong>
                     {#if !(provider.enabled ?? true)}

@@ -9,9 +9,10 @@
     import { stringifyError } from 'common/errors'
     import ItemList, { type PaginatedResponse } from 'common/ItemList.svelte'
     import Loadable from 'common/Loadable.svelte'
+    import { link } from 'common/link'
     import { setCurrentSidebarSubtitle } from 'common/sidebarState.svelte'
     import * as rx from 'rxjs'
-    import { link, replace } from 'svelte-spa-router'
+    import { replace } from 'svelte-spa-router'
     import {
         ADMIN_PERMISSIONS,
         type AdminPermissionDef,
@@ -237,7 +238,7 @@
             <div class="d-flex mt-3">
                 <a
                     href="/log/admin-role/{params.id}"
-                    use:link
+                    {@attach link}
                     class="btn btn-secondary"
                 >
                     Audit log
@@ -268,7 +269,7 @@
                     <a
                         class="list-group-item list-group-item-action"
                         href="/manage/users/{user.id}"
-                        use:link
+                        {@attach link}
                     >
                         <div>
                             <strong class="me-auto">

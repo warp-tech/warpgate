@@ -560,7 +560,7 @@
     >
         <canvas
             bind:this={canvas}
-            class:painted
+            class={{ painted }}
             tabindex="0"
             onmousemove={onPointerMove}
             onmousedown={onPointerButton}

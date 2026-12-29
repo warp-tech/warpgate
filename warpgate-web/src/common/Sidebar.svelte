@@ -1,6 +1,7 @@
 <script lang="ts">
     import { Offcanvas } from '@sveltestrap/sveltestrap'
-    import { link, router } from 'svelte-spa-router'
+    import { link } from 'common/link'
+    import { router } from 'svelte-spa-router'
     import { sidebar } from './sidebarState.svelte'
 
     $effect(() => {
@@ -19,15 +20,15 @@
                 router.location.startsWith(`${item.href}/`),
             )}
             {const active = $derived(router.location === item.href)}
-            <div class="node" class:active>
-                <a class="d-block" href={item.href} use:link>
+            <div class={['node', { active }]}>
+                <a class="d-block" href={item.href} {@attach link}>
                     {item.title}
                 </a>
             </div>
 
             {#if childActive && sidebar.current}
                 <div class="node child active">
-                    <a class="d-block" href={router.location} use:link>
+                    <a class="d-block" href={router.location} {@attach link}>
                         {sidebar.current}
                     </a>
                 </div>

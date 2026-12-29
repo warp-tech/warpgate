@@ -37,7 +37,7 @@
         {#if $serverInfo.localLogoutDisabled}
             <Button
                 color="link"
-                on:click={singleLogout}
+                onclick={singleLogout}
                 title="Log out everywhere"
                 size="sm"
                 class="p-0 ms-2"
@@ -50,11 +50,11 @@
                     <Fa icon={faSignOut} fw />
                 </DropdownToggle>
                 <DropdownMenu right={true}>
-                    <DropdownItem on:click={logout}>
+                    <DropdownItem onclick={logout}>
                         <Fa icon={faSignOut} fw />
                         Log out of Warpgate
                     </DropdownItem>
-                    <DropdownItem on:click={singleLogout}>
+                    <DropdownItem onclick={singleLogout}>
                         <Fa icon={faSignOut} fw />
                         Log out everywhere
                     </DropdownItem>
@@ -63,7 +63,7 @@
         {:else}
             <Button
                 color="link"
-                on:click={logout}
+                onclick={logout}
                 title="Log out"
                 size="sm"
                 class="p-0 ms-2"

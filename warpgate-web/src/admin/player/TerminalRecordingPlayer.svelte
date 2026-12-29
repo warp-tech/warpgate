@@ -9,22 +9,23 @@
     import { PlaybackController } from './playbackController'
     import { fetchNdjson, type Keyframe, RangeStream } from './rangeStream'
 
-    export let recording: Recording
+    let { recording }: { recording: Recording } = $props()
 
     // The first generation whose terminal recordings carry an `index.ndjson` sidecar.
     const INDEXED_GENERATION = 3
     // Replayed bytes are batched into xterm rather than written per recorded chunk.
     const WRITE_BATCH_CHARS = 8192
 
-    const DATA_URL = `/@warpgate/admin/api/recordings/${recording.id}/data`
-    const INDEX_URL = `/@warpgate/admin/api/recordings/${recording.id}/index`
-    const STREAM_URL = `wss://${location.host}/@warpgate/admin/api/recordings/${recording.id}/stream`
+    // svelte-ignore state_referenced_locally
+    const BASE_URL = `/@warpgate/admin/api/recordings/${recording.id}`
+    const DATA_URL = `${BASE_URL}/data`
+    const INDEX_URL = `${BASE_URL}/index`
+    const STREAM_URL = `wss://${location.host}${BASE_URL}/stream`
 
     let containerElement: HTMLDivElement
     let rootElement: HTMLDivElement
-    let seekInputValue = 0
     let resizeObserver: ResizeObserver | undefined
-    let loading = true
+    let loading = $state(true)
     let ptyMode = false
 
     // Terminal sizes over time, from the index: a snapshot has to be restored at the size
@@ -156,7 +157,7 @@
     )
 
     const { mode, timestamp, duration, seekPercent, sessionIsLive } = player
-    $: seekInputValue = $seekPercent
+    let seekInputValue = $derived($seekPercent)
 
     onDestroy(() => {
         player.destroy()
@@ -320,18 +321,18 @@
         <button
             type="button"
             class="pause-overlay"
-            on:click={() => player.togglePlaying()}
+            onclick={() => player.togglePlaying()}
         >
             <Fa icon={faPlay} size="2x" fw />
         </button>
     {/if}
 
-    <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-    <!-- svelte-ignore a11y-click-events-have-key-events -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <!-- biome-ignore lint/a11y/useKeyWithClickEvents: the toolbar handles the space key -->
     <div
-        class="container"
-        class:invisible={loading}
-        on:click={() => player.togglePlaying()}
+        class={['container', { invisible: loading }]}
+        onclick={() => player.togglePlaying()}
         role="img"
         bind:this={containerElement}
     ></div>

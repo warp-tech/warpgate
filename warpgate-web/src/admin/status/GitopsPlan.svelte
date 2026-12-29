@@ -2,8 +2,8 @@
     import { faArrowRight } from '@fortawesome/free-solid-svg-icons'
     import { Badge, type Color } from '@sveltestrap/sveltestrap'
     import { PlanAction, type PlannedChange } from 'admin/lib/api'
+    import { link } from 'common/link'
     import Fa from 'svelte-fa'
-    import { link } from 'svelte-spa-router'
 
     interface Props {
         changes: PlannedChange[]
@@ -52,15 +52,15 @@
 
 <div class="plan">
     {#each changes as change, i (i)}
-        {@const action = ACTIONS[change.action]}
-        {@const url = href(change)}
+        {const action = $derived(ACTIONS[change.action])}
+        {const url = $derived(href(change))}
         <div class="change-row">
             <div class="action-slot">
                 <Badge color={action.color}> {action.label} </Badge>
             </div>
             <Badge color="secondary"> {change.kind} </Badge>
             {#if url}
-                <a href={url} use:link><strong>{change.name}</strong></a>
+                <a href={url} {@attach link}><strong>{change.name}</strong></a>
             {:else}
                 <strong>{change.name}</strong>
             {/if}

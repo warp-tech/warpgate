@@ -5,7 +5,7 @@
         bestDurationUnit,
         DURATION_UNITS,
         formatDurationAsHumantime,
-        humantimeDuration,
+        parseHumantimeDuration,
     } from './duration'
 
     type Props = {
@@ -47,6 +47,17 @@
             onChange(Math.round(count * selectedUnit.seconds))
         }
     }
+
+    const text = $derived(
+        seconds != null ? formatDurationAsHumantime(seconds) : '',
+    )
+
+    function commitText(input: HTMLInputElement) {
+        onChange(parseHumantimeDuration(input.value))
+        // The owner may reject the change, which leaves `text` as it was and the
+        // typed value in the field.
+        input.value = text
+    }
 </script>
 
 {#if unit}
@@ -87,7 +98,8 @@
             placeholder={placeholderSeconds != null
                 ? formatDurationAsHumantime(placeholderSeconds)
                 : 'e.g. 1h 30m'}
-            use:humantimeDuration={{ seconds, onChange }}
+            value={text}
+            onchange={e => commitText(e.currentTarget)}
         >
     </FormGroup>
 {/if}

@@ -8,8 +8,8 @@
         type LoadOptions,
         type PaginatedResponse,
     } from 'common/ItemList.svelte'
+    import { link } from 'common/link'
     import { from, map, type Observable } from 'rxjs'
-    import { link } from 'svelte-spa-router'
 
     interface LdapServer {
         id: string
@@ -41,10 +41,12 @@
     <div class="page-summary-bar">
         <h1>LDAP servers</h1>
         <a
-            class="btn btn-primary ms-auto"
+            class={[
+                'btn btn-primary ms-auto',
+                { disabled: !$adminPermissions.configEdit },
+            ]}
             href="/config/ldap-servers/create"
-            class:disabled={!$adminPermissions.configEdit}
-            use:link
+            {@attach link}
         >
             Add LDAP Server
         </a>
@@ -71,7 +73,7 @@
                 <a
                     class="list-group-item list-group-item-action"
                     href="/config/ldap-servers/{server.id}"
-                    use:link
+                    {@attach link}
                 >
                     <strong class="me-auto">
                         {server.name}

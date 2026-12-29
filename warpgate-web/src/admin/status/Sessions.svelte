@@ -11,6 +11,7 @@
         type PaginatedResponse,
     } from 'common/ItemList.svelte'
     import ListOverflowMenu from 'common/ListOverflowMenu.svelte'
+    import { link } from 'common/link'
     import OnboardingHint from 'common/OnboardingHint.svelte'
     import RelativeDate from 'common/RelativeDate.svelte'
     import { formatDistance } from 'date-fns'
@@ -26,7 +27,6 @@
     } from 'rxjs'
     import { onDestroy } from 'svelte'
     import Fa from 'svelte-fa'
-    import { link } from 'svelte-spa-router'
     import PermissionGate from '../lib/PermissionGate.svelte'
     import { adminPermissions } from '../lib/store'
 
@@ -130,7 +130,7 @@
 </script>
 
 {#snippet iconCell(session: UserSessionSnapshot)}
-    <div class="icon" class:text-success={!session.ended}>
+    <div class={['icon', { 'text-success': !session.ended }]}>
         {#if !session.ended}
             <Fa icon={iconActive} fw />
         {/if}
@@ -230,7 +230,7 @@
             <a
                 class="list-group-item list-group-item-action"
                 href="/status/sessions/{session.id}"
-                use:link
+                {@attach link}
             >
                 {@render cells(session)}
             </a>

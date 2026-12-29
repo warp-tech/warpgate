@@ -309,9 +309,14 @@
                         <input
                             type="text"
                             bind:value={description}
-                            class="form-control"
-                            class:is-invalid={descriptionMissing &&
-                                descriptionTouched}
+                            class={[
+                                'form-control',
+                                {
+                                    'is-invalid':
+                                        descriptionMissing &&
+                                        descriptionTouched,
+                                },
+                            ]}
                             placeholder="Why do you need access?"
                             maxlength="2000"
                             onblur={() => (descriptionTouched = true)}
@@ -327,8 +332,10 @@
                         <input
                             type="text"
                             bind:value={durationText}
-                            class="form-control"
-                            class:is-invalid={!!durationError}
+                            class={[
+                                'form-control',
+                                { 'is-invalid': !!durationError },
+                            ]}
                             placeholder="e.g. 8h, 30m, 1d"
                             oninput={() => (durationTouched = true)}
                         >
@@ -431,8 +438,9 @@
         {#if tickets.length}
             <div class="list-group list-group-flush">
                 {#each tickets as ticket (ticket.id)}
-                    {@const expired =
-                        ticket.expiry != null && ticket.expiry.getTime() <= now}
+                    {const expired = $derived(
+                        ticket.expiry != null && ticket.expiry.getTime() <= now,
+                    )}
                     <div class="list-group-item gap-3">
                         <Fa icon={faTicket} fw class="text-success" />
                         <div class="me-auto">

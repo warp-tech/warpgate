@@ -55,14 +55,13 @@
 {/snippet}
 
 {#if variants}
-    {@const variant = variants[selected]}
+    {const variant = $derived(variants[selected])}
     <ul class="nav nav-pills mb-2">
         {#each variants as option, i (i)}
             <li class="nav-item">
                 <button
                     type="button"
-                    class="nav-link py-1"
-                    class:active={i === selected}
+                    class={['nav-link py-1', { active: i === selected }]}
                     onclick={() => (selected = i)}
                 >
                     {variantLabel(option, root)}
@@ -82,9 +81,9 @@
     {/if}
 {:else if properties.length}
     {#each properties as [name, property] (name)}
-        {@const child = resolve(property, root)}
-        {@const expandable = hasChildren(child, root)}
-        {@const open = expandable && isOpen(name)}
+        {const child = $derived(resolve(property, root))}
+        {const expandable = $derived(hasChildren(child, root))}
+        {const open = $derived(expandable && isOpen(name))}
         <div class="py-1">
             <div class="d-flex align-items-baseline flex-wrap column-gap-2">
                 {#if expandable}

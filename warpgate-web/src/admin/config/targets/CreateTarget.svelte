@@ -168,7 +168,7 @@
 
         <div class="narrow-page">
             <Form
-                on:submit={e => {
+                onsubmit={e => {
                     create()
                     e.preventDefault()
                 }}

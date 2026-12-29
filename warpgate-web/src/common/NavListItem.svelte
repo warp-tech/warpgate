@@ -1,8 +1,9 @@
 <script lang="ts">
     import { faArrowRight } from '@fortawesome/free-solid-svg-icons'
+    import { link } from 'common/link'
     import type { Snippet } from 'svelte'
     import Fa from 'svelte-fa'
-    import { link, router } from 'svelte-spa-router'
+    import { router } from 'svelte-spa-router'
     import { classnames } from './helpers'
 
     interface Props {
@@ -38,7 +39,7 @@
     )
 </script>
 
-<a class={classes} {href} use:link>
+<a class={classes} {href} {@attach link}>
     <div class="text">
         <div class="title">
             {#if titleSnippet}

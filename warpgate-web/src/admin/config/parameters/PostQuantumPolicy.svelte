@@ -7,9 +7,9 @@
     } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
     import { withMember } from 'common/helpers'
+    import { link } from 'common/link'
     import { TARGET_KIND_LABELS } from 'common/targetKinds'
     import { untrack } from 'svelte'
-    import { link } from 'svelte-spa-router'
 
     interface Props {
         clients: Protocol[]
@@ -98,9 +98,11 @@
     </thead>
     <tbody>
         {#each PROTOCOLS as protocol (protocol)}
-            {@const label = TARGET_KIND_LABELS[protocol]}
-            {@const target = targetProtocol(protocol)}
-            {@const lockOut = protocol === Protocol.Http && httpClientsLockOut}
+            {const label = $derived(TARGET_KIND_LABELS[protocol])}
+            {const target = $derived(targetProtocol(protocol))}
+            {const lockOut = $derived(
+                protocol === Protocol.Http && httpClientsLockOut,
+            )}
             <tr>
                 <th scope="row" class="fw-normal pe-5">{label}</th>
                 <td class="pe-5">
@@ -160,7 +162,7 @@
     <HelpText>
         SSH clients are not offered the post-quantum host key, so they still
         verify Warpgate by a classical signature. It is switched on under
-        <a href="/config/parameters/ssh" use:link>SSH</a>
+        <a href="/config/parameters/ssh" {@attach link}>SSH</a>
         &gt; Host keys.
     </HelpText>
 {/if}
@@ -169,8 +171,7 @@
         {#if connection}
             This connection:
             <span
-                class:text-success={connection.postQuantum}
-                class:text-danger={!connection.postQuantum}
+                class={connection.postQuantum ? 'text-success' : 'text-danger'}
             >
                 {connection.tlsVersion}
                 {#if connection.keyExchange}

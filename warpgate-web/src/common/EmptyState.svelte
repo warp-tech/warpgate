@@ -1,6 +1,5 @@
 <script lang="ts">
-    export let title: string
-    export let hint = ''
+    let { title, hint = '' }: { title: string; hint?: string } = $props()
 </script>
 
 <div class="empty-state">
