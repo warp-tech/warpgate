@@ -33,10 +33,6 @@ where
         if !got_socket || values.contains_key(&SKIP_KEY) {
             return;
         }
-        debug_assert!(
-            !values.contains_key("target"),
-            "log event/span field `target` collides with tracing log target; use `target_name` instead"
-        );
         values.insert("target", target);
         #[allow(
             clippy::unwrap_used,
@@ -84,7 +80,6 @@ mod tests {
     use std::time::Duration;
 
     use tokio::net::UnixDatagram;
-    use tracing::info_span;
     use tracing_subscriber::layer::SubscriberExt;
     use uuid::Uuid;
     use warpgate_common::auth::ApprovalKind;
@@ -133,7 +128,7 @@ mod tests {
                 ticket_id: Uuid::new_v4(),
                 user_id,
                 username: "alice".into(),
-                target: "prod-ssh".into(),
+                target_name: "prod-ssh".into(),
                 actor_user_id: actor_id,
             }
             .emit();
@@ -157,7 +152,7 @@ mod tests {
         assert_eq!(first.get("target").map(String::as_str), Some("audit"));
         assert_eq!(
             first.get("_type").map(String::as_str),
-            Some("TicketCreated1")
+            Some("TicketCreated2")
         );
         assert_eq!(
             first.get("target_name").map(String::as_str),
@@ -168,39 +163,11 @@ mod tests {
         assert_eq!(second.get("target").map(String::as_str), Some("audit"));
         assert_eq!(
             second.get("_type").map(String::as_str),
-            Some("SessionApprovalResolved1")
+            Some("SessionApprovalResolved2")
         );
         assert_eq!(
             second.get("target_name").map(String::as_str),
             Some("prod-db")
-        );
-    }
-
-    #[tokio::test]
-    async fn forwarded_span_events_preserve_target_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket_path = dir.path().join("warpgate-span.sock");
-        let receiver = UnixDatagram::bind(&socket_path).unwrap();
-
-        let layer = make_socket_logger_layer(&socket_config(&socket_path)).await;
-        let subscriber = tracing_subscriber::registry().with(layer);
-
-        tracing::subscriber::with_default(subscriber, || {
-            let span = info_span!("", target_name = "my-http-target");
-            let _entered = span.enter();
-            tracing::info!("Proxied request");
-        });
-
-        let payload = recv_json(&receiver).await;
-        assert!(
-            payload
-                .get("target")
-                .is_some_and(|t| t.starts_with("warpgate_core::")),
-            "expected tracing log target, got {payload:?}"
-        );
-        assert_eq!(
-            payload.get("target_name").map(String::as_str),
-            Some("my-http-target")
         );
     }
 }

@@ -55,11 +55,11 @@ class Test:
                 if (entry.values or {}).get("target_name") == target.name
             ]
         events = {e.get("_type") for e in entries}
-        assert "SessionApprovalRequested1" in events
-        assert "SessionApprovalResolved1" in events
+        assert "SessionApprovalRequested2" in events
+        assert "SessionApprovalResolved2" in events
 
         # The resolution records who decided and what they decided.
-        resolved = next(e for e in entries if e.get("_type") == "SessionApprovalResolved1")
+        resolved = next(e for e in entries if e.get("_type") == "SessionApprovalResolved2")
         assert resolved["approved"] == "true"
         assert resolved["resolved_by"]
 

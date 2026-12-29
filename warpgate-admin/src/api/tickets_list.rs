@@ -186,7 +186,7 @@ impl Api {
             ticket_id: ticket.id,
             user_id: user.id,
             username: user.username.clone(),
-            target: target.name.clone(),
+            target_name: target.name.clone(),
             actor_user_id: admin.auth.user_id(),
         }
         .emit();

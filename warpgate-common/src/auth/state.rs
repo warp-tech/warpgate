@@ -484,7 +484,7 @@ impl AuthState {
     pub fn emit_web_approval_bypassed_event(&self) {
         info!(
             target: "audit",
-            _type = "WebApprovalBypassed1",
+            _type = "WebApprovalBypassed2",
             session = %self.session_id,
             client_ip = %self.client_ip_for_logging(),
             user_id = %self.user_info.id,

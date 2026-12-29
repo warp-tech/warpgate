@@ -1286,7 +1286,7 @@ async fn a_decision_is_audited_with_nobody_waiting() {
     // audit, so a straggling second click must not log a second time.
     assert!(!approve(&db, session_id, "a-target").await);
 
-    let resolved = audited_for(session_id, "SessionApprovalResolved1");
+    let resolved = audited_for(session_id, "SessionApprovalResolved2");
 
     assert_eq!(
         resolved.len(),
@@ -1909,7 +1909,7 @@ mod polled_gate {
             "a repeat poll must not reset the question's clock",
         );
         assert_eq!(
-            audited_for(session_id, "SessionApprovalRequested1").len(),
+            audited_for(session_id, "SessionApprovalRequested2").len(),
             1,
             "one asking, one announcement",
         );
@@ -2005,12 +2005,12 @@ mod polled_gate {
             "the expired question must have been asked afresh",
         );
         assert_eq!(
-            audited_for(session_id, "SessionApprovalTimedOut1").len(),
+            audited_for(session_id, "SessionApprovalTimedOut2").len(),
             1,
             "the expiry itself must reach the audit trail",
         );
         assert_eq!(
-            audited_for(session_id, "SessionApprovalRequested1").len(),
+            audited_for(session_id, "SessionApprovalRequested2").len(),
             2,
             "two askings, two announcements",
         );
@@ -2018,7 +2018,7 @@ mod polled_gate {
 
     /// A standing decision is reused, not re-asked — and *announcing* nothing
     /// is part of that: a gate that finds the answer already on the row must
-    /// not put a `SessionApprovalRequested1` in the audit trail or ping the
+    /// not put a `SessionApprovalRequested2` in the audit trail or ping the
     /// inbox for a question nobody is being asked.
     #[tokio::test]
     async fn a_standing_decision_is_reused_without_announcing() {
@@ -2056,7 +2056,7 @@ mod polled_gate {
         assert!(matches!(outcome, GateOutcome::Approved(_)));
 
         assert_eq!(
-            audited_for(session_id, "SessionApprovalRequested1").len(),
+            audited_for(session_id, "SessionApprovalRequested2").len(),
             1,
             "only the original asking may announce",
         );
