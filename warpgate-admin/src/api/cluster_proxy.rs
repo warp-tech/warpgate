@@ -324,9 +324,8 @@ fn should_forward(name: &HeaderName) -> bool {
         && name != COOKIE
 }
 
-/// Response headers passed back to the client from a cluster hop. A peer that
-/// did not get the client's cookie answers with its own session, so its
-/// `Set-Cookie` would replace the client's session cookie and log them out.
+/// Without the client's cookie, a peer's `Set-Cookie` belongs to a different
+/// session. Returning it would replace the client's session cookie
 fn should_return(name: &HeaderName, cookie_forwarded: bool) -> bool {
     should_forward(name) && (cookie_forwarded || name != SET_COOKIE)
 }
@@ -366,6 +365,7 @@ impl ReparseForwardedResponse for Response {
 
 #[cfg(test)]
 mod tests {
+    use poem::http::header::{CONTENT_TYPE, SET_COOKIE};
     use uuid::Uuid;
     use warpgate_common::UserId;
     use warpgate_common_http::auth::SessionAuthorization;
@@ -402,8 +402,6 @@ mod tests {
 
     #[test]
     fn peer_set_cookie_is_only_returned_when_the_cookie_was_forwarded() {
-        use poem::http::header::{CONTENT_TYPE, SET_COOKIE};
-
         assert!(!should_return(&SET_COOKIE, false));
         assert!(should_return(&SET_COOKIE, true));
         assert!(should_return(&CONTENT_TYPE, false));
