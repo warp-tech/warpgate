@@ -9,8 +9,8 @@ use rsasl::prelude::{Mechname, SASLClient};
 use tokio::net::TcpStream;
 use tracing::{debug, info, warn};
 use warpgate_common::{SecretResolver, TargetPostgresOptions, WarpgateError};
-use warpgate_core::AdmittedTarget;
-use warpgate_tls::{ClientTlsStream, TlsMode, configure_tls_connector};
+use warpgate_core::{AdmittedTarget, DATABASE_TARGET_CONNECT_TIMEOUT};
+use warpgate_tls::{ClientTlsStream, TlsCryptoLevel, TlsMode};
 
 use crate::error::PostgresError;
 use crate::stream::{PgWireGenericBackendMessage, PostgresEncode, PostgresStream};
@@ -52,14 +52,25 @@ impl Write for SaslBufferWriter<'_> {
 }
 
 impl PostgresClient {
-    pub const fn protocol_version(&self) -> ProtocolVersion {
-        self.decode_context.protocol_version
-    }
-
     pub async fn connect(
         admitted: AdmittedTarget<TargetPostgresOptions>,
         options: ConnectionOptions,
         secrets: &dyn SecretResolver,
+        aws_crypto_level: TlsCryptoLevel,
+    ) -> Result<Self, PostgresError> {
+        tokio::time::timeout(
+            DATABASE_TARGET_CONNECT_TIMEOUT,
+            Self::connect_unbounded(admitted, options, secrets, aws_crypto_level),
+        )
+        .await
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
+    }
+
+    async fn connect_unbounded(
+        admitted: AdmittedTarget<TargetPostgresOptions>,
+        options: ConnectionOptions,
+        secrets: &dyn SecretResolver,
+        aws_crypto_level: TlsCryptoLevel,
     ) -> Result<Self, PostgresError> {
         let target = admitted.specific_target().options().clone();
         let stream = TcpStream::connect((target.host.clone(), target.port)).await?;
@@ -94,12 +105,7 @@ impl PostgresClient {
             }
 
             if response == pgwire::messages::response::SslResponse::Accept {
-                let accept_invalid_certs = !target.tls.verify;
-                let accept_invalid_hostname = false; // ca + hostname verification
-                let client_config = Arc::new(
-                    configure_tls_connector(accept_invalid_certs, accept_invalid_hostname, None)
-                        .await?,
-                );
+                let client_config = Arc::new(target.tls.client_config()?);
 
                 stream = stream
                     .upgrade((
@@ -135,9 +141,14 @@ impl PostgresClient {
                 .expose_secret()
                 .clone(),
             warpgate_common::DatabaseTargetAuth::IamRole(_) => {
-                warpgate_aws::generate_rds_auth_token(&target.host, target.port, &target.username)
-                    .await
-                    .map_err(WarpgateError::Aws)?
+                warpgate_aws::generate_rds_auth_token(
+                    &target.host,
+                    target.port,
+                    &target.username,
+                    aws_crypto_level,
+                )
+                .await
+                .map_err(|e| WarpgateError::Aws(e.into()))?
             }
         };
 
@@ -162,6 +173,12 @@ impl PostgresClient {
                     pgwire::messages::startup::Authentication::Ok => {
                         info!("Authenticated at target");
                         break;
+                    }
+                    pgwire::messages::startup::Authentication::CleartextPassword
+                    | pgwire::messages::startup::Authentication::MD5Password(_)
+                        if !stream.is_tls() && target.tls.mode != TlsMode::Disabled =>
+                    {
+                        return Err(PostgresError::PasswordAuthWithoutTls);
                     }
                     pgwire::messages::startup::Authentication::CleartextPassword => {
                         let password_message =
@@ -299,5 +316,33 @@ impl PostgresClient {
         self.stream.push(message)?;
         self.stream.flush().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PLAIN would hand the target the password itself, on whatever
+    /// transport the target negotiated.
+    #[test]
+    fn sasl_never_selects_a_password_revealing_mechanism() {
+        let client = || {
+            SASLClient::new(
+                SASLConfig::with_credentials(None, "user".into(), "password".into()).unwrap(),
+            )
+        };
+        assert!(
+            client()
+                .start_suggested(&[Mechname::parse(b"PLAIN").unwrap()])
+                .is_err()
+        );
+        let session = client()
+            .start_suggested(&[
+                Mechname::parse(b"PLAIN").unwrap(),
+                Mechname::parse(b"SCRAM-SHA-256").unwrap(),
+            ])
+            .unwrap();
+        assert_eq!(session.get_mechname().as_str(), "SCRAM-SHA-256");
     }
 }

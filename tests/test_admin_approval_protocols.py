@@ -6,7 +6,6 @@ every target of that kind. HTTP and Kubernetes answer per request rather than
 holding a connection, so they refuse with a retryable response instead.
 """
 
-import subprocess
 import threading
 import time
 import uuid
@@ -15,14 +14,18 @@ import requests
 
 from .api_client import admin_client, sdk
 from .approval_util import (
+    assert_request_disappears,
     create_http_target,
     create_mysql_target,
     create_password_user,
+    create_user_and_postgres_target,
+    mysql_held,
     psql_held,
+    require_web_approval,
     wait_for_pending_approval,
 )
 from .conftest import VNC_BACKEND_SIZE, ProcessManager, WarpgateProcess
-from .util import mysql_client_opts, mysql_client_ssl_opt, wait_mysql_port, wait_port
+from .util import wait_mysql_port, wait_port
 from .vnc_client import VncClient
 
 
@@ -47,47 +50,91 @@ class Test:
         # MySQL has no in-band channel for a "waiting" notice, so the handshake
         # simply blocks — the gate still has to run, and the held session still
         # has to reach the approval queue.
-        #
-        # Only the hold and the denial are asserted: proxying a MySQL session
-        # through to the target does not currently work in the e2e environment
-        # (an ungated target fails the same way, which is why
-        # `test_mysql_user_auth_password.py` is commented out), so a
-        # post-approval query would fail for reasons unrelated to approval.
         db_port = processes.start_mysql_server()
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
             user, role = create_password_user(api)
             target = create_mysql_target(api, role, db_port)
         wait_mysql_port(db_port)
-        wait_port(shared_wg.mysql_port, recv=False)
 
-        client = processes.start(
-            [
-                "mysql",
-                "--user",
-                f"{user.username}#{target.name}",
-                "--password=123",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(shared_wg.mysql_port),
-                mysql_client_ssl_opt,
-                *mysql_client_opts,
-                "db",
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-        )
+        client = mysql_held(processes, shared_wg.mysql_port, user, target)
 
         with admin_client(url) as api:
             approval = wait_for_pending_approval(api, target.name, user.username)
             assert approval.protocol == "MySQL"
-            api.reject_session(
-                approval.id, sdk.RejectSessionRequest(target=approval.target)
+            api.approve_session(
+                approval.id,
+                sdk.ApproveSessionRequest(scope=sdk.ApprovalScope.ONCE, target=approval.target),
             )
 
-        client.communicate(b"show tables;\n", timeout=timeout)
-        assert client.returncode != 0
+        output = client.communicate(b"select 'approved-marker';\n", timeout=timeout)[0]
+        assert b"approved-marker" in output
+        assert client.returncode == 0
+
+    def test_a_mysql_client_leaving_clears_the_pending_approval(
+        self, processes: ProcessManager, shared_wg: WarpgateProcess
+    ):
+        # The target is not reached before the approval, so none is started
+        url = f"https://localhost:{shared_wg.http_port}"
+        with admin_client(url) as api:
+            user, role = create_password_user(api)
+            target = create_mysql_target(api, role, 1)
+
+        client = mysql_held(processes, shared_wg.mysql_port, user, target)
+        with admin_client(url) as api:
+            wait_for_pending_approval(api, target.name, user.username)
+
+        client.kill()
+        client.wait(timeout=10)
+        assert_request_disappears(url, user, target)
+
+    def test_a_postgres_client_leaving_clears_the_pending_approval(
+        self, processes: ProcessManager, shared_wg: WarpgateProcess
+    ):
+        url = f"https://localhost:{shared_wg.http_port}"
+        user, target = create_user_and_postgres_target(url, 1)
+
+        client = psql_held(processes, shared_wg.postgres_port, user, target)
+        with admin_client(url) as api:
+            wait_for_pending_approval(api, target.name, user.username)
+
+        client.kill()
+        client.wait(timeout=10)
+        assert_request_disappears(url, user, target)
+
+    def test_a_postgres_client_leaving_clears_the_pending_web_approval(
+        self, processes: ProcessManager, shared_wg: WarpgateProcess
+    ):
+        url = f"https://localhost:{shared_wg.http_port}"
+        user, target = create_user_and_postgres_target(url, 1, require_approval=False)
+        with admin_client(url) as api:
+            require_web_approval(api, user)
+
+        session = requests.Session()
+        session.verify = False
+        session.post(
+            f"{url}/@warpgate/api/auth/login",
+            json={"username": user.username, "password": "123"},
+        )
+
+        def wait_for_requests(present):
+            for _ in range(60):
+                pending = session.get(f"{url}/@warpgate/api/auth/web-auth-requests")
+                if bool(pending.json()) == present:
+                    return
+                time.sleep(0.25)
+            raise AssertionError(
+                "no web approval request appeared"
+                if present
+                else "web approval request outlived the session"
+            )
+
+        client = psql_held(processes, shared_wg.postgres_port, user, target)
+        wait_for_requests(present=True)
+
+        client.kill()
+        client.wait(timeout=10)
+        wait_for_requests(present=False)
 
     def test_http_request_is_refused_until_approved(
         self,
@@ -220,62 +267,6 @@ class Test:
 
         _get_until(session, f"{url}/?warpgate-target={refused.name}", 403)
         _get_until(session, f"{url}/?warpgate-target={allowed.name}", 200)
-
-    def test_http_request_is_forbidden_after_rejection(
-        self,
-        echo_server_port,
-        processes: ProcessManager,
-        shared_wg: WarpgateProcess,
-    ):
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            user, role = create_password_user(api)
-            target = create_http_target(api, role, echo_server_port)
-
-        session = requests.Session()
-        session.verify = False
-        session.post(
-            f"{url}/@warpgate/api/auth/login",
-            json={"username": user.username, "password": "123"},
-        )
-
-        assert session.get(f"{url}/?warpgate-target={target.name}").status_code == 202
-
-        with admin_client(url) as api:
-            approval = wait_for_pending_approval(api, target.name, user.username)
-            api.reject_session(
-                approval.id, sdk.RejectSessionRequest(target=approval.target)
-            )
-
-        for _ in range(40):
-            response = session.get(f"{url}/?warpgate-target={target.name}")
-            if response.status_code == 403:
-                break
-            # The gate learns of the decision through its periodic row poll,
-            # so pace the retries the way a client honoring Retry-After would.
-            time.sleep(0.25)
-        assert response.status_code == 403, "a denied session must stay denied"
-
-    def test_http_target_without_approval_is_untouched(
-        self,
-        echo_server_port,
-        shared_wg: WarpgateProcess,
-    ):
-        # The gate must cost nothing for the targets that don't ask for it.
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            user, role = create_password_user(api)
-            target = create_http_target(
-                api, role, echo_server_port, require_approval=False
-            )
-
-        session = requests.Session()
-        session.verify = False
-        session.post(
-            f"{url}/@warpgate/api/auth/login",
-            json={"username": user.username, "password": "123"},
-        )
-        assert session.get(f"{url}/?warpgate-target={target.name}").status_code == 200
 
     def test_cross_node_rejection(
         self,

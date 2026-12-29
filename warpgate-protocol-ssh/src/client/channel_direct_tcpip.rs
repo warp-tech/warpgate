@@ -71,12 +71,10 @@ impl DirectTCPIPChannel {
                             )).await.map_err(|_| SshClientError::MpscError)?;
                         }
                         Some(russh::ChannelMsg::Close) | None => break,
-                        Some(russh::ChannelMsg::Success) => {
-                            self.events_tx.send(RCEvent::Success(self.channel_id)).await.map_err(|_| SshClientError::MpscError)?;
-                        },
                         Some(russh::ChannelMsg::Eof) => {
                             self.events_tx.send(RCEvent::Eof(self.channel_id)).await.map_err(|_| SshClientError::MpscError)?;
                         }
+                        Some(russh::ChannelMsg::WindowAdjusted { .. }) => { }
                         Some(operation) => {
                             warn!(client_channel=%self.channel_id, ?operation, session=%self.session_id, "unexpected client_channel operation");
                         }

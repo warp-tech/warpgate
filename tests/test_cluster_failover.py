@@ -112,7 +112,7 @@ class Test:
         # Two nodes on one database. A owns a live session; when A crashes
         # without a chance to deregister, B's reaper must mark A's sessions
         # ended and drop A's node row.
-        node_a = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        node_a = processes.start_wg()
         wait_port(node_a.http_port, recv=False)
         node_b = processes.start_wg(share_with=node_a)
         wait_port(node_b.http_port, recv=False)
@@ -178,7 +178,7 @@ class Test:
         # A cross-node recording read must fail with a gateway error, not hang
         # or wrongly succeed, once the owning node is unreachable but still
         # registered (before the reaper runs).
-        node_a = processes.start_wg(config_patch={"recordings": {"enable": True}})
+        node_a = processes.start_wg()
         wait_port(node_a.http_port, recv=False)
         node_b = processes.start_wg(share_with=node_a)
         wait_port(node_b.http_port, recv=False)

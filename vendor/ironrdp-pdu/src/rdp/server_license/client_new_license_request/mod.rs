@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests;
 
+use core::fmt;
 use std::io;
 
 use bitflags::bitflags;
@@ -8,11 +9,12 @@ use ironrdp_core::{
     Decode as _, DecodeResult, Encode as _, EncodeResult, ReadCursor, WriteCursor, ensure_size, invalid_field_err,
 };
 use md5::Digest as _;
+use sha1::Digest as _;
 
 use super::{
     BasicSecurityHeader, BasicSecurityHeaderFlags, BlobHeader, BlobType, KEY_EXCHANGE_ALGORITHM_RSA,
     LicenseEncryptionData, LicenseHeader, PREAMBLE_SIZE, PreambleFlags, PreambleType, PreambleVersion,
-    RANDOM_NUMBER_SIZE, ServerLicenseError, ServerLicenseRequest, UTF8_NULL_TERMINATOR_SIZE,
+    RANDOM_NUMBER_SIZE, ServerLicenseError, ServerLicenseRequest, UTF8_NULL_TERMINATOR_SIZE, Withheld,
 };
 use crate::crypto::rsa::encrypt_with_public_key;
 use crate::utils::{self, CharacterSet};
@@ -44,13 +46,17 @@ bitflags! {
 /// [2.2.2.2] Client New License Request (CLIENT_NEW_LICENSE_REQUEST)
 ///
 /// [2.2.2.2]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpele/c57e4890-9049-421e-9fe8-9a6f9519675a
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct ClientNewLicenseRequest {
     pub license_header: LicenseHeader,
+    /// INVARIANT: `Debug` output withholds this field.
     pub client_random: Vec<u8>,
+    /// INVARIANT: `Debug` output withholds this field.
     pub encrypted_premaster_secret: Vec<u8>,
+    /// INVARIANT: `Debug` output withholds this field.
     pub client_username: String,
+    /// INVARIANT: `Debug` output withholds this field.
     pub client_machine_name: String,
 }
 
@@ -161,13 +167,13 @@ impl ClientNewLicenseRequest {
 
     pub fn decode(license_header: LicenseHeader, src: &mut ReadCursor<'_>) -> DecodeResult<Self> {
         if license_header.preamble_message_type != PreambleType::NewLicenseRequest {
-            return Err(invalid_field_err!("preambleMessageType", "unexpected preamble type"));
+            return Err(invalid_field_err!("preambleMessageType", "unexpected preamble type", in: src));
         }
 
         ensure_size!(in: src, size: LICENSE_REQUEST_STATIC_FIELDS_SIZE + RANDOM_NUMBER_SIZE);
         let key_exchange_algorithm = src.read_u32();
         if key_exchange_algorithm != KEY_EXCHANGE_ALGORITHM_RSA {
-            return Err(invalid_field_err!("keyExchangeAlgo", "invalid key exchange algorithm"));
+            return Err(invalid_field_err!("keyExchangeAlgo", "invalid key exchange algorithm", in: src));
         }
 
         let _platform_id = src.read_u32();
@@ -175,14 +181,14 @@ impl ClientNewLicenseRequest {
 
         let premaster_secret_blob_header = BlobHeader::decode(src)?;
         if premaster_secret_blob_header.blob_type != BlobType::RANDOM {
-            return Err(invalid_field_err!("blobType", "invalid blob type"));
+            return Err(invalid_field_err!("blobType", "invalid blob type", in: src));
         }
         ensure_size!(in: src, size: premaster_secret_blob_header.length);
         let encrypted_premaster_secret = src.read_slice(premaster_secret_blob_header.length).into();
 
         let username_blob_header = BlobHeader::decode(src)?;
         if username_blob_header.blob_type != BlobType::CLIENT_USER_NAME {
-            return Err(invalid_field_err!("blobType", "invalid blob type"));
+            return Err(invalid_field_err!("blobType", "invalid blob type", in: src));
         }
         ensure_size!(in: src, size: username_blob_header.length);
         let client_username =
@@ -190,7 +196,7 @@ impl ClientNewLicenseRequest {
 
         let machine_name_blob = BlobHeader::decode(src)?;
         if machine_name_blob.blob_type != BlobType::CLIENT_MACHINE_NAME_BLOB {
-            return Err(invalid_field_err!("blobType", "invalid blob type"));
+            return Err(invalid_field_err!("blobType", "invalid blob type", in: src));
         }
         ensure_size!(in: src, size: machine_name_blob.length);
         let client_machine_name =
@@ -250,4 +256,19 @@ pub(crate) fn compute_session_key_blob(master_secret: &[u8], client_random: &[u8
         salted_hash(master_secret, server_random, client_random, b"CCC"),
     ]
     .concat()
+}
+
+impl fmt::Debug for ClientNewLicenseRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientNewLicenseRequest")
+            .field("license_header", &self.license_header)
+            .field("client_random", &Withheld(&self.client_random))
+            .field(
+                "encrypted_premaster_secret",
+                &Withheld(&self.encrypted_premaster_secret),
+            )
+            .field("client_username", &Withheld(self.client_username.as_bytes()))
+            .field("client_machine_name", &Withheld(self.client_machine_name.as_bytes()))
+            .finish()
+    }
 }

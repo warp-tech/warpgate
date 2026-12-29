@@ -5,6 +5,7 @@ use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::{DecodeContext, PgWireBackendMessage, PgWireFrontendMessage};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing::trace;
+use warpgate_common::helpers::net::recv_waiting_for_connection_close;
 use warpgate_tls::{MaybeTlsStream, MaybeTlsStreamError, UpgradableStream};
 
 #[derive(thiserror::Error, Debug)]
@@ -128,6 +129,11 @@ where
         Ok(())
     }
 
+    /// See [`recv_waiting_for_connection_close`]
+    pub(crate) async fn closed(&mut self) -> std::io::Error {
+        recv_waiting_for_connection_close(&mut self.stream, &mut self.inbound_buffer).await
+    }
+
     pub async fn flush(&mut self) -> std::io::Result<()> {
         self.stream.write_all(&self.outbound_buffer[..]).await?;
         self.outbound_buffer = BytesMut::new();
@@ -162,5 +168,9 @@ where
         let leftover = std::mem::take(&mut self.inbound_buffer).freeze();
         self.stream = self.stream.upgrade(config, leftover).await?;
         Ok(self)
+    }
+
+    pub(crate) const fn is_tls(&self) -> bool {
+        self.stream.is_tls()
     }
 }

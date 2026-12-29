@@ -11,7 +11,8 @@ use warpgate_db_entities::Parameters;
 use warpgate_db_entities::Parameters::SshHostKeyVerificationMode;
 use warpgate_db_entities::Target::TargetKind;
 use warpgate_protocol_ssh::{
-    RCEvent, RCState, RemoteClient, RemoteClientHandles, SshClientError, resolve_approved_ssh_chain,
+    RCEvent, RCState, RemoteClientHandles, SshClientError, SshTargetClient,
+    resolve_approved_ssh_chain,
 };
 use warpgate_web_clients_common::{
     ClientManager, LiveSessionPhase, register_provisional_web_client_session,
@@ -64,7 +65,7 @@ impl WebSshClientManager {
             event_rx,
             command_tx,
             abort_tx,
-        } = RemoteClient::create(session_id, services.clone())?;
+        } = SshTargetClient::create(session_id, services.clone())?;
 
         let session = Arc::new(WebSshSession::new(
             session_id,
@@ -154,10 +155,11 @@ async fn relay_events(
                 session.set_phase(LiveSessionPhase::Connected).await;
             }
             RCEvent::Output(channel_id, data) => {
-                session.on_output(channel_id, &data).await;
-                session
-                    .push(ServerMessage::Output { channel_id, data })
-                    .await;
+                if session.on_output(channel_id, &data).await {
+                    session
+                        .push(ServerMessage::Output { channel_id, data })
+                        .await;
+                }
             }
             RCEvent::Eof(channel_id) => {
                 session.push(ServerMessage::Eof { channel_id }).await;
@@ -167,7 +169,7 @@ async fn relay_events(
                     .push(ServerMessage::ExitStatus { channel_id, code })
                     .await;
             }
-            RCEvent::Close(channel_id) | RCEvent::ChannelFailure(channel_id) => {
+            RCEvent::Close(channel_id) => {
                 session.end_channel(channel_id).await;
                 session
                     .push(ServerMessage::ChannelClosed { channel_id })
@@ -179,7 +181,7 @@ async fn relay_events(
                         message: e.user_facing_reason(),
                     })
                     .await;
-                final_result = Err(e)
+                final_result = Err(e);
             }
             RCEvent::ConnectionError(e) => {
                 session
@@ -187,7 +189,7 @@ async fn relay_events(
                         message: e.user_facing_reason(),
                     })
                     .await;
-                final_result = Err(e.into())
+                final_result = Err(e.into());
             }
             RCEvent::HostKeyReceived(key, host, port) => {
                 debug!(%session_id, "Host key received for {host}:{port}: {}", key.algorithm());

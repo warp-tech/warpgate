@@ -1,24 +1,26 @@
-Fork of `ironrdp-server` 0.13.0.
+Fork of `ironrdp-server` 0.15.0.
 
-## RemoteFX header blocks lost to a buffer retry
+## TLS config picked per client
 
-`RemoteFxHandler` carries the desktop size as an `Option`, and `Some` is what makes
-`RfxEncoder::encode` emit the once-per-connection RFX header blocks (`TS_RFX_SYNC`,
-`TS_RFX_CONTEXT`, `TS_RFX_CHANNELS`, `TS_RFX_CODEC_VERSIONS`). Upstream `take()`s that
-`Option` *inside* the loop that grows the output buffer on `NotEnoughBytes`, so a first
-frame whose encoding overruns the buffer consumes the headers on the attempt that failed
-and re-encodes without them. The buffer is sized from the frame's raw BGRA length, and RFX
-always emits whole 64x64 tiles, so anything tile-padded — a few-pixel rect, or a thin strip
-like a 1px window border — encodes larger than its source and takes that path. The headers
-are never re-armed, so every later frame is rejected (FreeRDP: `rfx_process_message:
-incomplete header blocks processing`) and the viewer stays black for the life of the
-connection while input still works. Which frame arrives first is the target's choice, which
-is why this strikes some deployments and not others; see warp-tech/warpgate#2606.
+`RdpServerSecurity::TlsPerClient` (`RdpServerBuilder::with_tls_config_per_client`) takes a
+`TlsConfigSelector` instead of a `TlsAcceptor` and calls it with each viewer's ClientHello
+to get the config for that handshake, or an error that refuses the viewer. rustls negotiates
+the first key exchange group in the client's order that the server has, so a server that
+prefers a post-quantum group over the client's own order needs a second config and a look at
+the ClientHello before choosing.
 
-`warpgate.patch` reads the size without consuming it and clears it only once a message
-carrying the headers has been built. It also drops a `* 2` from the adjacent buffer-resize
-`debug!`, which reported twice the size actually allocated.
+Otherwise the variant behaves as `Tls`, except that UDP multitransport is not offered: that
+reuses the acceptor's one config for the sideband transport. Not upstream.
 
-`Cargo.toml` additionally sets `[lints.rust] warnings = { level = "allow", priority = 1 }`
-so this vendored path dependency's warnings don't surface in Warpgate's builds. This is not
-in `warpgate.patch` (which is source-only); re-apply it by hand on re-vendor.
+## No reqwest
+
+Upstream hands CredSSP an `ironrdp_tokio::reqwest::ReqwestNetworkClient`, which is what would
+reach a KDC. It passes no Kerberos config, so no KDC request is ever made. `warpgate.patch`
+passes a `NoNetworkClient` that refuses every request, so no HTTP client is built outside
+`warpgate-tls`, and `Cargo.toml` drops the `reqwest` feature of `ironrdp-tokio`. Not upstream.
+
+## Manifest
+
+`Cargo.toml` is the published one plus `warnings = { level = "allow", priority = 1 }` under
+`[lints.rust]`, and `ironrdp-tokio` without its `reqwest` feature. The `tests` directory is
+omitted. None of this is in `warpgate.patch` (source-only).

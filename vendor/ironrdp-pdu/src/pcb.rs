@@ -1,9 +1,10 @@
 //! This module contains the RDP_PRECONNECTION_PDU_V1 and RDP_PRECONNECTION_PDU_V2 structures.
 
 use ironrdp_core::{
-    Decode, DecodeResult, Encode, EncodeResult, ReadCursor, WriteCursor, cast_length, ensure_fixed_part_size,
-    ensure_size, invalid_field_err, invalid_field_err_with_source, read_padding, write_padding,
+    Decode, DecodeOwned as _, DecodeResult, Encode, EncodeResult, ReadCursor, WriteCursor, cast_length,
+    ensure_fixed_part_size, ensure_size, invalid_field_err, read_padding, write_padding,
 };
+use ironrdp_str::prefixed::CchString;
 
 use crate::Pdu;
 
@@ -35,8 +36,13 @@ pub struct PreconnectionBlob {
     /// as simple as a process ID, it is often client-specific or server-specific and
     /// can be obfuscated.
     pub id: u32,
-    /// V2 PCB string
-    pub v2_payload: Option<String>,
+    /// Opaque V2 payload, including any unpaired UTF-16 surrogates.
+    /// A zero character count denotes an absent payload ([MS-RDPEPS 3.1.5.2 Sending the RDP_PRECONNECTION_PDU_V2]).
+    /// Unterminated input is accepted, but sending a present payload always adds a counted terminator.
+    /// A full 65535-unit unterminated array therefore cannot be re-encoded.
+    ///
+    /// [MS-RDPEPS 3.1.5.2 Sending the RDP_PRECONNECTION_PDU_V2]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpeps/
+    pub v2_payload: Option<CchString>,
 }
 
 impl PreconnectionBlob {
@@ -51,6 +57,7 @@ impl<'de> Decode<'de> for PreconnectionBlob {
     fn decode(src: &mut ReadCursor<'de>) -> DecodeResult<Self> {
         ensure_fixed_part_size!(in: src);
 
+        let cb_size_pos = src.pos();
         let pcb_size: usize = cast_length!("cbSize", src.read_u32())?;
 
         if pcb_size < Self::FIXED_PART_SIZE {
@@ -58,6 +65,7 @@ impl<'de> Decode<'de> for PreconnectionBlob {
                 Self::NAME,
                 "cbSize",
                 "advertised size too small for Preconnection PDU V1",
+                Some(cb_size_pos),
             ));
         }
 
@@ -74,38 +82,42 @@ impl<'de> Decode<'de> for PreconnectionBlob {
 
         ensure_size!(in: src, size: remaining_size);
 
-        if remaining_size >= 2 {
-            let cch_pcb = usize::from(src.read_u16());
-            let cb_pcb = cch_pcb * 2;
-
-            if remaining_size - 2 < cb_pcb {
+        let v2_payload = if 2 <= remaining_size {
+            let count = usize::from(src.peek_u16());
+            if remaining_size - 2 < count * 2 {
                 return Err(invalid_field_err(
                     Self::NAME,
                     "cchPCB",
                     "PCB string bigger than advertised size",
+                    Some(src.pos()),
                 ));
             }
 
-            let wsz_pcb_utf16 = src.read_slice(cb_pcb);
-
-            let payload = crate::utf16::read_utf16_string(wsz_pcb_utf16, Some(cch_pcb))
-                .map_err(|e| invalid_field_err_with_source(Self::NAME, "wszPCB", "bad UTF-16 string", e))?;
-
-            let leftover_size = remaining_size - 2 - cb_pcb;
-            src.advance(leftover_size); // Consume (unused) leftover data
-
-            Ok(Self {
-                version,
-                id,
-                v2_payload: Some(payload),
-            })
+            let field = src.read_slice(remaining_size);
+            if count == 0 {
+                None
+            } else {
+                // MS-RDPEPS 2.2.1.2 defines a counted array, so accept peers that omit the
+                // final null while retaining every unit inside the declared count.
+                let content = &field[2..2 + count * 2];
+                if content.ends_with(&[0, 0]) {
+                    Some(CchString::decode_owned(&mut ReadCursor::new(field))?)
+                } else {
+                    Some(CchString::from_utf16le_bytes(content).ok_or_else(|| {
+                        invalid_field_err(Self::NAME, "wszPCB", "incomplete UTF-16 unit", Some(src.pos()))
+                    })?)
+                }
+            }
         } else {
-            Ok(Self {
-                version,
-                id,
-                v2_payload: None,
-            })
-        }
+            src.advance(remaining_size);
+            None
+        };
+
+        Ok(Self {
+            version,
+            id,
+            v2_payload,
+        })
     }
 }
 
@@ -116,6 +128,7 @@ impl Encode for PreconnectionBlob {
                 Self::NAME,
                 "version",
                 "there is no string payload in Preconnection PDU V1",
+                Some(dst.pos()),
             ));
         }
 
@@ -123,19 +136,15 @@ impl Encode for PreconnectionBlob {
 
         ensure_size!(in: dst, size: pcb_size);
 
-        dst.write_u32(cast_length!("cbSize", pcb_size)?); // cbSize
+        dst.write_u32(cast_length!("cbSize", pcb_size, in: dst)?); // cbSize
         write_padding!(dst, 4); // flags
         dst.write_u32(self.version.0); // version
         dst.write_u32(self.id); // id
 
         if let Some(v2_payload) = &self.v2_payload {
-            // cchPCB
-            let utf16_character_count = v2_payload.chars().count() + 1; // +1 for null terminator
-            dst.write_u16(cast_length!("cchPCB", utf16_character_count)?);
-
-            // wszPCB
-            v2_payload.encode_utf16().for_each(|c| dst.write_u16(c));
-            dst.write_u16(0); // null terminator
+            v2_payload.encode(dst)?;
+        } else if self.version == PcbVersion::V2 {
+            dst.write_u16(0); // cchPCB
         }
 
         Ok(())
@@ -146,15 +155,11 @@ impl Encode for PreconnectionBlob {
     }
 
     fn size(&self) -> usize {
-        let fixed_part_size = Self::FIXED_PART_SIZE;
-
-        let variable_part = if let Some(v2_payload) = &self.v2_payload {
-            let utf16_encoded_len = crate::utf16::null_terminated_utf16_encoded_len(v2_payload);
-            2 + utf16_encoded_len
-        } else {
-            0
-        };
-
-        fixed_part_size + variable_part
+        Self::FIXED_PART_SIZE
+            + match &self.v2_payload {
+                Some(payload) => payload.size(),             // cchPCB and wszPCB
+                None if self.version == PcbVersion::V2 => 2, // cchPCB
+                None => 0,
+            }
     }
 }

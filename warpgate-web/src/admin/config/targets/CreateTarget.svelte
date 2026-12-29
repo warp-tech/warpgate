@@ -2,14 +2,18 @@
     import { Alert, Button, Form, FormGroup } from '@sveltestrap/sveltestrap'
     import {
         api,
+        KubernetesImpersonation,
         RdpTargetCompression,
         RdpTlsSecurity,
+        SshCryptoLevel,
         type TargetGroup,
         type TargetOptions,
         TlsMode,
     } from 'admin/lib/api'
-    import { adminPermissions } from 'admin/lib/store'
+    import PermissionGate from 'admin/lib/PermissionGate.svelte'
+    import { DEFAULT_PORTS } from 'admin/lib/targetAddress'
     import { stringifyError } from 'common/errors'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
     import { TargetKind } from 'gateway/lib/api'
     import { onMount } from 'svelte'
     import { replace } from 'svelte-spa-router'
@@ -31,9 +35,10 @@
                 Ssh: {
                     kind: TargetKind.Ssh,
                     host: '192.168.0.1',
-                    port: 22,
+                    port: DEFAULT_PORTS.Ssh,
                     username: 'root',
                     allowInsecureAlgos: false,
+                    cryptoLevel: SshCryptoLevel.Modern,
                     auth: {
                         kind: 'PublicKey' as const,
                     },
@@ -50,9 +55,9 @@
                 MySql: {
                     kind: TargetKind.MySql,
                     host: '192.168.0.1',
-                    port: 3306,
+                    port: DEFAULT_PORTS.MySql,
                     tls: {
-                        mode: TlsMode.Preferred,
+                        mode: TlsMode.Required,
                         verify: true,
                     },
                     username: 'root',
@@ -64,9 +69,9 @@
                 Postgres: {
                     kind: TargetKind.Postgres,
                     host: '192.168.0.1',
-                    port: 5432,
+                    port: DEFAULT_PORTS.Postgres,
                     tls: {
-                        mode: TlsMode.Preferred,
+                        mode: TlsMode.Required,
                         verify: true,
                     },
                     username: 'postgres',
@@ -88,11 +93,12 @@
                         certificate: '',
                         privateKey: '',
                     },
+                    impersonation: KubernetesImpersonation.Off,
                 },
                 Vnc: {
                     kind: TargetKind.Vnc,
                     host: '192.168.0.1',
-                    port: 5900,
+                    port: DEFAULT_PORTS.Vnc,
                     auth: {
                         kind: 'None' as const,
                     },
@@ -100,7 +106,7 @@
                 Rdp: {
                     kind: TargetKind.Rdp,
                     host: '192.168.0.1',
-                    port: 3389,
+                    port: DEFAULT_PORTS.Rdp,
                     username: 'Administrator',
                     auth: {
                         kind: 'Password' as const,
@@ -110,6 +116,11 @@
                     interactiveLogon: false,
                     tlsSecurity: RdpTlsSecurity.Tls12,
                     compression: RdpTargetCompression.Remotefx,
+                },
+                Tcp: {
+                    kind: TargetKind.Tcp,
+                    host: '192.168.0.1',
+                    port: 80,
                 },
             }[params.kind]
             if (!options) {
@@ -125,7 +136,7 @@
                     ticketRequireApproval: false,
                 },
             })
-            replace(`/config/targets/${target.id}`)
+            replace(`/manage/targets/${target.id}`)
         } catch (err) {
             error = await stringifyError(err)
         }
@@ -140,52 +151,57 @@
     })
 </script>
 
-<div class="container-max-md">
-    {#if !$adminPermissions.targetsCreate}
-        <Alert color="warning"
-            >You do not have permission to create targets.</Alert
-        >
-    {/if}
-    {#if error}
-        <Alert color="danger">{error}</Alert>
-    {/if}
+<PermissionGate
+    perm="targetsCreate"
+    message="You have no permission to manage targets."
+>
+    <div class="container-max-md">
+        {#if error}
+            <Alert color="danger">{error}</Alert>
+        {/if}
 
-    <div class="page-summary-bar">
-        <h1>add a target</h1>
-    </div>
+        <div class="page-summary-bar">
+            <h1>add a target</h1>
+        </div>
 
-    <div class="narrow-page">
-        <Form
-            on:submit={e => {
-                create()
-                e.preventDefault()
-            }}
-        >
-            <!-- Defualt button for key handling -->
-            <Button class="d-none" type="submit"></Button>
+        <OnboardingHint>Your users will see this name</OnboardingHint>
 
-            <FormGroup floating label="Name">
-                <!-- svelte-ignore a11y_autofocus -->
-                <input
-                    class="form-control"
-                    autofocus
-                    required
-                    bind:value={name}
-                >
-            </FormGroup>
+        <div class="narrow-page">
+            <Form
+                on:submit={e => {
+                    create()
+                    e.preventDefault()
+                }}
+            >
+                <!-- Defualt button for key handling -->
+                <Button class="d-none" type="submit"></Button>
 
-            {#if groups.length > 0}
-                <FormGroup floating label="Group">
-                    <select class="form-control" bind:value={selectedGroupId}>
-                        <option value={undefined}>No group</option>
-                        {#each groups as group (group.id)}
-                            <option value={group.id}>{group.name}</option>
-                        {/each}
-                    </select>
+                <FormGroup floating label="Name">
+                    <!-- svelte-ignore a11y_autofocus -->
+                    <input
+                        class="form-control"
+                        autofocus
+                        required
+                        bind:value={name}
+                    >
                 </FormGroup>
-            {/if}
 
-            <Button color="primary" type="submit">Create target</Button>
-        </Form>
+                {#if groups.length > 0}
+                    <FormGroup floating label="Group">
+                        <select
+                            class="form-control"
+                            bind:value={selectedGroupId}
+                        >
+                            <option value={undefined}>No group</option>
+                            {#each groups as group (group.id)}
+                                <option value={group.id}>{group.name}</option>
+                            {/each}
+                        </select>
+                    </FormGroup>
+                {/if}
+
+                <Button color="primary" type="submit">Create target</Button>
+            </Form>
+        </div>
     </div>
-</div>
+</PermissionGate>

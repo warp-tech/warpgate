@@ -1,130 +1,51 @@
-diff -ru ironrdp-pdu-0.9.0/src/gcc/core_data/client.rs ironrdp-pdu/src/gcc/core_data/client.rs
---- ironrdp-pdu-0.9.0/src/gcc/core_data/client.rs	2006-07-24 03:21:28.000000000 +0200
-+++ ironrdp-pdu/src/gcc/core_data/client.rs	2026-10-19 10:18:43.206624335 +0200
-@@ -115,7 +115,7 @@
-         dst.write_u32(self.client_build);
-         dst.write_slice(client_name_dst.as_ref());
-         dst.write_u16(0); // client name UTF-16 null terminator
--        dst.write_u32(self.keyboard_type.as_u32());
-+        dst.write_u32(self.keyboard_type.0);
-         dst.write_u32(self.keyboard_subtype);
-         dst.write_u32(self.keyboard_functional_keys_count);
-         dst.write_slice(ime_file_name_dst.as_ref());
-@@ -156,10 +156,7 @@
-             .trim_end_matches('\u{0}')
-             .into();
+diff -ru a/src/crypto/rsa.rs b/src/crypto/rsa.rs
+--- a/src/crypto/rsa.rs	2026-12-28 12:11:02.942192218 +0100
++++ b/src/crypto/rsa.rs	2026-12-28 12:11:02.982261582 +0100
+@@ -3,16 +3,16 @@
+ use der_parser::parse_der;
+ use num_bigint::BigUint;
  
--        let keyboard_type = src
--            .read_u32()
--            .pipe(KeyboardType::from_u32)
--            .ok_or_else(|| invalid_field_err!("keyboardType", "invalid keyboard type"))?;
-+        let keyboard_type = src.read_u32().pipe(KeyboardType);
-         let keyboard_subtype = src.read_u32();
-         let keyboard_functional_keys_count = src.read_u32();
+-/// The smallest RSA modulus accepted from a server, in bits.
++/// The narrowest RSA modulus accepted from a server, in bytes.
+ ///
+-/// A modulus of zero would make `modpow` panic.
+-/// 512 bits is the size of the proprietary certificate key in [4.1.4] Server MCS Connect Response PDU with GCC
+-/// Conference Create Response, whose [2.2.1.4.3.1.1.1] RSA Public Key (RSA_PUBLIC_KEY) has a `bitlen` of 512, and a
+-/// modulus of at least 512 bits is larger than the 48-byte premaster secret it encrypts.
++/// 64 bytes is the width of the proprietary certificate key in [4.1.4] Server MCS Connect Response PDU with GCC
++/// Conference Create Response, whose [2.2.1.4.3.1.1.1] RSA Public Key (RSA_PUBLIC_KEY) has a `bitlen` of 512.
++/// The width is what the server declares, not the number of significant bits: xrdp 0.9 declares a 512-bit key whose
++/// modulus has 511 significant bits, and other clients accept it.
+ ///
+ /// [4.1.4]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/d23f7725-876c-48d4-9e41-8288896a19d3
+ /// [2.2.1.4.3.1.1.1]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/fe93545c-772a-4ade-9d02-ad1e0d81b6af
+-const MIN_MODULUS_BITS: u64 = 512;
++const MIN_MODULUS_LEN: usize = 64;
  
-@@ -567,26 +564,39 @@
-     }
+ pub(crate) fn encrypt_with_public_key(message: &[u8], public_key_der: &[u8]) -> io::Result<Vec<u8>> {
+     let (_, der_object) = parse_der(public_key_der).map_err(|err| {
+@@ -58,13 +58,21 @@
  }
  
--#[repr(u32)]
--#[derive(Debug, Copy, Clone, PartialEq, Eq, FromPrimitive)]
-+/// 2.2.1.3.2 Client Core Data (TS_UD_CS_CORE) `keyboardType` field.
-+///
-+/// MS-RDPBCGR documents this as a value table that has grown across revisions (the copy in this
-+/// section already lists `KOREAN`, a value absent from the older copy in 2.2.7.1.6); Windows'
-+/// `GetKeyboardType` additionally documents `0x51` for generic HID keyboards. Represented
-+/// permissively rather than as a closed enum so an unrecognized value round-trips instead of
-+/// failing the whole Client Core Data parse, matching `RdpVersion` immediately above this field
-+/// in the same structure.
-+#[repr(transparent)]
-+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
- #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
--pub enum KeyboardType {
--    IbmPcXt = 1,
--    OlivettiIco = 2,
--    IbmPcAt = 3,
--    IbmEnhanced = 4,
--    Nokia1050 = 5,
--    Nokia9140 = 6,
--    Japanese = 7,
--}
-+pub struct KeyboardType(pub u32);
- 
- impl KeyboardType {
--    #[expect(
--        clippy::as_conversions,
--        reason = "guarantees discriminant layout, and as is the only way to cast enum -> primitive"
--    )]
--    pub fn as_u32(self) -> u32 {
--        self as u32
-+    pub const IBM_PC_XT: Self = Self(1);
-+    pub const OLIVETTI_ICO: Self = Self(2);
-+    pub const IBM_PC_AT: Self = Self(3);
-+    pub const IBM_ENHANCED: Self = Self(4);
-+    pub const NOKIA_1050: Self = Self(5);
-+    pub const NOKIA_9140: Self = Self(6);
-+    pub const JAPANESE: Self = Self(7);
-+    pub const KOREAN: Self = Self(8);
-+}
-+
-+impl From<u32> for KeyboardType {
-+    fn from(value: u32) -> Self {
-+        Self(value)
+ pub(crate) fn encrypt_le(message: &[u8], n: &BigUint, e: &BigUint, modulus_len: usize) -> io::Result<Vec<u8>> {
+-    if n.bits() < MIN_MODULUS_BITS {
++    if modulus_len < MIN_MODULUS_LEN {
+         return Err(io::Error::new(
+             io::ErrorKind::InvalidData,
+-            format!("RSA public key modulus is shorter than {MIN_MODULUS_BITS} bits"),
++            format!("RSA public key modulus is narrower than {MIN_MODULUS_LEN} bytes"),
+         ));
+     }
+-    let mut result = BigUint::from_bytes_le(message).modpow(e, n).to_bytes_le();
++    let message = BigUint::from_bytes_le(message);
++    // RSA recovers only a message smaller than the modulus, and a zero modulus would make `modpow` panic.
++    if message >= *n {
++        return Err(io::Error::new(
++            io::ErrorKind::InvalidData,
++            "RSA public key modulus is not larger than the message",
++        ));
 +    }
-+}
-+
-+impl From<KeyboardType> for u32 {
-+    fn from(keyboard_type: KeyboardType) -> Self {
-+        keyboard_type.0
-     }
++    let mut result = message.modpow(e, n).to_bytes_le();
+     result.resize(modulus_len, 0);
+     Ok(result)
  }
- 
-diff -ru ironrdp-pdu-0.9.0/src/rdp/capability_sets/input/tests.rs ironrdp-pdu/src/rdp/capability_sets/input/tests.rs
---- ironrdp-pdu-0.9.0/src/rdp/capability_sets/input/tests.rs	2006-07-24 03:21:28.000000000 +0200
-+++ ironrdp-pdu/src/rdp/capability_sets/input/tests.rs	2026-10-19 10:18:43.206726085 +0200
-@@ -20,7 +20,7 @@
- static INPUT: LazyLock<Input> = LazyLock::new(|| Input {
-     input_flags: InputFlags::SCANCODES | InputFlags::UNICODE | InputFlags::MOUSEX,
-     keyboard_layout: 0x409,
--    keyboard_type: Some(KeyboardType::IbmEnhanced),
-+    keyboard_type: Some(KeyboardType::IBM_ENHANCED),
-     keyboard_subtype: 0,
-     keyboard_function_key: 12,
-     keyboard_ime_filename: String::new(),
-diff -ru ironrdp-pdu-0.9.0/src/rdp/capability_sets/input.rs ironrdp-pdu/src/rdp/capability_sets/input.rs
---- ironrdp-pdu-0.9.0/src/rdp/capability_sets/input.rs	2006-07-24 03:21:28.000000000 +0200
-+++ ironrdp-pdu/src/rdp/capability_sets/input.rs	2026-10-19 10:18:43.206673669 +0200
-@@ -6,7 +6,6 @@
-     Decode, DecodeResult, Encode, EncodeResult, ReadCursor, WriteCursor, ensure_fixed_part_size, read_padding,
-     write_padding,
- };
--use num_traits::FromPrimitive as _;
- 
- use crate::gcc::{IME_FILE_NAME_SIZE, KeyboardType};
- use crate::utils;
-@@ -56,8 +55,8 @@
-         write_padding!(dst, 2);
-         dst.write_u32(self.keyboard_layout);
- 
--        let type_buffer = match self.keyboard_type.as_ref() {
--            Some(value) => value.as_u32(),
-+        let type_buffer = match self.keyboard_type {
-+            Some(value) => value.0,
-             None => 0,
-         };
-         dst.write_u32(type_buffer);
-@@ -93,7 +92,13 @@
-         read_padding!(src, 2);
-         let keyboard_layout = src.read_u32();
- 
--        let keyboard_type = KeyboardType::from_u32(src.read_u32());
-+        // keyboardType is only meaningful when non-zero: the server-to-client direction of this
-+        // same capability set SHOULD send zero (MS-RDPBCGR 2.2.7.1.6), so zero maps to `None`
-+        // rather than being treated as an (invalid) discriminant.
-+        let keyboard_type = match src.read_u32() {
-+            0 => None,
-+            value => Some(KeyboardType(value)),
-+        };
- 
-         let keyboard_subtype = src.read_u32();
-         let keyboard_function_key = src.read_u32();

@@ -1,21 +1,70 @@
 use std::collections::HashMap;
-use std::io::Cursor;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::CryptoProvider;
+use rustls::crypto::aws_lc_rs::{cipher_suite, kx_group};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::server::{ClientHello, ResolvesServerCert};
-use rustls::sign::CertifiedKey;
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureScheme,
+    ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore, SignatureScheme,
+    SupportedProtocolVersion,
 };
 use rustls_pki_types::pem::PemObject;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_rustls::LazyConfigAcceptor;
+use tracing::info;
 use warpgate_ca::ClusterTlsIdentity;
 
-use super::{ROOT_CERT_STORE, RustlsSetupError, TlsCertificateAndPrivateKey};
+use super::{ROOT_CERT_STORE, RustlsSetupError, TlsCertificateAndPrivateKey, TlsCryptoLevel};
+
+fn post_quantum_groups() -> [&'static dyn SupportedKxGroup; 4] {
+    [
+        kx_group::X25519MLKEM768,
+        kx_group::SECP256R1MLKEM768,
+        kx_group::MLKEM768,
+        kx_group::MLKEM1024,
+    ]
+}
+
+/// `group` is one of the groups that [`TlsCryptoLevel::PostQuantumOnly`]
+/// allows
+pub fn is_post_quantum_group(group: rustls::NamedGroup) -> bool {
+    post_quantum_groups()
+        .iter()
+        .any(|post_quantum| post_quantum.name() == group)
+}
+
+impl TlsCryptoLevel {
+    /// The provider to build a client or server config from. Used together
+    /// with [`Self::protocol_versions`]
+    pub fn crypto_provider(self) -> Arc<CryptoProvider> {
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        if self == Self::PostQuantumOnly {
+            provider.kx_groups = post_quantum_groups().to_vec();
+            // Grover's algorithm halves the strength of a cipher key. AES-128 is
+            // left with 64 bits
+            provider.cipher_suites = vec![
+                cipher_suite::TLS13_AES_256_GCM_SHA384,
+                cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+            ];
+        }
+        Arc::new(provider)
+    }
+
+    /// TLS 1.2 has no post-quantum key exchange and is left out of that level
+    pub fn protocol_versions(self) -> &'static [&'static SupportedProtocolVersion] {
+        static TLS13_ONLY: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
+        match self {
+            Self::Normal => rustls::DEFAULT_VERSIONS,
+            Self::PostQuantumOnly => TLS13_ONLY,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct ResolveServerCert(pub Arc<CertifiedKey>);
@@ -165,40 +214,185 @@ pub fn cluster_identity_certified_key(
     Ok((certs, key))
 }
 
-pub async fn configure_tls_connector(
-    accept_invalid_certs: bool,
-    accept_invalid_hostnames: bool,
-    root_cert: Option<&[u8]>,
-) -> Result<ClientConfig, RustlsSetupError> {
-    let config = ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?;
+/// A step of a server handshake that may have to wait, such as for the
+/// database
+pub type HandshakeFuture<T> = Pin<Box<dyn Future<Output = std::io::Result<T>> + Send>>;
 
-    let config = if accept_invalid_certs {
-        config
+/// Runs a server handshake with the config that `config_for` picks from the
+/// client's ClientHello. An error from `config_for` refuses the client
+pub async fn accept_with_config_for<S>(
+    stream: S,
+    config_for: impl FnOnce(&ClientHello<'_>) -> HandshakeFuture<Arc<rustls::ServerConfig>>,
+) -> std::io::Result<tokio_rustls::server::TlsStream<S>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let start = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream).await?;
+    let config = config_for(&start.client_hello()).await?;
+    start.into_stream(config).await
+}
+
+/// A server's TLS config that prefers a post-quantum key exchange and can be
+/// told to accept nothing else.
+///
+/// rustls negotiates the first group in the client's order that the server
+/// also has. A client that lists a classical group first would get it even
+/// if it also offers a post-quantum one. Such a client gets a second build of
+/// the config that has only post-quantum groups
+#[derive(Clone)]
+pub struct PostQuantumPreferringServerConfig {
+    normal: Arc<rustls::ServerConfig>,
+    post_quantum_only: Arc<rustls::ServerConfig>,
+    /// Called on every handshake. The answer may change while the listener
+    /// runs. An error refuses the client
+    post_quantum_required: Arc<dyn Fn() -> HandshakeFuture<bool> + Send + Sync>,
+}
+
+impl PostQuantumPreferringServerConfig {
+    /// `build` makes the config from a level's
+    /// [`TlsCryptoLevel::crypto_provider`] and
+    /// [`TlsCryptoLevel::protocol_versions`]. While `post_quantum_required`
+    /// returns true, a client without a post-quantum key exchange is refused
+    pub fn new<E>(
+        build: impl Fn(TlsCryptoLevel) -> Result<rustls::ServerConfig, E>,
+        post_quantum_required: impl Fn() -> HandshakeFuture<bool> + Send + Sync + 'static,
+    ) -> Result<Self, E> {
+        let build = |level| {
+            let mut config = build(level)?;
+            // 0-RTT data can be replayed
+            config.max_early_data_size = 0;
+            Ok(Arc::new(config))
+        };
+        Ok(Self {
+            normal: build(TlsCryptoLevel::Normal)?,
+            post_quantum_only: build(TlsCryptoLevel::PostQuantumOnly)?,
+            post_quantum_required: Arc::new(post_quantum_required),
+        })
+    }
+
+    /// Clients without a post-quantum key exchange are currently refused.
+    /// Exposed for listeners that also accept clients without TLS
+    pub async fn post_quantum_required(&self) -> std::io::Result<bool> {
+        (self.post_quantum_required)().await
+    }
+
+    /// For a listener that asks the client for no certificate
+    pub fn without_client_auth(
+        resolver: Arc<dyn ResolvesServerCert>,
+        post_quantum_required: impl Fn() -> HandshakeFuture<bool> + Send + Sync + 'static,
+    ) -> Result<Self, RustlsSetupError> {
+        Self::new(
+            move |level| {
+                Ok(
+                    rustls::ServerConfig::builder_with_provider(level.crypto_provider())
+                        .with_protocol_versions(level.protocol_versions())?
+                        .with_no_client_auth()
+                        .with_cert_resolver(resolver.clone()),
+                )
+            },
+            post_quantum_required,
+        )
+    }
+
+    /// For a listener that presents one certificate and asks the client for
+    /// none
+    pub fn with_single_certificate(
+        certificate_and_key: TlsCertificateAndPrivateKey,
+        post_quantum_required: impl Fn() -> HandshakeFuture<bool> + Send + Sync + 'static,
+    ) -> Result<Self, RustlsSetupError> {
+        Self::without_client_auth(
+            Arc::new(ResolveServerCert(Arc::new(certificate_and_key.into()))),
+            post_quantum_required,
+        )
+    }
+
+    pub async fn accept<S>(&self, stream: S) -> std::io::Result<tokio_rustls::server::TlsStream<S>>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        accept_with_config_for(stream, |client_hello| self.for_client(client_hello)).await
+    }
+
+    pub fn for_client(
+        &self,
+        client_hello: &ClientHello<'_>,
+    ) -> HandshakeFuture<Arc<rustls::ServerConfig>> {
+        let offers_post_quantum = client_hello
+            .named_groups()
+            .unwrap_or_default()
+            .iter()
+            .any(|group| is_post_quantum_group(*group));
+        let this = self.clone();
+        Box::pin(async move {
+            if offers_post_quantum {
+                return Ok(this.post_quantum_only);
+            }
+            if this.post_quantum_required().await? {
+                // The handshake fails on this config. The client only sees a
+                // generic alert, and this line is the only record of the reason
+                info!("Refusing a client that offers no post-quantum key exchange");
+                return Ok(this.post_quantum_only);
+            }
+            Ok(this.normal)
+        })
+    }
+}
+
+/// Adds every certificate in a PEM bundle as a trust anchor. A bundle without
+/// any certificate is an error: text that is not PEM would otherwise add
+/// nothing and go unnoticed until a handshake fails
+pub fn add_pem_certificates(store: &mut RootCertStore, pem: &[u8]) -> Result<(), RustlsSetupError> {
+    let mut added = false;
+    for cert in CertificateDer::pem_slice_iter(pem) {
+        store.add(cert?)?;
+        added = true;
+    }
+    if !added {
+        return Err(RustlsSetupError::NoCertificates);
+    }
+    Ok(())
+}
+
+/// How a client checks the server's certificate
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerVerification<'a> {
+    /// Chain and hostname, against the system roots and the PEM
+    /// certificates in `extra_roots`
+    Roots { extra_roots: Option<&'a [u8]> },
+    /// Any certificate is accepted
+    Skip,
+}
+
+impl ServerVerification<'_> {
+    pub const SYSTEM_ROOTS: Self = Self::Roots { extra_roots: None };
+
+    /// [`Self::SYSTEM_ROOTS`], or no check when `verify` is off
+    pub const fn system_roots_if(verify: bool) -> Self {
+        if verify {
+            Self::SYSTEM_ROOTS
+        } else {
+            Self::Skip
+        }
+    }
+}
+
+pub fn configure_tls_connector(
+    verification: ServerVerification<'_>,
+    crypto_level: TlsCryptoLevel,
+) -> Result<ClientConfig, RustlsSetupError> {
+    let config = ClientConfig::builder_with_provider(crypto_level.crypto_provider())
+        .with_protocol_versions(crypto_level.protocol_versions())?;
+
+    let config = match verification {
+        ServerVerification::Skip => config
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(DummyTlsVerifier))
-            .with_no_client_auth()
-    } else {
-        let mut cert_store = ROOT_CERT_STORE.clone();
-
-        if let Some(data) = root_cert {
-            let mut cursor = Cursor::new(data);
-
-            for cert in CertificateDer::pem_reader_iter(&mut cursor) {
-                cert_store.add(cert?)?;
+            .with_no_client_auth(),
+        ServerVerification::Roots { extra_roots } => {
+            let mut cert_store = ROOT_CERT_STORE.clone();
+            if let Some(pem) = extra_roots {
+                add_pem_certificates(&mut cert_store, pem)?;
             }
-        }
-
-        if accept_invalid_hostnames {
-            let verifier = WebPkiServerVerifier::builder(Arc::new(cert_store)).build()?;
-
-            config
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(NoHostnameTlsVerifier { verifier }))
-                .with_no_client_auth()
-        } else {
             config
                 .with_root_certificates(cert_store)
                 .with_no_client_auth()
@@ -206,6 +400,35 @@ pub async fn configure_tls_connector(
     };
 
     Ok(config)
+}
+
+/// A finished config for an HTTP client library. The library's default setup
+/// picks a different trust store and key exchange groups
+pub fn configure_http_tls_connector(
+    verification: ServerVerification<'_>,
+    crypto_level: TlsCryptoLevel,
+    http1_only: bool,
+) -> Result<ClientConfig, RustlsSetupError> {
+    let mut config = configure_tls_connector(verification, crypto_level)?;
+    config.alpn_protocols = if http1_only {
+        vec![b"http/1.1".to_vec()]
+    } else {
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    };
+    Ok(config)
+}
+
+/// Makes a finished client config present this certificate
+pub fn set_client_certificate(
+    config: &mut ClientConfig,
+    certificate_pem: &[u8],
+    private_key_pem: &[u8],
+) -> Result<(), RustlsSetupError> {
+    let certs = CertificateDer::pem_slice_iter(certificate_pem).collect::<Result<Vec<_>, _>>()?;
+    let key = PrivateKeyDer::from_pem_slice(private_key_pem)?;
+    let certified = CertifiedKey::from_der(certs, key, config.crypto_provider())?;
+    config.client_auth_cert_resolver = Arc::new(SingleCertAndKey::from(certified));
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -256,58 +479,10 @@ impl ServerCertVerifier for DummyTlsVerifier {
             SignatureScheme::RSA_PSS_SHA512,
             SignatureScheme::ED25519,
             SignatureScheme::ED448,
+            SignatureScheme::ML_DSA_44,
+            SignatureScheme::ML_DSA_65,
+            SignatureScheme::ML_DSA_87,
         ]
-    }
-}
-
-#[derive(Debug)]
-pub struct NoHostnameTlsVerifier {
-    verifier: Arc<WebPkiServerVerifier>,
-}
-
-impl ServerCertVerifier for NoHostnameTlsVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        match self.verifier.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        ) {
-            Err(TlsError::InvalidCertificate(CertificateError::NotValidForName)) => {
-                Ok(ServerCertVerified::assertion())
-            }
-            res => res,
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, TlsError> {
-        self.verifier.verify_tls12_signature(message, cert, dss)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, TlsError> {
-        self.verifier.verify_tls13_signature(message, cert, dss)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.verifier.supported_verify_schemes()
     }
 }
 
@@ -325,10 +500,8 @@ impl ClusterPeerVerifier {
         ca_certificate_pem: &[u8],
         expected_spki_sha256_hex: String,
     ) -> Result<Self, RustlsSetupError> {
-        let mut cert_store = rustls::RootCertStore::empty();
-        for cert in CertificateDer::pem_reader_iter(&mut Cursor::new(ca_certificate_pem)) {
-            cert_store.add(cert?)?;
-        }
+        let mut cert_store = RootCertStore::empty();
+        add_pem_certificates(&mut cert_store, ca_certificate_pem)?;
         Ok(Self {
             verifier: WebPkiServerVerifier::builder(Arc::new(cert_store)).build()?,
             expected_spki_sha256_hex,
@@ -345,18 +518,18 @@ pub fn configure_cluster_tls_connector(
     identity: &ClusterTlsIdentity,
 ) -> Result<ClientConfig, RustlsSetupError> {
     let (certs, key) = cluster_identity_certified_key(identity)?;
-    Ok(
-        ClientConfig::builder_with_provider(
-            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
-        )
-        .with_safe_default_protocol_versions()?
+    let level = TlsCryptoLevel::PostQuantumOnly;
+    let mut config = ClientConfig::builder_with_provider(level.crypto_provider())
+        .with_protocol_versions(level.protocol_versions())?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(ClusterPeerVerifier::new(
             ca_certificate_pem,
             expected_spki_sha256_hex,
         )?))
-        .with_client_auth_cert(certs, key)?,
-    )
+        .with_client_auth_cert(certs, key)?;
+    // 0-RTT data can be replayed
+    config.enable_early_data = false;
+    Ok(config)
 }
 
 impl ServerCertVerifier for ClusterPeerVerifier {
@@ -414,9 +587,24 @@ impl ServerCertVerifier for ClusterPeerVerifier {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use rustls::{ClientConnection, ServerConnection};
 
     use super::*;
+    use crate::{TlsCertificateBundle, TlsPrivateKey};
+
+    /// Every client built on the default provider, reqwest included, sends a
+    /// key share for its first group. The `prefer-post-quantum` feature of
+    /// rustls makes that group a post-quantum one
+    #[test]
+    fn default_provider_prefers_a_post_quantum_key_exchange() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(
+            provider.kx_groups.first().map(|group| group.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+    }
 
     fn install_crypto_provider() {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -486,6 +674,259 @@ mod tests {
             .with_single_cert(certs, key)
             .unwrap();
         ServerConnection::new(Arc::new(config)).unwrap()
+    }
+
+    fn server_at(level: TlsCryptoLevel) -> ServerConnection {
+        server_with(level.crypto_provider(), level.protocol_versions())
+    }
+
+    fn server_with(
+        provider: Arc<CryptoProvider>,
+        versions: &[&'static SupportedProtocolVersion],
+    ) -> ServerConnection {
+        let (ca_cert, ca_key) = warpgate_ca::issue_ca_root_certificate().unwrap();
+        let identity = ClusterTlsIdentity::issue(&ca_cert, &ca_key).unwrap();
+        server_presenting(&identity, provider, versions)
+    }
+
+    fn server_presenting(
+        identity: &ClusterTlsIdentity,
+        provider: Arc<CryptoProvider>,
+        versions: &[&'static SupportedProtocolVersion],
+    ) -> ServerConnection {
+        let (certs, key) = cluster_identity_certified_key(identity).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(versions)
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        ServerConnection::new(Arc::new(config)).unwrap()
+    }
+
+    fn client_at(level: TlsCryptoLevel) -> ClientConnection {
+        let config = configure_tls_connector(ServerVerification::Skip, level).unwrap();
+        ClientConnection::new(Arc::new(config), ServerName::try_from("target").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_configured_ca_verifies_a_privately_issued_certificate() {
+        let (ca_cert, ca_key) = warpgate_ca::issue_ca_root_certificate().unwrap();
+        let (other_ca_cert, _) = warpgate_ca::issue_ca_root_certificate().unwrap();
+        let identity = ClusterTlsIdentity::issue(&ca_cert, &ca_key).unwrap();
+        let connect = |root_cert: Option<&str>| {
+            let level = TlsCryptoLevel::Normal;
+            let verification = ServerVerification::Roots {
+                extra_roots: root_cert.map(str::as_bytes),
+            };
+            let config = configure_tls_connector(verification, level)?;
+            let mut client = ClientConnection::new(
+                Arc::new(config),
+                ServerName::try_from(warpgate_ca::CLUSTER_TLS_SNI_NAME).unwrap(),
+            )
+            .unwrap();
+            let mut server = server_presenting(
+                &identity,
+                level.crypto_provider(),
+                level.protocol_versions(),
+            );
+            handshake(&mut client, &mut server).map_err(RustlsSetupError::from)
+        };
+
+        assert!(connect(None).is_err());
+        assert!(connect(Some(&other_ca_cert)).is_err());
+        connect(Some(&ca_cert)).unwrap();
+        connect(Some(&format!("{other_ca_cert}{ca_cert}"))).unwrap();
+    }
+
+    #[test]
+    fn a_ca_bundle_without_a_valid_certificate_is_rejected() {
+        for pem in [
+            "",
+            "/etc/ssl/ca.pem",
+            "-----BEGIN CERTIFICATE-----\naGVsbG8=\n-----END CERTIFICATE-----\n",
+        ] {
+            let result = add_pem_certificates(&mut RootCertStore::empty(), pem.as_bytes());
+            assert!(result.is_err(), "{pem}");
+        }
+    }
+
+    #[test]
+    fn post_quantum_only_negotiates_a_post_quantum_key_exchange_with_a_normal_peer() {
+        use TlsCryptoLevel::{Normal, PostQuantumOnly};
+        for (client_level, server_level) in [
+            (PostQuantumOnly, Normal),
+            (Normal, PostQuantumOnly),
+            (PostQuantumOnly, PostQuantumOnly),
+        ] {
+            let mut client = client_at(client_level);
+            let mut server = server_at(server_level);
+            handshake(&mut client, &mut server).unwrap();
+            let group = client.negotiated_key_exchange_group().unwrap().name();
+            assert!(is_post_quantum_group(group), "{group:?}");
+            let suite = client.negotiated_cipher_suite().unwrap().suite();
+            assert_ne!(suite, rustls::CipherSuite::TLS13_AES_128_GCM_SHA256);
+            assert_eq!(
+                client.protocol_version(),
+                Some(rustls::ProtocolVersion::TLSv1_3)
+            );
+        }
+    }
+
+    /// A single-certificate listener, and the flag that its post-quantum
+    /// requirement reads
+    fn listener(required: bool) -> (PostQuantumPreferringServerConfig, Arc<AtomicBool>) {
+        let (certificate, key) = warpgate_ca::issue_ca_root_certificate().unwrap();
+        let required = Arc::new(AtomicBool::new(required));
+        let server = PostQuantumPreferringServerConfig::with_single_certificate(
+            TlsCertificateAndPrivateKey {
+                certificate: TlsCertificateBundle::from_bytes(certificate.into_bytes()).unwrap(),
+                private_key: TlsPrivateKey::from_bytes(key.into_bytes()).unwrap(),
+            },
+            {
+                let required = required.clone();
+                move || {
+                    let required = required.load(Ordering::Relaxed);
+                    Box::pin(async move { Ok(required) })
+                }
+            },
+        )
+        .unwrap();
+        (server, required)
+    }
+
+    fn client_offering(
+        offered: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+        versions: &[&'static SupportedProtocolVersion],
+    ) -> Arc<ClientConfig> {
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = offered;
+        Arc::new(
+            ClientConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(versions)
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(DummyTlsVerifier))
+                .with_no_client_auth(),
+        )
+    }
+
+    /// The client's end of a connection to `server`, or `None` if the server
+    /// refused it
+    async fn connect(
+        server: &PostQuantumPreferringServerConfig,
+        client: Arc<ClientConfig>,
+    ) -> Option<tokio_rustls::client::TlsStream<tokio::io::DuplexStream>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (client_io, server_io) = tokio::io::duplex(65536);
+        let (client, accepted) = tokio::join!(
+            tokio_rustls::TlsConnector::from(client)
+                .connect(ServerName::try_from("target").unwrap(), client_io),
+            server.accept(server_io),
+        );
+        let mut accepted = accepted.ok()?;
+        let mut client = client.unwrap();
+        // A TLS 1.3 client stores the session once it reads past the
+        // handshake
+        accepted.write_all(b"x").await.unwrap();
+        accepted.flush().await.unwrap();
+        client.read_exact(&mut [0]).await.unwrap();
+        Some(client)
+    }
+
+    /// The group that the client negotiated with `server`, or `None` if the
+    /// server refused it
+    async fn connect_offering(
+        server: &PostQuantumPreferringServerConfig,
+        offered: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+    ) -> Option<rustls::NamedGroup> {
+        let client = connect(server, client_offering(offered, rustls::DEFAULT_VERSIONS)).await?;
+        let (_, connection) = client.get_ref();
+        Some(connection.negotiated_key_exchange_group().unwrap().name())
+    }
+
+    /// A resumed TLS 1.2 session runs no key exchange at all
+    #[tokio::test]
+    async fn a_session_from_before_the_requirement_cannot_be_resumed() {
+        for versions in [rustls::DEFAULT_VERSIONS, &[&rustls::version::TLS12]] {
+            let (server, required) = listener(false);
+            let client = client_offering(vec![kx_group::X25519], versions);
+
+            connect(&server, client.clone()).await.unwrap();
+            let resumed = connect(&server, client.clone()).await.unwrap();
+            assert_eq!(
+                resumed.get_ref().1.handshake_kind(),
+                Some(rustls::HandshakeKind::Resumed)
+            );
+
+            required.store(true, Ordering::Relaxed);
+            assert!(connect(&server, client).await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn single_certificate_listener_prefers_post_quantum_over_the_clients_own_order() {
+        let (server, _) = listener(false);
+        assert_eq!(
+            connect_offering(&server, vec![kx_group::X25519, kx_group::X25519MLKEM768]).await,
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listener_requiring_post_quantum_turns_a_classical_client_away() {
+        let (server, required) = listener(true);
+        assert_eq!(
+            connect_offering(&server, vec![kx_group::X25519]).await,
+            None
+        );
+        assert_eq!(
+            connect_offering(&server, vec![kx_group::X25519MLKEM768]).await,
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+
+        required.store(false, Ordering::Relaxed);
+        assert_eq!(
+            connect_offering(&server, vec![kx_group::X25519]).await,
+            Some(rustls::NamedGroup::X25519)
+        );
+    }
+
+    #[test]
+    fn post_quantum_only_refuses_a_peer_without_a_post_quantum_key_exchange() {
+        let classical = vec![kx_group::X25519, kx_group::SECP256R1];
+
+        let mut client = ClientConnection::new(
+            client_offering(classical.clone(), rustls::DEFAULT_VERSIONS),
+            ServerName::try_from("target").unwrap(),
+        )
+        .unwrap();
+        let mut server = server_at(TlsCryptoLevel::PostQuantumOnly);
+        assert!(handshake(&mut client, &mut server).is_err());
+
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = classical;
+        let mut client = client_at(TlsCryptoLevel::PostQuantumOnly);
+        let mut server = server_with(Arc::new(provider), rustls::DEFAULT_VERSIONS);
+        assert!(handshake(&mut client, &mut server).is_err());
+
+        let mut aes_128_only = rustls::crypto::aws_lc_rs::default_provider();
+        aes_128_only.cipher_suites = vec![cipher_suite::TLS13_AES_128_GCM_SHA256];
+        let mut client = ClientConnection::new(
+            Arc::new(
+                ClientConfig::builder_with_provider(Arc::new(aes_128_only))
+                    .with_protocol_versions(&[&rustls::version::TLS13])
+                    .unwrap()
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(DummyTlsVerifier))
+                    .with_no_client_auth(),
+            ),
+            ServerName::try_from("target").unwrap(),
+        )
+        .unwrap();
+        let mut server = server_at(TlsCryptoLevel::PostQuantumOnly);
+        assert!(handshake(&mut client, &mut server).is_err());
     }
 
     #[test]

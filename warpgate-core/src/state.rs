@@ -13,11 +13,14 @@ use tokio::sync::{Mutex, broadcast};
 use tracing::error;
 use uuid::Uuid;
 use warpgate_common::auth::AuthStateUserInfo;
-use warpgate_common::{NodeId, Protocol, Target, UserSessionId, WarpgateError};
+use warpgate_common::helpers::net::PreAuth;
+use warpgate_common::{
+    NodeId, PostQuantumPolicy, Protocol, Target, UserId, UserSessionId, WarpgateError,
+};
 use warpgate_db_entities::{SessionApprovalRequest, TargetSession, UserSession};
 
 use crate::rate_limiting::{RateLimiterRegistry, RateLimiterStackHandle};
-use crate::{SessionHandle, WarpgateServerHandle};
+use crate::{CachedParameter, SessionHandle, WarpgateServerHandle};
 
 pub struct State {
     pub user_sessions: HashMap<UserSessionId, Arc<Mutex<UserSessionState>>>,
@@ -25,6 +28,7 @@ pub struct State {
     node_id: NodeId,
     rate_limiter_registry: Arc<Mutex<RateLimiterRegistry>>,
     change_sender: broadcast::Sender<()>,
+    post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
 }
 
 impl State {
@@ -32,6 +36,7 @@ impl State {
         db: &DatabaseConnection,
         rate_limiter_registry: &Arc<Mutex<RateLimiterRegistry>>,
         node_id: NodeId,
+        post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
     ) -> Arc<Mutex<Self>> {
         let sender = broadcast::channel(2).0;
         Arc::new(Mutex::new(Self {
@@ -40,6 +45,7 @@ impl State {
             node_id,
             rate_limiter_registry: rate_limiter_registry.clone(),
             change_sender: sender,
+            post_quantum_policy,
         }))
     }
 
@@ -53,7 +59,7 @@ impl State {
         protocol: Protocol,
         state: UserSessionStateInit,
     ) -> Result<Arc<Mutex<WarpgateServerHandle>>, WarpgateError> {
-        Self::register_user_session_in(this, protocol, false, state).await
+        Self::register_user_session_in(this, protocol, false, state, None).await
     }
 
     /// Registers a session bound to this node: it is kept alive by this
@@ -64,7 +70,7 @@ impl State {
         protocol: Protocol,
         state: UserSessionStateInit,
     ) -> Result<Arc<Mutex<WarpgateServerHandle>>, WarpgateError> {
-        Self::register_user_session_in(this, protocol, true, state).await
+        Self::register_user_session_in(this, protocol, true, state, None).await
     }
 
     async fn register_user_session_in(
@@ -72,6 +78,7 @@ impl State {
         protocol: Protocol,
         node_owned: bool,
         state: UserSessionStateInit,
+        pre_auth: Option<PreAuth>,
     ) -> Result<Arc<Mutex<WarpgateServerHandle>>, WarpgateError> {
         let mut self_ = this.lock().await;
         let id = UserSessionId(Uuid::new_v4());
@@ -86,6 +93,7 @@ impl State {
         let state = Arc::new(Mutex::new(UserSessionState::new(
             state,
             self_.change_sender.clone(),
+            pre_auth,
         )));
 
         {
@@ -117,6 +125,9 @@ impl State {
     /// session rate limiters in one step, so a raw-TCP protocol cannot serve
     /// an unlimited stream by forgetting the wrap.
     ///
+    /// `pre_auth` is the connection's unauthenticated phase. It ends when the
+    /// session accepts a credential or gets an identity.
+    ///
     /// The session is necessarily connection-bound: it is this socket, and it
     /// ends with it — which is also every raw-TCP protocol's default.
     pub async fn register_user_session_with_stream<S>(
@@ -124,6 +135,7 @@ impl State {
         protocol: Protocol,
         state: UserSessionStateInit,
         stream: S,
+        pre_auth: PreAuth,
     ) -> Result<
         (
             Arc<Mutex<WarpgateServerHandle>>,
@@ -134,20 +146,16 @@ impl State {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send,
     {
-        let handle = Self::register_node_local_user_session(this, protocol, state).await?;
+        let handle =
+            Self::register_user_session_in(this, protocol, true, state, Some(pre_auth)).await?;
         let wrapped = handle.lock().await.wrap_stream(stream).await?;
         Ok((handle, wrapped))
     }
 
-    /// Registers a node-local view over an existing DB-backed user session — an
-    /// HTTP browser session created on another node. No row is inserted; the
-    /// caller has validated the row. The local handle's drop detaches rather
-    /// than ends the session ([`WarpgateServerHandle`] does this for unowned
-    /// sessions).
-    ///
-    /// Never node-owned: only a stored-cookie session has a row to re-attach
-    /// to — a node-local session lives and dies with its one owning node and
-    /// is never adopted.
+    /// Registers a non-owning local view of an existing user session: an HTTP
+    /// browser session, or a Kubernetes session opened on another node. Inserts
+    /// no row; the caller has validated it. Dropping the view detaches it
+    /// without ending the session.
     pub async fn adopt_user_session(
         this: &Arc<Mutex<Self>>,
         id: UserSessionId,
@@ -158,6 +166,7 @@ impl State {
         let state = Arc::new(Mutex::new(UserSessionState::new(
             state,
             self_.change_sender.clone(),
+            None,
         )));
         self_.install_user_session(this, id, state, protocol, false)
     }
@@ -181,6 +190,7 @@ impl State {
             protocol,
             node_owned,
             self.node_id,
+            self.post_quantum_policy.clone(),
         )))
     }
 
@@ -256,7 +266,9 @@ impl State {
         // ending anything, and ending the row is the whole point of the call.
         self.user_sessions.remove(&id);
 
-        if let Err(error) = UserSession::mark_ended_including_target_sessions(&self.db, id).await {
+        if let Err(error) =
+            crate::user_sessions::mark_ended_including_target_sessions(&self.db, id).await
+        {
             error!(%error, %id, "Could not end user session in the DB");
         }
 
@@ -294,6 +306,9 @@ pub struct UserSessionState {
     pub target: Option<Target>,
     change_sender: broadcast::Sender<()>,
     pub rate_limiter_handles: Vec<RateLimiterStackHandle>,
+    /// The connection's unauthenticated phase. `None` for sessions that are not
+    /// a single connection
+    pre_auth: Option<PreAuth>,
 }
 
 // not Condition because it matches both against DB and active session list
@@ -301,12 +316,12 @@ pub struct UserSessionState {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionsFilter {
     Sessions { ids: Vec<UserSessionId> },
-    User { user_id: Uuid },
+    User { user_id: UserId },
     All,
 }
 
 impl SessionsFilter {
-    fn includes(&self, id: UserSessionId, user_id: Option<Uuid>) -> bool {
+    fn includes(&self, id: UserSessionId, user_id: Option<UserId>) -> bool {
         match self {
             Self::Sessions { ids } => ids.contains(&id),
             Self::User { user_id: target } => user_id == Some(*target),
@@ -327,7 +342,8 @@ impl SessionsFilter {
     }
 
     pub async fn revoke(&self, db: &DatabaseConnection) -> Result<(), WarpgateError> {
-        UserSession::revoke_open_matching(db, self.condition()).await
+        crate::user_sessions::revoke_open_matching(db, self.condition()).await?;
+        Ok(())
     }
 }
 
@@ -337,7 +353,11 @@ pub struct UserSessionStateInit {
 }
 
 impl UserSessionState {
-    fn new(init: UserSessionStateInit, change_sender: broadcast::Sender<()>) -> Self {
+    fn new(
+        init: UserSessionStateInit,
+        change_sender: broadcast::Sender<()>,
+        pre_auth: Option<PreAuth>,
+    ) -> Self {
         Self {
             remote_address: init.remote_address,
             user_info: None,
@@ -345,7 +365,12 @@ impl UserSessionState {
             target: None,
             change_sender,
             rate_limiter_handles: vec![],
+            pre_auth,
         }
+    }
+
+    pub(crate) const fn pre_auth(&self) -> Option<&PreAuth> {
+        self.pre_auth.as_ref()
     }
 
     pub fn emit_change(&self) {
@@ -356,11 +381,16 @@ impl UserSessionState {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use sea_orm::{ColumnTrait, Database, PaginatorTrait, QueryFilter};
-    use warpgate_common::{TargetHTTPOptions, TargetOptions, Tls, UserSessionId};
+    use warpgate_common::{
+        TargetHTTPOptions, TargetId, TargetOptions, TargetSessionId, Tls, UserSessionId,
+    };
+    use warpgate_db_entities::Parameters;
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
     use warpgate_db_migrations::migrate_database;
+    use warpgate_tls::TlsCryptoLevel;
 
     use super::*;
+    use crate::TargetSessionStart;
 
     struct TestHandle;
 
@@ -370,7 +400,7 @@ mod tests {
 
     fn target() -> Target {
         Target {
-            id: Uuid::new_v4(),
+            id: TargetId(Uuid::new_v4()),
             name: "web".into(),
             description: String::new(),
             allow_roles: vec![],
@@ -387,7 +417,99 @@ mod tests {
             ticket_require_approval: false,
             require_approval: false,
             ticket_max_uses: None,
+            provider: None,
         }
+    }
+
+    async fn kubernetes_session(state: &Arc<Mutex<State>>) -> Arc<Mutex<WarpgateServerHandle>> {
+        State::register_node_local_user_session(
+            state,
+            Protocol::Kubernetes,
+            UserSessionStateInit {
+                remote_address: None,
+                handle: Box::new(TestHandle),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn test_db() -> DatabaseConnection {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        db
+    }
+
+    /// Reads the stored policy on every access
+    fn stored_policy(db: &DatabaseConnection) -> Arc<CachedParameter<PostQuantumPolicy>> {
+        Arc::new(CachedParameter::every(
+            std::time::Duration::ZERO,
+            db.clone(),
+            |db| Box::pin(Parameters::Entity::post_quantum_policy(db)),
+        ))
+    }
+
+    fn test_state(db: &DatabaseConnection) -> Arc<Mutex<State>> {
+        let rate_limiters = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
+        State::new(
+            db,
+            &rate_limiters,
+            NodeId(Uuid::new_v4()),
+            stored_policy(db),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_policy_set_after_the_authorization_applies_at_admission() {
+        use sea_orm::ActiveValue::Set;
+
+        let db = test_db().await;
+        let state = test_state(&db);
+        let parent = State::register_nonlocal_user_session(
+            &state,
+            Protocol::Http,
+            UserSessionStateInit {
+                remote_address: None,
+                handle: Box::new(TestHandle),
+            },
+        )
+        .await
+        .unwrap();
+        let authorization = crate::TargetAuthorization::new(
+            AuthStateUserInfo {
+                id: UserId(Uuid::new_v4()),
+                username: "alice".into(),
+            },
+            target(),
+            Protocol::Http,
+            None,
+        )
+        .narrow::<TargetHTTPOptions>()
+        .unwrap();
+
+        let mut parameters: Parameters::ActiveModel =
+            Parameters::Entity::get(&db).await.unwrap().into();
+        parameters.post_quantum_only_targets = Set([Protocol::Http].into_iter().collect());
+        parameters.update(&db).await.unwrap();
+
+        let started = parent
+            .lock()
+            .await
+            .start_target_session(authorization)
+            .await
+            .unwrap();
+        let TargetSessionStart::Started(admitted) = started else {
+            panic!("the target needs no approval");
+        };
+        assert_eq!(
+            admitted.options().tls.crypto_level,
+            TlsCryptoLevel::PostQuantumOnly
+        );
+        assert_eq!(
+            admitted.target().options,
+            TargetOptions::Http(admitted.options().clone())
+        );
     }
 
     /// A revoked login must not keep serving: an administrative close ends the
@@ -395,11 +517,8 @@ mod tests {
     /// the session has to refuse rather than open something new under it.
     #[tokio::test]
     async fn an_ended_login_cannot_open_a_target_session() {
-        set_config_migration_values(ConfigMigrationValues::default());
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&db).await.unwrap();
-        let rate_limiters = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
-        let state = State::new(&db, &rate_limiters, NodeId(Uuid::new_v4()));
+        let db = test_db().await;
+        let state = test_state(&db);
         let parent = State::register_nonlocal_user_session(
             &state,
             Protocol::Http,
@@ -411,7 +530,7 @@ mod tests {
         .await
         .unwrap();
         let user_info = AuthStateUserInfo {
-            id: Uuid::new_v4(),
+            id: UserId(Uuid::new_v4()),
             username: "alice".into(),
         };
         parent
@@ -423,31 +542,29 @@ mod tests {
         let parent_id = parent.lock().await.user_session_id();
 
         // Closed elsewhere in the cluster: only the row changes here.
-        UserSession::mark_ended_including_target_sessions(&db, parent_id)
+        crate::user_sessions::mark_ended_including_target_sessions(&db, parent_id)
             .await
             .unwrap();
 
         let refused = parent
             .lock()
             .await
-            .start_target_session(crate::TargetAuthorization::for_test(
+            .start_target_session(crate::TargetAuthorization::new(
                 user_info,
                 target(),
                 Protocol::Http,
+                None,
             ))
             .await;
         assert!(matches!(refused, Err(WarpgateError::UserSessionEnded)));
     }
 
-    /// Closing by user must reach exactly that user's live connections: a
-    /// deleted account keeps no open handle, and nobody else's is touched.
+    /// Whichever of opening a target session and ending its user session wins,
+    /// no target session is left open under the ended user session.
     #[tokio::test]
     async fn target_open_racing_session_end_cannot_leave_an_open_access() {
-        set_config_migration_values(ConfigMigrationValues::default());
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&db).await.unwrap();
-        let rate_limiters = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
-        let state = State::new(&db, &rate_limiters, NodeId(Uuid::new_v4()));
+        let db = test_db().await;
+        let state = test_state(&db);
         let parent = State::register_nonlocal_user_session(
             &state,
             Protocol::Http,
@@ -459,7 +576,7 @@ mod tests {
         .await
         .unwrap();
         let user_info = AuthStateUserInfo {
-            id: Uuid::new_v4(),
+            id: UserId(Uuid::new_v4()),
             username: "alice".into(),
         };
         parent
@@ -478,9 +595,8 @@ mod tests {
             &access_target,
             None,
             None,
-            &user_info,
         );
-        let ending = UserSession::mark_ended_including_target_sessions(&db, parent_id);
+        let ending = crate::user_sessions::mark_ended_including_target_sessions(&db, parent_id);
         let (opened, ended) = tokio::join!(opening, ending);
 
         ended.unwrap();
@@ -501,11 +617,8 @@ mod tests {
     /// this, not from any per-access teardown.
     #[tokio::test]
     async fn dropping_the_handle_ends_the_session_and_its_accesses() {
-        set_config_migration_values(ConfigMigrationValues::default());
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&db).await.unwrap();
-        let rate_limiters = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
-        let state = State::new(&db, &rate_limiters, NodeId(Uuid::new_v4()));
+        let db = test_db().await;
+        let state = test_state(&db);
         let parent = State::register_node_local_user_session(
             &state,
             Protocol::Ssh,
@@ -517,7 +630,7 @@ mod tests {
         .await
         .unwrap();
         let user_info = AuthStateUserInfo {
-            id: Uuid::new_v4(),
+            id: UserId(Uuid::new_v4()),
             username: "alice".into(),
         };
         parent
@@ -530,10 +643,11 @@ mod tests {
         let target_session_id = parent
             .lock()
             .await
-            .start_target_session(crate::TargetAuthorization::for_test(
+            .start_target_session(crate::TargetAuthorization::new(
                 user_info,
                 target(),
                 Protocol::Ssh,
+                None,
             ))
             .await
             .unwrap()
@@ -560,11 +674,8 @@ mod tests {
 
     #[tokio::test]
     async fn user_session_reuses_its_target_session_per_target() {
-        set_config_migration_values(ConfigMigrationValues::default());
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&db).await.unwrap();
-        let rate_limiters = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
-        let state = State::new(&db, &rate_limiters, warpgate_common::NodeId(Uuid::new_v4()));
+        let db = test_db().await;
+        let state = test_state(&db);
         let parent = State::register_nonlocal_user_session(
             &state,
             Protocol::Http,
@@ -576,7 +687,7 @@ mod tests {
         .await
         .unwrap();
         let user_info = AuthStateUserInfo {
-            id: Uuid::new_v4(),
+            id: UserId(Uuid::new_v4()),
             username: "alice".into(),
         };
         parent
@@ -592,10 +703,11 @@ mod tests {
         let first_id = parent
             .lock()
             .await
-            .start_target_session(crate::TargetAuthorization::for_test(
+            .start_target_session(crate::TargetAuthorization::new(
                 user_info.clone(),
                 target.clone(),
                 Protocol::Http,
+                None,
             ))
             .await
             .unwrap()
@@ -604,10 +716,11 @@ mod tests {
         let second_id = parent
             .lock()
             .await
-            .start_target_session(crate::TargetAuthorization::for_test(
+            .start_target_session(crate::TargetAuthorization::new(
                 user_info.clone(),
                 target.clone(),
                 Protocol::Http,
+                None,
             ))
             .await
             .unwrap()
@@ -626,10 +739,11 @@ mod tests {
         let other_id = parent
             .lock()
             .await
-            .start_target_session(crate::TargetAuthorization::for_test(
+            .start_target_session(crate::TargetAuthorization::new(
                 user_info,
                 other_target,
                 Protocol::Http,
+                None,
             ))
             .await
             .unwrap()
@@ -652,11 +766,8 @@ mod tests {
     /// than record a duplicate.
     #[tokio::test]
     async fn adopted_user_session_reuses_the_live_target_session_row() {
-        set_config_migration_values(ConfigMigrationValues::default());
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&db).await.unwrap();
-        let rate_limiters = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
-        let state = State::new(&db, &rate_limiters, warpgate_common::NodeId(Uuid::new_v4()));
+        let db = test_db().await;
+        let state = test_state(&db);
         let parent = State::register_nonlocal_user_session(
             &state,
             Protocol::Http,
@@ -668,7 +779,7 @@ mod tests {
         .await
         .unwrap();
         let user_info = AuthStateUserInfo {
-            id: Uuid::new_v4(),
+            id: UserId(Uuid::new_v4()),
             username: "alice".into(),
         };
         let parent_id: UserSessionId = parent.lock().await.user_session_id();
@@ -677,10 +788,11 @@ mod tests {
         let first_id = parent
             .lock()
             .await
-            .start_target_session(crate::TargetAuthorization::for_test(
+            .start_target_session(crate::TargetAuthorization::new(
                 user_info.clone(),
                 target.clone(),
                 Protocol::Http,
+                None,
             ))
             .await
             .unwrap()
@@ -700,10 +812,11 @@ mod tests {
         let adopted_id = adopted
             .lock()
             .await
-            .start_target_session(crate::TargetAuthorization::for_test(
+            .start_target_session(crate::TargetAuthorization::new(
                 user_info,
                 target,
                 Protocol::Http,
+                None,
             ))
             .await
             .unwrap()
@@ -735,13 +848,191 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_kubernetes_claim_is_won_once_and_replaced_only_as_inspected() {
+        use warpgate_db_entities::KubernetesSession::{self, Claim};
+
+        let db = test_db().await;
+        let state = test_state(&db);
+        let first = kubernetes_session(&state).await;
+        let first = first.lock().await.user_session_id();
+        let second = kubernetes_session(&state).await;
+        let second = second.lock().await.user_session_id();
+        let now = OffsetDateTime::now_utc();
+
+        let claim =
+            |session, replacing| KubernetesSession::claim(&db, "k", session, now, replacing);
+        assert!(matches!(claim(first, None).await.unwrap(), Claim::Won));
+        assert!(matches!(
+            claim(second, None).await.unwrap(),
+            Claim::Lost(row) if row.user_session_id == first
+        ));
+        assert!(matches!(
+            claim(second, Some(UserSessionId(Uuid::new_v4()))).await.unwrap(),
+            Claim::Lost(row) if row.user_session_id == first
+        ));
+        assert!(matches!(
+            claim(second, Some(first)).await.unwrap(),
+            Claim::Won
+        ));
+
+        // The replaced claimant can no longer record an admission.
+        let admitted = TargetSessionId(Uuid::new_v4());
+        KubernetesSession::admit(&db, "k", first, admitted)
+            .await
+            .unwrap();
+        let row = KubernetesSession::Entity::find_by_id("k")
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.target_session_id, None);
+        KubernetesSession::admit(&db, "k", second, admitted)
+            .await
+            .unwrap();
+        let row = KubernetesSession::Entity::find_by_id("k")
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.target_session_id, Some(admitted));
+    }
+
+    #[tokio::test]
+    async fn the_kubernetes_claim_sweep_keeps_only_live_claims() {
+        use warpgate_db_entities::KubernetesSession;
+
+        let db = test_db().await;
+        let state = test_state(&db);
+        let now = OffsetDateTime::now_utc();
+        let cutoff = now - time::Duration::minutes(30);
+
+        let live = kubernetes_session(&state).await;
+        let live = live.lock().await.user_session_id();
+        KubernetesSession::claim(&db, "live", live, now, None)
+            .await
+            .unwrap();
+
+        let aged = kubernetes_session(&state).await;
+        let aged = aged.lock().await.user_session_id();
+        KubernetesSession::claim(&db, "aged", aged, cutoff - time::Duration::seconds(1), None)
+            .await
+            .unwrap();
+
+        let ended = kubernetes_session(&state).await;
+        let ended = ended.lock().await.user_session_id();
+        KubernetesSession::claim(&db, "ended", ended, now, None)
+            .await
+            .unwrap();
+        crate::user_sessions::mark_ended_including_target_sessions(&db, ended)
+            .await
+            .unwrap();
+
+        // Abandoned before admission: the provisional parent row is deleted.
+        let gone = UserSessionId(Uuid::new_v4());
+        KubernetesSession::claim(&db, "gone", gone, now, None)
+            .await
+            .unwrap();
+        let (_, parent) = KubernetesSession::find_with_parent(&db, "gone")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(parent.is_none());
+
+        assert_eq!(KubernetesSession::sweep(&db, cutoff).await.unwrap(), 3);
+        let left: Vec<_> = KubernetesSession::Entity::find()
+            .all(&db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.key)
+            .collect();
+        assert_eq!(left, ["live"]);
+    }
+
+    #[tokio::test]
+    async fn a_node_owned_session_joined_elsewhere_lives_with_its_owner() {
+        let db = test_db().await;
+        let opener_node = test_state(&db);
+        let joining_node = test_state(&db);
+        let user_info = AuthStateUserInfo {
+            id: UserId(Uuid::new_v4()),
+            username: "alice".into(),
+        };
+        let target = target();
+        let authorization = || {
+            crate::TargetAuthorization::new(
+                user_info.clone(),
+                target.clone(),
+                Protocol::Kubernetes,
+                None,
+            )
+        };
+
+        let owner = kubernetes_session(&opener_node).await;
+        let session_id = owner.lock().await.user_session_id();
+        let opened = owner
+            .lock()
+            .await
+            .start_target_session(authorization())
+            .await
+            .unwrap()
+            .started()
+            .id();
+
+        let view = State::adopt_user_session(
+            &joining_node,
+            session_id,
+            Protocol::Kubernetes,
+            UserSessionStateInit {
+                remote_address: None,
+                handle: Box::new(TestHandle),
+            },
+        )
+        .await;
+        let joined = view
+            .lock()
+            .await
+            .start_target_session(authorization())
+            .await
+            .unwrap()
+            .started()
+            .id();
+        assert_eq!(opened, joined);
+
+        let ended = || async {
+            UserSession::Entity::find_by_id(session_id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .ended
+                .is_some()
+        };
+        drop(view);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!ended().await);
+
+        drop(owner);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(ended().await);
+    }
+
+    #[tokio::test]
     async fn nodes_racing_a_shared_target_session_adopt_one_row() {
-        set_config_migration_values(ConfigMigrationValues::default());
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&db).await.unwrap();
+        let db = test_db().await;
         let rate_limiters = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
-        let first_state = State::new(&db, &rate_limiters, NodeId(Uuid::new_v4()));
-        let second_state = State::new(&db, &rate_limiters, NodeId(Uuid::new_v4()));
+        let first_state = State::new(
+            &db,
+            &rate_limiters,
+            NodeId(Uuid::new_v4()),
+            stored_policy(&db),
+        );
+        let second_state = State::new(
+            &db,
+            &rate_limiters,
+            NodeId(Uuid::new_v4()),
+            stored_policy(&db),
+        );
         let first_parent = State::register_nonlocal_user_session(
             &first_state,
             Protocol::Http,
@@ -753,7 +1044,7 @@ mod tests {
         .await
         .unwrap();
         let user_info = AuthStateUserInfo {
-            id: Uuid::new_v4(),
+            id: UserId(Uuid::new_v4()),
             username: "alice".into(),
         };
         first_parent
@@ -774,10 +1065,14 @@ mod tests {
         )
         .await;
         let target = target();
-        let first_authorization =
-            crate::TargetAuthorization::for_test(user_info.clone(), target.clone(), Protocol::Http);
+        let first_authorization = crate::TargetAuthorization::new(
+            user_info.clone(),
+            target.clone(),
+            Protocol::Http,
+            None,
+        );
         let second_authorization =
-            crate::TargetAuthorization::for_test(user_info, target, Protocol::Http);
+            crate::TargetAuthorization::new(user_info, target, Protocol::Http, None);
 
         let first = async {
             first_parent
@@ -819,12 +1114,10 @@ mod tests {
     /// unbacked orphan.
     #[tokio::test]
     async fn registration_kind_decides_the_owning_node() {
-        set_config_migration_values(ConfigMigrationValues::default());
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&db).await.unwrap();
+        let db = test_db().await;
         let rate_limiters = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
         let node_id = NodeId(Uuid::new_v4());
-        let state = State::new(&db, &rate_limiters, node_id);
+        let state = State::new(&db, &rate_limiters, node_id, stored_policy(&db));
 
         let init = || UserSessionStateInit {
             remote_address: None,
@@ -853,11 +1146,8 @@ mod tests {
 
     #[tokio::test]
     async fn direct_target_session_has_independent_state() {
-        set_config_migration_values(ConfigMigrationValues::default());
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&db).await.unwrap();
-        let rate_limiters = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
-        let state = State::new(&db, &rate_limiters, warpgate_common::NodeId(Uuid::new_v4()));
+        let db = test_db().await;
+        let state = test_state(&db);
         let parent = State::register_node_local_user_session(
             &state,
             Protocol::Ssh,
@@ -869,7 +1159,7 @@ mod tests {
         .await
         .unwrap();
         let user_info = AuthStateUserInfo {
-            id: Uuid::new_v4(),
+            id: UserId(Uuid::new_v4()),
             username: "alice".into(),
         };
         parent
@@ -881,17 +1171,18 @@ mod tests {
         let parent_id = parent.lock().await.user_session_id();
         let target = target();
         let wrong_user = AuthStateUserInfo {
-            id: Uuid::new_v4(),
+            id: UserId(Uuid::new_v4()),
             username: "mallory".into(),
         };
         assert!(
             parent
                 .lock()
                 .await
-                .start_target_session(crate::TargetAuthorization::for_test(
+                .start_target_session(crate::TargetAuthorization::new(
                     wrong_user,
                     target.clone(),
                     Protocol::Ssh,
+                    None,
                 ))
                 .await
                 .is_err()
@@ -900,10 +1191,11 @@ mod tests {
             parent
                 .lock()
                 .await
-                .start_target_session(crate::TargetAuthorization::for_test(
+                .start_target_session(crate::TargetAuthorization::new(
                     user_info.clone(),
                     target.clone(),
                     Protocol::Http,
+                    None,
                 ))
                 .await
                 .is_err()
@@ -911,10 +1203,11 @@ mod tests {
         let admitted = parent
             .lock()
             .await
-            .start_target_session(crate::TargetAuthorization::for_test(
+            .start_target_session(crate::TargetAuthorization::new(
                 user_info.clone(),
                 target.clone(),
                 Protocol::Ssh,
+                None,
             ))
             .await
             .unwrap()
@@ -937,10 +1230,11 @@ mod tests {
         let again_id = parent
             .lock()
             .await
-            .start_target_session(crate::TargetAuthorization::for_test(
+            .start_target_session(crate::TargetAuthorization::new(
                 user_info,
                 target,
                 Protocol::Ssh,
+                None,
             ))
             .await
             .unwrap()

@@ -20,10 +20,12 @@
         makeExamplePostgreSQLURI,
         makeExampleSCPCommand,
         makeExampleSSHCommand,
+        makeExampleSSHForwardCommand,
         makeKubeconfig,
         makeMySQLUsername,
         makeOidcKubeconfig,
         makePostgreSQLUsername,
+        makeSocksProxyURL,
         makeTargetURL,
         protocolHost,
         protocolPortString,
@@ -195,6 +197,7 @@
 
     let commonSelectorUsername = $derived(makeCommonSelectorUsername(opts))
     let authHeader = $derived(`Authorization: Warpgate ${ticketSecret}`)
+    let xTicketHeader = $derived(`X-Warpgate-Ticket: ${ticketSecret}`)
     let kubeconfig = $derived(makeKubeconfig(opts))
     let oidcKubeconfig = $derived(makeOidcKubeconfig(opts))
     let exampleKubectlCommand = $derived(makeExampleKubectlCommand(opts))
@@ -239,9 +242,14 @@
     />
 
     {#if ticketSecret}
-        Alternatively, set the <code>Authorization</code> header when accessing
-        the URL:
+        Alternatively, set the <code>Authorization</code> or
+        <code>X-Warpgate-Ticket</code>
+        header when accessing the URL:
         <CopyableTextArea label="Authorization header" value={authHeader} />
+        <CopyableTextArea
+            label="X-Warpgate-Ticket header"
+            value={xTicketHeader}
+        />
     {/if}
 {/if}
 
@@ -531,6 +539,19 @@
 {#if targetKind === TargetKind.Rdp}
     <CopyableTextArea label="RDP endpoint" value={protocolEndpoint('rdp')} />
     <CopyableTextArea label="RDP username" value={commonSelectorUsername} />
+{/if}
+
+{#if targetKind === TargetKind.Tcp}
+    <CopyableTextArea
+        label="SSH port forward"
+        value={makeExampleSSHForwardCommand(opts)}
+    />
+    {#if $serverInfo?.ports.socks}
+        <CopyableTextArea
+            label="SOCKS5 proxy (unencrypted)"
+            value={makeSocksProxyURL(opts)}
+        />
+    {/if}
 {/if}
 
 {#if targetKind === TargetKind.Vnc}

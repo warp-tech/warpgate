@@ -12,10 +12,11 @@ use ratatui::widgets::{
 };
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use termwiz::input::{InputEvent, InputParser, KeyCode, Modifiers};
+use tokio::task::JoinHandle;
 use tui_input::{Input, InputRequest};
 use warpgate_common::eventhub::{EventSender, EventSubscription};
 use warpgate_common::fuzzy::fuzzy_rank;
-use warpgate_common::{Target, TargetSSHOptions, UserSessionId, WarpgateError};
+use warpgate_common::{Target, TargetId, TargetSSHOptions, UserSessionId, WarpgateError};
 
 use crate::server::session::Event;
 
@@ -125,10 +126,9 @@ struct DrawState {
 }
 
 #[derive(Debug)]
-#[allow(clippy::large_enum_variant)]
 pub enum MenuEvent {
     Render(Bytes),
-    Selected(Target),
+    Selected(TargetId),
     Abort,
 }
 
@@ -472,7 +472,7 @@ pub fn spawn_target_menu_loop(
     sender: EventSender<Event>,
     terminal_width: u16,
     terminal_height: u16,
-) -> anyhow::Result<()> {
+) -> io::Result<JoinHandle<()>> {
     let name = format!("SSH {id} target menu loop");
     tokio::task::Builder::new().name(&name).spawn(async move {
         if let Err(error) = run_target_menu_loop(
@@ -488,9 +488,7 @@ pub fn spawn_target_menu_loop(
             tracing::error!(?error, "Target menu error");
             let _ = sender.send_once(Event::Menu(MenuEvent::Abort)).await;
         }
-    })?;
-
-    Ok(())
+    })
 }
 
 async fn run_target_menu_loop(
@@ -544,7 +542,7 @@ async fn run_target_menu_loop(
                     }
                     Some(MenuInputResult::Abort) => Some(MenuEvent::Abort),
                     Some(MenuInputResult::Selected((target, _options))) => {
-                        Some(MenuEvent::Selected(target))
+                        Some(MenuEvent::Selected(target.id))
                     }
                 };
 
@@ -571,13 +569,14 @@ async fn run_target_menu_loop(
                     break;
                 }
             }
-            Event::Command(_)
+            Event::AbortRequested
             | Event::ServerHandler(_)
             | Event::ServiceOutput(_)
             | Event::Client(_)
             | Event::Menu(_)
             | Event::AdminApprovalPending
             | Event::AdminApprovalResolved { .. }
+            | Event::ClientChannelOpenResult(_, _)
             | Event::ServerChannelOpenResult(_, _) => {}
         }
     }

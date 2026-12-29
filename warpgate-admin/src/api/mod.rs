@@ -4,6 +4,7 @@ mod admin_roles;
 mod certificate_credentials;
 pub mod cluster_notifications;
 pub mod cluster_proxy;
+mod gitops;
 mod secret_backends;
 // The per-permission `require` gate, `PermissionGranted`, and the cluster variant are consumed
 // by the Stage 3 endpoint migration; until every handler is moved onto these, parts of the
@@ -11,11 +12,13 @@ mod secret_backends;
 #[allow(dead_code)]
 mod admin_scheme;
 pub(crate) mod common;
-pub(crate) use admin_scheme::{AdminContext, ClusterOrAdminContext};
+pub(crate) use admin_scheme::{AdminContext, ClusterOrAdminContext, guard_user_mutation};
 pub use common::admin_permission_set;
+pub use limited_json::SELF_LIMITED_ROUTES;
 mod known_hosts_detail;
 mod known_hosts_list;
 mod ldap_servers;
+mod limited_json;
 mod login_protection;
 mod logs;
 mod network_status;
@@ -32,6 +35,7 @@ pub mod sessions_list;
 mod ssh_connection_test;
 mod ssh_keys;
 mod sso_credentials;
+mod sso_providers;
 mod target_groups;
 mod targets;
 pub mod ticket_request_details;
@@ -91,6 +95,6 @@ pub fn get() -> impl OpenApi {
             certificate_credentials::ListApi,
             certificate_credentials::DetailApi,
         ),
-        secret_backends::Api,
+        (secret_backends::Api, gitops::Api, sso_providers::Api),
     )
 }

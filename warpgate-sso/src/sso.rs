@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use openidconnect::core::{
     CoreAuthDisplay, CoreAuthPrompt, CoreAuthenticationFlow, CoreClientAuthMethod,
@@ -14,18 +15,23 @@ use openidconnect::{
     HttpClientError, IdToken, IdTokenClaims, IdTokenFields, LogoutRequest, Nonce,
     OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, PostLogoutRedirectUrl,
     ProviderMetadataWithLogout, RedirectUrl, RequestTokenError, Scope, StandardErrorResponse,
-    StandardTokenResponse, TokenResponse, UserInfoClaims, UserInfoError, reqwest,
+    StandardTokenResponse, TokenResponse, UserInfoClaims, UserInfoError,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
+use warpgate_common::{
+    Secret, SecretResolver, SsoInternalProviderConfig, SsoProviderConfig, WarpgateError,
+};
+use warpgate_tls::{ServerVerification, TlsCryptoLevel, UnencryptedHttp, http_client_builder};
 
-use crate::config::SsoInternalProviderConfig;
 use crate::request::SsoLoginRequest;
-use crate::{BackchannelLogout, SsoError, discover_metadata, refresh_metadata};
+use crate::{
+    BackchannelLogout, HttpClient, SsoError, discover_metadata, provider, refresh_metadata,
+};
 
-/// A single entry in a group-style claim: either a bare string, or a
-/// SCIM-style object (RFC 7643) from which we take `value` (stable group ID)
-/// and `display` (human-readable name).
+/// A single entry in a group-style claim: a bare string, or an object with a
+/// stable group ID and a human-readable name. SCIM (RFC 7643) calls them
+/// `value` and `display`. Oracle IDCS calls them `id` and `name`
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum GroupClaimEntry {
@@ -35,6 +41,10 @@ pub enum GroupClaimEntry {
         value: Option<String>,
         #[serde(default)]
         display: Option<String>,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
     },
 }
 
@@ -50,10 +60,9 @@ pub enum GroupClaim {
 
 /// Flatten a group claim into a sorted, de-duplicated list of strings.
 ///
-/// For object entries BOTH `value` and `display` are emitted (when present),
-/// so role mappings may be keyed on either the stable group ID or its name.
-/// (A collision between one group's `display` and another's `value` would map
-/// both -- effectively impossible with opaque IDs.)
+/// Object entries emit both the ID and the name when present, so role mappings
+/// may be keyed on either. One group's name colliding with another's ID would
+/// map both, which opaque IDs make effectively impossible
 pub fn flatten_group_claim(claim: GroupClaim) -> Vec<String> {
     let entries = match claim {
         GroupClaim::One(e) => vec![e],
@@ -63,9 +72,12 @@ pub fn flatten_group_claim(claim: GroupClaim) -> Vec<String> {
         .into_iter()
         .flat_map(|e| match e {
             GroupClaimEntry::Str(s) => vec![s],
-            GroupClaimEntry::Obj { value, display } => {
-                [value, display].into_iter().flatten().collect()
-            }
+            GroupClaimEntry::Obj {
+                value,
+                display,
+                id,
+                name,
+            } => [value, display, id, name].into_iter().flatten().collect(),
         })
         .collect();
     out.sort();
@@ -130,7 +142,10 @@ pub struct SsoResult {
 
 pub struct SsoClient {
     config: SsoInternalProviderConfig,
-    http_client: reqwest::Client,
+    maps_roles: bool,
+    maps_admin_roles: bool,
+    secrets: Arc<dyn SecretResolver>,
+    http_client: HttpClient,
 }
 
 /// Extract the `iss` claim from a raw JWT **without** verifying its signature.
@@ -205,33 +220,100 @@ fn resolve_auth_type(
     configured
 }
 
-fn client_from_metadata(
-    config: &SsoInternalProviderConfig,
-    metadata: ProviderMetadataWithLogout,
-) -> Result<WarpgateClient, SsoError> {
-    let secret = config.client_secret()?;
-    let auth_type = resolve_auth_type(config.auth_type(), &secret, &metadata);
-
-    let client =
-        WarpgateClient::from_provider_metadata(metadata, config.client_id().clone(), Some(secret))
-            .set_auth_type(auth_type);
-
-    Ok(client)
-}
-
-async fn make_client(
-    config: &SsoInternalProviderConfig,
-    http_client: &reqwest::Client,
-) -> Result<WarpgateClient, SsoError> {
-    client_from_metadata(config, discover_metadata(config, http_client).await?)
+/// Contents of the provider's discovery document. A field is `None` if the
+/// document omits it
+#[derive(Debug)]
+pub struct SsoProviderCapabilities {
+    pub scopes_supported: Option<Vec<String>>,
+    pub claims_supported: Option<Vec<String>>,
 }
 
 impl SsoClient {
-    pub fn new(config: SsoInternalProviderConfig) -> Result<Self, SsoError> {
+    /// The provider's secrets are resolved only by the calls that send or
+    /// check them. A request that anyone can make must not cause a read from
+    /// a secret backend
+    pub fn new(
+        provider: &SsoProviderConfig,
+        secrets: Arc<dyn SecretResolver>,
+        crypto_level: TlsCryptoLevel,
+    ) -> Result<Self, SsoError> {
+        let config = provider.provider.clone();
+        // Discovery validated the endpoints, and a redirect goes to another
+        // one. A 307 would resend the client secret there
+        let http_client = http_client_builder(
+            ServerVerification::SYSTEM_ROOTS,
+            crypto_level,
+            UnencryptedHttp::Refuse,
+        )?
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
         Ok(Self {
             config,
-            http_client: reqwest::ClientBuilder::new().build()?,
+            maps_roles: provider.role_mappings.is_some(),
+            maps_admin_roles: provider.admin_role_mappings.is_some(),
+            secrets,
+            http_client: HttpClient::new(http_client),
         })
+    }
+
+    /// Without `secret` the client cannot exchange a code, and it rejects
+    /// tokens signed with the client secret
+    fn client_from_metadata(
+        &self,
+        metadata: ProviderMetadataWithLogout,
+        secret: Option<&Secret<String>>,
+    ) -> Result<WarpgateClient, SsoError> {
+        let client_id = provider::client_id(&self.config);
+        let Some(secret) = secret else {
+            return Ok(WarpgateClient::from_provider_metadata(
+                metadata, client_id, None,
+            ));
+        };
+        let secret = provider::client_secret(&self.config, secret)?;
+        let auth_type = resolve_auth_type(provider::auth_type(&self.config), &secret, &metadata);
+        Ok(
+            WarpgateClient::from_provider_metadata(metadata, client_id, Some(secret))
+                .set_auth_type(auth_type),
+        )
+    }
+
+    async fn client_secret(&self) -> Result<Secret<String>, WarpgateError> {
+        self.config.client_secret().resolve(&*self.secrets).await
+    }
+
+    pub(crate) async fn service_account_key(
+        &self,
+    ) -> Result<Option<Secret<String>>, WarpgateError> {
+        match self.config.service_account_key() {
+            Some(key) => Ok(Some(key.resolve(&*self.secrets).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Fails if a configured key cannot be parsed. Otherwise the error first
+    /// appears at a login
+    pub async fn check_keys(&self) -> Result<(), WarpgateError> {
+        provider::client_secret(&self.config, &self.client_secret().await?)?;
+        if let Some(key) = self.service_account_key().await? {
+            crate::google_groups::check_key(key.expose_secret())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) const fn config(&self) -> &SsoInternalProviderConfig {
+        &self.config
+    }
+
+    pub(crate) const fn maps_roles(&self) -> bool {
+        self.maps_roles
+    }
+
+    pub(crate) const fn maps_admin_roles(&self) -> bool {
+        self.maps_admin_roles
+    }
+
+    pub(crate) const fn http_client(&self) -> &reqwest::Client {
+        self.http_client.inner()
     }
 
     /// Run `verify` against `metadata` and retry once with refreshed metadata if the token is signed with unknown (rotated) key
@@ -249,6 +331,19 @@ impl SsoClient {
         }
     }
 
+    /// Fetches and validates the provider's discovery document
+    pub async fn discover(&self) -> Result<SsoProviderCapabilities, SsoError> {
+        let metadata = discover_metadata(&self.config, &self.http_client).await?;
+        Ok(SsoProviderCapabilities {
+            scopes_supported: metadata
+                .scopes_supported()
+                .map(|scopes| scopes.iter().map(|s| s.to_string()).collect()),
+            claims_supported: metadata
+                .claims_supported()
+                .map(|claims| claims.iter().map(|c| c.to_string()).collect()),
+        })
+    }
+
     pub async fn supports_single_logout(&self) -> Result<bool, SsoError> {
         let metadata = discover_metadata(&self.config, &self.http_client).await?;
         Ok(metadata
@@ -259,7 +354,10 @@ impl SsoClient {
 
     pub async fn start_login(&self, redirect_url: String) -> Result<SsoLoginRequest, SsoError> {
         let redirect_url = RedirectUrl::new(redirect_url)?;
-        let client: WarpgateClient = make_client(&self.config, &self.http_client).await?;
+        let client = self.client_from_metadata(
+            discover_metadata(&self.config, &self.http_client).await?,
+            None,
+        )?;
         let mut auth_req = client
             .authorize_url(
                 CoreAuthenticationFlow::AuthorizationCode,
@@ -268,15 +366,15 @@ impl SsoClient {
             )
             .set_redirect_uri(Cow::Owned(redirect_url.clone()));
 
-        for (k, v) in self.config.extra_parameters() {
+        for (k, v) in provider::extra_parameters(&self.config) {
             auth_req = auth_req.add_extra_param(k, v);
         }
 
         for scope in self.config.scopes() {
-            auth_req = auth_req.add_scope(Scope::new(scope.clone()));
+            auth_req = auth_req.add_scope(Scope::new(scope));
         }
 
-        let pkce_verifier = if self.config.needs_pkce_verifier() {
+        let pkce_verifier = if provider::needs_pkce_verifier(&self.config) {
             let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
             auth_req = auth_req.set_pkce_challenge(pkce_challenge);
             Some(pkce_verifier)
@@ -292,7 +390,6 @@ impl SsoClient {
             nonce,
             pkce_verifier,
             redirect_url,
-            config: self.config.clone(),
         })
     }
 
@@ -302,10 +399,25 @@ impl SsoClient {
         redirect_url: RedirectUrl,
         nonce: &Nonce,
         code: String,
+    ) -> Result<SsoResult, WarpgateError> {
+        let secret = self.client_secret().await?;
+        Ok(self
+            .exchange_code(&secret, pkce_verifier, redirect_url, nonce, code)
+            .await?)
+    }
+
+    async fn exchange_code(
+        &self,
+        secret: &Secret<String>,
+        pkce_verifier: Option<PkceCodeVerifier>,
+        redirect_url: RedirectUrl,
+        nonce: &Nonce,
+        code: String,
     ) -> Result<SsoResult, SsoError> {
         let metadata = discover_metadata(&self.config, &self.http_client).await?;
-        let client =
-            client_from_metadata(&self.config, metadata.clone())?.set_redirect_uri(redirect_url);
+        let client = self
+            .client_from_metadata(metadata.clone(), Some(secret))?
+            .set_redirect_uri(redirect_url);
 
         let mut req = client.exchange_code(AuthorizationCode::new(code))?;
         if let Some(verifier) = pkce_verifier {
@@ -334,7 +446,7 @@ impl SsoClient {
         let id_token: &WarpgateIdToken = token_response.id_token().ok_or(SsoError::NotOidc)?;
         let claims = self
             .retry_on_unknown_key(&metadata, |metadata| {
-                let client = client_from_metadata(&self.config, metadata.clone())?;
+                let client = self.client_from_metadata(metadata.clone(), Some(secret))?;
                 let mut token_verifier = client.id_token_verifier();
 
                 if let Some(trusted_audiences) = self.config.additional_trusted_audiences() {
@@ -414,13 +526,15 @@ impl SsoClient {
             .cloned()
             .unwrap_or_default();
         let trust_unknown = self.config.trust_unknown_audiences();
-        let client_id = self.config.client_id().as_str().to_owned();
+        let client_id = self.config.client_id().to_owned();
 
         let metadata = discover_metadata(&self.config, &self.http_client).await?;
 
         let claims = self
             .retry_on_unknown_key(&metadata, |metadata| {
-                let client = client_from_metadata(&self.config, metadata.clone())?;
+                // A bearer token is checked before anyone is authenticated.
+                // The client secret must stay unresolved
+                let client = self.client_from_metadata(metadata.clone(), None)?;
                 // Disable the built-in audience check so we can enforce it ourselves
                 // below.  Signature / iss / exp are still fully enforced.
                 let token_verifier = client.id_token_verifier().require_audience_match(false);
@@ -466,7 +580,7 @@ impl SsoClient {
         id_token_str: &str,
     ) -> Result<crate::SsoLoginResponse, SsoError> {
         let result = self.verify_id_token(id_token_str).await?;
-        Ok(crate::request::map_sso_result(&self.config, result).await)
+        Ok(crate::request::map_sso_result(self, result).await)
     }
 
     pub async fn logout(&self, token: WarpgateIdToken, redirect_url: Url) -> Result<Url, SsoError> {
@@ -476,7 +590,7 @@ impl SsoClient {
         };
         let mut req: LogoutRequest = url.clone().into();
         req = req.set_id_token_hint(&token);
-        req = req.set_client_id(self.config.client_id().clone());
+        req = req.set_client_id(provider::client_id(&self.config));
         req = req.set_post_logout_redirect_uri(PostLogoutRedirectUrl::from_url(redirect_url));
         Ok(req.http_get_url())
     }
@@ -567,14 +681,6 @@ mod tests {
     }
 
     #[test]
-    fn array_of_strings_sorted() {
-        assert_eq!(
-            flat(json!(["b", "a"])),
-            vec!["a".to_string(), "b".to_string()]
-        );
-    }
-
-    #[test]
     fn single_object_value_and_display() {
         assert_eq!(
             flat(json!({"value": "id1", "display": "Admins"})),
@@ -583,18 +689,18 @@ mod tests {
     }
 
     #[test]
-    fn array_of_objects() {
+    fn idcs_objects_use_id_and_name() {
         assert_eq!(
-            flat(json!([
-                {"value": "id1", "display": "Admins"},
-                {"value": "id2", "display": "Users"}
-            ])),
-            vec![
-                "Admins".to_string(),
-                "Users".to_string(),
-                "id1".to_string(),
-                "id2".to_string()
-            ]
+            flat(json!([{"id": "admin-group-id", "name": "Administrators"}])),
+            vec!["Administrators".to_string(), "admin-group-id".to_string()]
+        );
+    }
+
+    #[test]
+    fn object_with_both_naming_schemes() {
+        assert_eq!(
+            flat(json!([{"id": "g1", "value": "g1", "display": "Admins", "name": "Admins"}])),
+            vec!["Admins".to_string(), "g1".to_string()]
         );
     }
 
@@ -604,11 +710,6 @@ mod tests {
             flat(json!(["x", {"display": "D"}, {"value": "V"}])),
             vec!["D".to_string(), "V".to_string(), "x".to_string()]
         );
-    }
-
-    #[test]
-    fn deduplicates() {
-        assert_eq!(flat(json!(["a", "a"])), vec!["a".to_string()]);
     }
 
     #[test]

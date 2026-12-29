@@ -1,7 +1,7 @@
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, SqlErr};
 use tracing::info;
 use uuid::Uuid;
-use warpgate_common::{GlobalParams, Secret, UserPasswordCredential, WarpgateError};
+use warpgate_common::{GlobalParams, Secret, UserId, UserPasswordCredential, WarpgateError};
 use warpgate_core::Services;
 use warpgate_db_entities::{
     AdminRole, Parameters, PasswordCredential, Role, User, UserAdminRoleAssignment,
@@ -22,8 +22,7 @@ pub async fn command(
     let db = &services.db;
     let parameters = Parameters::Entity::get(db).await?;
 
-    let existing_user = User::Entity::find()
-        .filter(User::Entity::username_eq_ci(username))
+    let existing_user = User::Entity::find_by_username(username)
         .all(db)
         .await?
         .first()
@@ -34,7 +33,7 @@ pub async fn command(
         (x, false)
     } else {
         let values = User::ActiveModel {
-            id: Set(Uuid::new_v4()),
+            id: Set(UserId(Uuid::new_v4())),
             username: Set(username.to_owned()),
             description: Set("".into()),
             credential_policy: Set(serde_json::to_value(
@@ -44,6 +43,7 @@ pub async fn command(
             ldap_server_id: Set(None),
             ldap_object_uuid: Set(None),
             allowed_ip_ranges: Set(serde_json::Value::Null),
+            ..Default::default()
         };
         match values.insert(db).await {
             Ok(user) => {
@@ -59,8 +59,7 @@ pub async fn command(
             // Another node raced, realistically during DB bootstrap in cluster
             Err(err) if matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
                 info!("User {username} was just created elsewhere");
-                let user = User::Entity::find()
-                    .filter(User::Entity::username_eq_ci(username))
+                let user = User::Entity::find_by_username(username)
                     .one(db)
                     .await?
                     .ok_or_else(|| anyhow::anyhow!("User {username} vanished after a conflict"))?;

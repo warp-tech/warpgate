@@ -26,12 +26,12 @@ use warpgate_common::auth::{
     AuthCredential, AuthResult, AuthSelector, AuthState, CredentialKind, RememberApprovalBy,
 };
 use warpgate_common::{
-    Secret, TargetOptionsVariant, TargetSessionId, UserSessionId, WarpgateError,
+    FromTargetOptions, Protocol, Secret, TargetRdpOptions, TargetSessionId, TargetVncOptions,
+    UserSessionId, WarpgateError,
 };
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::approvals::{GatedConnection, admit_target_session};
-use warpgate_core::auth::submit_credential;
-use warpgate_core::login_protection::FailedAttemptInfo;
+use warpgate_core::auth::{submit_credential, unless_refused};
 use warpgate_core::recordings::{DesktopRecorder, DesktopRecordingMetadata};
 use warpgate_core::{
     AdmittedTarget, AuthorizedIdentity, Services, TargetAuthorization, WarpgateServerHandle,
@@ -39,10 +39,21 @@ use warpgate_core::{
 };
 use warpgate_desktop_ui::AuthPrompt;
 
+pub trait DesktopTargetOptions: FromTargetOptions {
+    const PROTOCOL: Protocol;
+}
+
+impl DesktopTargetOptions for TargetVncOptions {
+    const PROTOCOL: Protocol = Protocol::Vnc;
+}
+
+impl DesktopTargetOptions for TargetRdpOptions {
+    const PROTOCOL: Protocol = Protocol::Rdp;
+}
+
 /// A session awaiting its interactive second factor after a valid password.
 pub struct InteractiveAuth {
     pub state_id: UserSessionId,
-    pub username: String,
     pub target_name: String,
     pub remote_ip: IpAddr,
 }
@@ -69,7 +80,7 @@ pub enum DesktopAuthOutcome<O> {
 /// A password-only policy (or a ticket) authorises immediately; a policy that additionally
 /// needs a factor the holding screen can collect (TOTP / web approval) — and *only* such
 /// factors — returns [`DesktopAuthOutcome::NeedsInteractive`]. Anything else fails.
-pub async fn authenticate<O: TargetOptionsVariant>(
+pub async fn authenticate<O: DesktopTargetOptions>(
     services: &Services,
     server_handle: &Arc<Mutex<WarpgateServerHandle>>,
     selector: &str,
@@ -84,27 +95,6 @@ pub async fn authenticate<O: TargetOptionsVariant>(
             target_name,
         } => {
             let remote_ip = remote_address.ip();
-
-            // Brute-force protection: reject blocked IPs / locked users before evaluating
-            // credentials. Fail closed (propagate lookup errors).
-            if services
-                .login_protection
-                .check_ip_blocked(&remote_ip)
-                .await?
-                .is_some()
-            {
-                warn!(ip = %remote_ip, protocol = %O::PROTOCOL, "Desktop auth attempt from blocked IP");
-                return Ok(DesktopAuthOutcome::Failed);
-            }
-            if services
-                .login_protection
-                .check_user_locked(&username)
-                .await?
-                .is_some()
-            {
-                warn!(username = %username, protocol = %O::PROTOCOL, "Desktop auth attempt for locked user");
-                return Ok(DesktopAuthOutcome::Failed);
-            }
 
             let session_id = server_handle.lock().await.user_session_id();
 
@@ -122,7 +112,10 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                     Some(remote_address.ip()),
                     Some("password"),
                 )
-                .await?;
+                .await;
+            let Some(state_arc) = unless_refused(state_arc)? else {
+                return Ok(DesktopAuthOutcome::Failed);
+            };
 
             // Password is mandatory; we don't serve an anonymous session.
             {
@@ -133,17 +126,8 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                     services.config_provider.as_ref(),
                     &services.login_protection,
                 )
-                .await?;
-                if !outcome.is_valid() {
-                    let _ = services
-                        .login_protection
-                        .record_failed_attempt(FailedAttemptInfo {
-                            username: username.clone(),
-                            remote_ip,
-                            protocol: O::PROTOCOL,
-                            credential_type: "password".to_string(),
-                        })
-                        .await;
+                .await;
+                if !unless_refused(outcome)?.is_some_and(|outcome| outcome.is_valid()) {
                     return Ok(DesktopAuthOutcome::Failed);
                 }
             }
@@ -185,7 +169,6 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                 {
                     Ok(DesktopAuthOutcome::NeedsInteractive(InteractiveAuth {
                         state_id: session_id,
-                        username,
                         target_name,
                         remote_ip,
                     }))
@@ -200,6 +183,7 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                 &secret,
                 Some(remote_address.ip()),
                 O::PROTOCOL,
+                &services.post_quantum_policy().await?,
             )
             .await?
             {
@@ -220,13 +204,13 @@ pub async fn authenticate<O: TargetOptionsVariant>(
 /// protocol's options variant. Used after the holding screen completes the
 /// interactive factor; taking the sealed [`AuthorizedIdentity`] means the
 /// authentication behind it happened by construction.
-pub async fn finalize_user_auth<O: TargetOptionsVariant>(
+pub async fn finalize_user_auth<O: DesktopTargetOptions>(
     services: &Services,
     identity: &AuthorizedIdentity,
     target_name: &str,
 ) -> Result<TargetAuthorization<O>> {
     let Some(authorization) =
-        authorize_for_target_by_name(services.config_provider.as_ref(), &identity, target_name)
+        authorize_for_target_by_name(services.config_provider.as_ref(), identity, target_name)
             .await?
     else {
         bail!(
@@ -257,7 +241,7 @@ impl AdmissionHold {
 }
 
 /// Start a target session, holding for approval if needed
-pub async fn admit_desktop_session<O: Send + Sync>(
+pub async fn admit_desktop_session<O: FromTargetOptions + Send + Sync>(
     services: &Services,
     server_handle: &Arc<Mutex<WarpgateServerHandle>>,
     authorization: TargetAuthorization<O>,
@@ -271,7 +255,7 @@ pub async fn admit_desktop_session<O: Send + Sync>(
         None => RememberApprovalBy::Nothing,
     };
 
-    admit_target_session(
+    Box::pin(admit_target_session(
         services,
         server_handle,
         authorization,
@@ -283,7 +267,7 @@ pub async fn admit_desktop_session<O: Send + Sync>(
             hold.awaiting_approval.store(true, Ordering::Relaxed);
             Ok(())
         },
-    )
+    ))
     .await?
     .admitted()
 }
@@ -311,7 +295,7 @@ pub async fn start_recording(
 ) -> Option<DesktopRecorder> {
     match services
         .recordings
-        .start::<DesktopRecorder, _>(target_session_id, None, DesktopRecordingMetadata::Desktop)
+        .start::<DesktopRecorder, _>(target_session_id, DesktopRecordingMetadata::Desktop)
         .await
     {
         Ok(recorder) => recorder,

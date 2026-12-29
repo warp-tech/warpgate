@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.3-labs
 # hadolint global ignore=DL3008
-FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS build
+FROM rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS build
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -9,7 +9,7 @@ RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates-java nodejs default-jre-headless \
     && rm -rf /var/lib/apt/lists/* \
-    && cargo install --locked just@1.4.0
+    && cargo install --locked just@1.4.0 cargo-auditable@0.7.8
 
 COPY . /opt/warpgate
 
@@ -24,14 +24,14 @@ WORKDIR /opt/warpgate
 RUN just npm ci \
     && just openapi \
     && just npm run build \
-    && cargo build --features mysql,postgres,rdp-openssl-tls --release
+    && cargo auditable build --features mysql,postgres,rdp-openssl-tls --release
 
 ARG USER_ID=1000
 RUN adduser warpgate --disabled-password --gecos "" --uid ${USER_ID} --home /data --shell /usr/sbin/nologin \
     && mkdir -p /data \
     && chown -R ${USER_ID}:${USER_ID} /data
 
-FROM gcr.io/distroless/cc-debian12
+FROM gcr.io/distroless/cc-debian13
 LABEL maintainer=heywoodlh
 
 COPY --from=build /etc/passwd /etc/passwd

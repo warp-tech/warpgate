@@ -16,7 +16,7 @@
     import { onDestroy, onMount } from 'svelte'
     import PlayerToolbar from './PlayerToolbar.svelte'
     import { PlaybackController } from './playbackController'
-    import type { Keyframe } from './rangeStream'
+    import { fetchNdjson, type Keyframe } from './rangeStream'
 
     export let recording: Recording
 
@@ -124,29 +124,13 @@
         }
         ctx = canvas.getContext('2d')
 
-        const response = await fetch(INDEX_URL)
-        if (!response.ok) {
-            throw new Error(
-                `Failed to fetch index: ${response.status} ${response.statusText}`,
-            )
-        }
         // Parse the whole (small) index once: seek anchors, input timestamps for the
         // heatmap, and the first resize so we can size the canvas at t=0.
-        const text = await response.text()
         const keyframes: Keyframe[] = []
         const inputTimes: number[] = []
         let total = 0
         let firstResize: { width: number; height: number } | null = null
-        for (const line of text.split('\n')) {
-            if (!line.trim()) {
-                continue
-            }
-            let entry: IndexLine
-            try {
-                entry = JSON.parse(line) as IndexLine
-            } catch {
-                continue
-            }
+        for (const entry of await fetchNdjson<IndexLine>(INDEX_URL)) {
             total = Math.max(total, entry.time)
             switch (entry.type) {
                 case 'keyframe':

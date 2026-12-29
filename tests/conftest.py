@@ -209,6 +209,7 @@ class WarpgateProcess:
     kubernetes_port: int
     vnc_port: int
     rdp_port: int
+    socks_port: int
     # Everything the gateway wrote, for asserting on its log; unset when the
     # caller redirected its output elsewhere.
     log_path: Optional[Path] = None
@@ -419,10 +420,18 @@ class ProcessManager:
         )
         return port
 
-    def start_mysql_server(self):
+    def start_mysql_server(self, *mysqld_args):
         port = alloc_port()
         self.start(
-            ["docker", "run", "--rm", "-p", f"{port}:3306", "warpgate-e2e-mysql-server"]
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-p",
+                f"{port}:3306",
+                "warpgate-e2e-mysql-server",
+                *mysqld_args,
+            ]
         )
         return port
 
@@ -463,9 +472,14 @@ class ProcessManager:
         )
         return port
 
-    def start_postgres_server(self):
+    def start_postgres_server(self, host_auth_method=None):
         port = alloc_port()
         container_name = f"warpgate-e2e-postgres-server-{uuid.uuid4()}"
+        env = (
+            ["-e", f"POSTGRES_HOST_AUTH_METHOD={host_auth_method}"]
+            if host_auth_method
+            else []
+        )
         self.start(
             [
                 "docker",
@@ -475,6 +489,7 @@ class ProcessManager:
                 container_name,
                 "-p",
                 f"{port}:5432",
+                *env,
                 "warpgate-e2e-postgres-server",
             ]
         )
@@ -968,14 +983,28 @@ class ProcessManager:
         config_patch=None,
         args=None,
         share_with: Optional[WarpgateProcess] = None,
+        own_config_dir=False,
         stderr=None,
         stdout=None,
         http_port=None,
         database_url=None,
         env=None,
         import_host_keys=True,
+        import_sso_from_config=False,
     ) -> WarpgateProcess:
         args = args or ["run", "--enable-admin-token"]
+
+        # SSO providers are stored in the database, and the config section is
+        # only imported on upgrade. Tests describe them in the config's shape.
+        # They are created through the API unless a test asks for the upgrade
+        sso_providers = []
+        if (
+            config_patch
+            and "sso_providers" in config_patch
+            and not import_sso_from_config
+        ):
+            config_patch = dict(config_patch)
+            sso_providers = config_patch.pop("sso_providers")
 
         if share_with:
             import yaml
@@ -989,6 +1018,7 @@ class ProcessManager:
             kubernetes_port = alloc_port()
             vnc_port = alloc_port()
             rdp_port = alloc_port()
+            socks_port = alloc_port()
 
             config = yaml.safe_load(share_with.config_path.open())
             for section, port in [
@@ -1002,10 +1032,20 @@ class ProcessManager:
             ]:
                 if isinstance(config.get(section), dict):
                     config[section]["listen"] = f"0.0.0.0:{port}"
+            config["socks"]["listen"] = f"127.0.0.1:{socks_port}"
             if config_patch:
                 always_merger.merge(config, config_patch)
             # Same directory as the shared config so relative DB/cert paths resolve.
-            config_path = share_with.config_path.parent / f"warpgate-{uuid.uuid4()}.yaml"
+            config_dir = share_with.config_path.parent
+            if own_config_dir:
+                # Relative paths in the config, such as the recordings path,
+                # resolve to this node's own directory
+                config_dir = self.ctx.tmpdir / f"wg-peer-{uuid.uuid4()}"
+                config_dir.mkdir()
+                # The VNC and RDP listeners use a relative certificate path
+                for name in ["tls.certificate.pem", "tls.key.pem"]:
+                    shutil.copy(share_with.config_path.parent / name, config_dir / name)
+            config_path = config_dir / f"warpgate-{uuid.uuid4()}.yaml"
             with config_path.open("w") as f:
                 yaml.safe_dump(config, f)
         else:
@@ -1016,6 +1056,7 @@ class ProcessManager:
             kubernetes_port = alloc_port()
             vnc_port = alloc_port()
             rdp_port = alloc_port()
+            socks_port = alloc_port()
 
             data_dir = self.ctx.tmpdir / f"wg-data-{uuid.uuid4()}"
             data_dir.mkdir(parents=True)
@@ -1112,10 +1153,32 @@ class ProcessManager:
                 "certificate": "tls.certificate.pem",
                 "key": "tls.key.pem",
             }
+            # Without `allow_cleartext` the SOCKS listener stays off on a
+            # non-loopback address
+            config["socks"] = {
+                "enable": True,
+                "listen": f"127.0.0.1:{socks_port}",
+            }
             if config_patch:
                 always_merger.merge(config, config_patch)
             with config_path.open("w") as f:
                 yaml.safe_dump(config, f)
+
+            if import_sso_from_config:
+                # Setup already ran every migration. Without the record of the
+                # provider import, the start below is an upgrade from a version
+                # that read the providers from the config
+                import sqlite3
+
+                assert not database_url, "the import rewind only knows SQLite"
+                db = sqlite3.connect(data_dir / "db" / "db.sqlite3")
+                [(version,)] = db.execute(
+                    "SELECT version FROM seaql_migrations WHERE version LIKE '%_sso_providers'"
+                ).fetchall()
+                db.execute("DELETE FROM seaql_migrations WHERE version = ?", (version,))
+                db.execute("DROP TABLE sso_providers")
+                db.commit()
+                db.close()
 
         log_path = None
         if stdout is None and stderr is None:
@@ -1142,8 +1205,34 @@ class ProcessManager:
             kubernetes_port,
             vnc_port,
             rdp_port,
+            socks_port,
         ):
             port_owners[port] = p
+        if sso_providers:
+            wait_port(http_port, for_process=p, recv=False)
+            for provider in sso_providers:
+                # The config file migration does the same to this older shape
+                provider = {**provider, "provider": dict(provider["provider"])}
+                for key in ("role_mappings", "admin_role_mappings"):
+                    mappings = provider["provider"].pop(key, None)
+                    if mappings is not None:
+                        provider[key] = {
+                            group: [roles] if isinstance(roles, str) else roles
+                            for group, roles in mappings.items()
+                        }
+                response = requests.post(
+                    f"https://127.0.0.1:{http_port}/@warpgate/admin/api/sso-providers",
+                    json={
+                        "return_url_domain": "external_host",
+                        "return_url_prefix": "@",
+                        "match_by": "email",
+                        **provider,
+                        "skip_verification": True,
+                    },
+                    headers={"X-Warpgate-Token": "token-value"},
+                    verify=False,
+                )
+                assert response.status_code == 201, response.text
         return WarpgateProcess(
             process=p,
             config_path=config_path,
@@ -1154,6 +1243,7 @@ class ProcessManager:
             kubernetes_port=kubernetes_port,
             vnc_port=vnc_port,
             rdp_port=rdp_port,
+            socks_port=socks_port,
             log_path=log_path,
         )
 
@@ -1240,6 +1330,23 @@ def shared_wg(processes: ProcessManager):
     wait_port(wg.http_port, for_process=wg.process, recv=False)
     wait_port(wg.ssh_port, for_process=wg.process)
     wait_port(wg.kubernetes_port, for_process=wg.process, recv=False)
+    # Fresh installs enable login protection, and failed logins from every test
+    # on this worker would add up until ::1 is blocked. Tests that exercise it
+    # start their own instance. A block here fails every later test on the
+    # worker with 401s, so the disable is checked rather than assumed, and the
+    # attempt limit is raised in case it is ever switched back on.
+    with _admin_client_context(f"https://localhost:{wg.http_port}") as api:
+        api.update_parameters(
+            sdk.ParameterUpdate(
+                login_protection_enabled=False,
+                lp_ip_max_attempts=1_000_000,
+            )
+        )
+        params = api.get_parameters()
+        assert params.login_protection_enabled is False, (
+            "login protection stayed enabled on the shared instance"
+        )
+        assert params.lp_ip_max_attempts == 1_000_000
     yield wg
 
 
@@ -1247,7 +1354,7 @@ def shared_wg(processes: ProcessManager):
 # endpoint.  previously everyone called ``admin_client(url)`` directly;
 # a fixture lets us compute the URL from ``shared_wg`` once and removes
 # boilerplate from individual tests.
-from .api_client import admin_client as _admin_client_context  # noqa: E402
+from .api_client import admin_client as _admin_client_context, sdk  # noqa: E402
 
 
 @pytest.fixture

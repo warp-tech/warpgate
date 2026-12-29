@@ -230,7 +230,7 @@
             {#if authState === ApiAuthState.NotStarted ||
                 authState === ApiAuthState.Failed ||
                 authState === ApiAuthState.IpRejected}
-                <h1 style="margin-left: -4px">Welcome</h1>
+                <h1 style="margin-left: -4px;">Welcome</h1>
             {:else}
                 <h1>Continue login</h1>
             {/if}
@@ -304,9 +304,7 @@
             authState === ApiAuthState.Failed ||
             authState === ApiAuthState.IpRejected}
             <Loadable promise={ssoProvidersPromise}>
-                {#snippet children(
-                    ssoProviders,
-                )}
+                {#snippet children(ssoProviders)}
                     {#if ssoProviders.length &&
                         passwordLoginAllowed &&
                         !(passwordLoginMinimized && !showPasswordLogin)}
@@ -377,7 +375,7 @@
 
 <style lang="scss">
     h1 {
-        font-size: 3rem;
+        font-size: clamp(2rem, 1.25rem + 3vw, 3rem);
     }
 
     .sso-buttons {
@@ -400,7 +398,7 @@
         margin: 1.5rem 0;
         font-style: italic;
         font-size: 0.75rem;
-        opacity: 0.5;
+        color: var(--bs-secondary-color);
 
         &::before {
             content: '';

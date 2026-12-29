@@ -99,7 +99,7 @@ impl Decode<'_> for ProgressiveBlockHeader {
         ensure_fixed_part_size!(in: src);
         let raw = src.read_u16();
         let block_type = ProgressiveBlockType::from_u16(raw)
-            .ok_or_else(|| invalid_field_err!("blockType", "unknown progressive block type"))?;
+            .ok_or_else(|| invalid_field_err!("blockType", "unknown progressive block type", in: src))?;
         let block_len = src.read_u32();
         Ok(Self { block_type, block_len })
     }
@@ -134,6 +134,10 @@ impl ComponentCodecQuant {
     /// 10 nibbles packed into 5 bytes.
     pub const SIZE: usize = 5;
     const FIXED_PART_SIZE: usize = Self::SIZE;
+    /// Largest value of a field, each being four bits wide in [2.2.4.2.1.5.2] RFX_COMPONENT_CODEC_QUANT.
+    ///
+    /// [2.2.4.2.1.5.2]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/6b27ae71-00cc-479f-a414-ff4d9e79a465
+    const MAX_VALUE: u8 = 15;
 
     /// All-zero quant (no extra quantization, full quality).
     pub const LOSSLESS: Self = Self {
@@ -166,11 +170,34 @@ impl ComponentCodecQuant {
             _ => 0,
         }
     }
+
+    fn fields(&self) -> [(&'static str, u8); 10] {
+        [
+            ("ll3", self.ll3),
+            ("hl3", self.hl3),
+            ("lh3", self.lh3),
+            ("hh3", self.hh3),
+            ("hl2", self.hl2),
+            ("lh2", self.lh2),
+            ("hh2", self.hh2),
+            ("hl1", self.hl1),
+            ("lh1", self.lh1),
+            ("hh1", self.hh1),
+        ]
+    }
 }
 
 impl Encode for ComponentCodecQuant {
     fn encode(&self, dst: &mut WriteCursor<'_>) -> EncodeResult<()> {
         ensure_fixed_part_size!(in: dst);
+
+        // A wider value would not survive the packing, since its upper bits go into the neighbouring field or are lost.
+        for (field, value) in self.fields() {
+            if Self::MAX_VALUE < value {
+                return Err(invalid_field_err!(field, "quantization value exceeds maximum of 15", in: dst));
+            }
+        }
+
         // Progressive nibble order: LL3|HL3, LH3|HH3, HL2|LH2, HH2|HL1, LH1|HH1
         dst.write_u8(self.ll3 | (self.hl3 << 4));
         dst.write_u8(self.lh3 | (self.hh3 << 4));
@@ -229,11 +256,27 @@ impl ProgressiveCodecQuant {
     /// 1 byte quality + 3 x 5 bytes = 16 bytes.
     pub const SIZE: usize = 16;
     const FIXED_PART_SIZE: usize = Self::SIZE;
+    /// Largest value of a field of the three component tables, as [2.2.4.2.1.5.2] RFX_COMPONENT_CODEC_QUANT limits it
+    /// inside RFX_PROGRESSIVE_CODEC_QUANT.
+    ///
+    /// [2.2.4.2.1.5.2]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/6b27ae71-00cc-479f-a414-ff4d9e79a465
+    const MAX_QUANT_VALUE: u8 = 8;
 }
 
 impl Encode for ProgressiveCodecQuant {
     fn encode(&self, dst: &mut WriteCursor<'_>) -> EncodeResult<()> {
         ensure_fixed_part_size!(in: dst);
+
+        for (field, quant) in [
+            ("yQuantValues", &self.y_quant),
+            ("cbQuantValues", &self.cb_quant),
+            ("crQuantValues", &self.cr_quant),
+        ] {
+            if quant.fields().iter().any(|&(_, value)| Self::MAX_QUANT_VALUE < value) {
+                return Err(invalid_field_err!(field, "progressive quantization value exceeds maximum of 8", in: dst));
+            }
+        }
+
         dst.write_u8(self.quality);
         self.y_quant.encode(dst)?;
         self.cb_quant.encode(dst)?;
@@ -303,11 +346,11 @@ impl Decode<'_> for ProgressiveSyncPdu {
         ensure_fixed_part_size!(in: src);
         let magic = src.read_u32();
         if magic != SYNC_MAGIC {
-            return Err(invalid_field_err!("magic", "invalid progressive sync magic"));
+            return Err(invalid_field_err!("magic", "invalid progressive sync magic", in: src));
         }
         let version = src.read_u16();
         if version != SYNC_VERSION {
-            return Err(invalid_field_err!("version", "unsupported progressive version"));
+            return Err(invalid_field_err!("version", "unsupported progressive version", in: src));
         }
         Ok(Self)
     }
@@ -394,22 +437,48 @@ pub struct ProgressiveContextPdu {
     pub flags: u8,
 }
 
-/// Bit 0 of context flags: use reduce-extrapolate DWT.
+/// RFX_DWT_REDUCE_EXTRAPOLATE in [2.2.4.2.1.5] RFX_PROGRESSIVE_REGION flags.
+///
+/// Indicates that the discrete wavelet transform (DWT) uses the "Reduce-Extrapolate" method.
+///
+/// [2.2.4.2.1.5]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/ffa9dcfc-610c-4cc5-86ba-d9435cfb37aa
 pub const FLAG_DWT_REDUCE_EXTRAPOLATE: u8 = 0x01;
+
+/// RFX_SUBBAND_DIFFING in [2.2.4.2.1.4] RFX_PROGRESSIVE_CONTEXT flags.
+///
+/// Indicates that sub-band diffing is enabled. A decoder does not need this bit: each tile's
+/// [`TILE_FLAG_DIFFERENCE`] says whether that tile carries coefficient differences.
+///
+/// [2.2.4.2.1.4]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/89c2eaef-6bd1-4cb1-a80e-bfc161ccdbbf
+pub const CONTEXT_FLAG_SUBBAND_DIFFING: u8 = 0x01;
+
+/// RFX_TILE_DIFFERENCE in TILE_SIMPLE and TILE_FIRST flags.
+///
+/// The tile payload contains DWT coefficient deltas from the retained reference
+/// for the same tile instead of original coefficients.
+pub const TILE_FLAG_DIFFERENCE: u8 = 0x01;
 
 impl ProgressiveContextPdu {
     const NAME: &'static str = "ProgressiveContext";
     const FIXED_PART_SIZE: usize = 1 /* ctxId */ + 2 /* tileSize */ + 1 /* flags */;
 
-    /// Whether the reduce-extrapolate DWT variant is selected.
+    /// Whether bit 0 of the CONTEXT flags is set.
+    ///
+    /// That bit is RFX_SUBBAND_DIFFING, not the DWT variant.
+    #[deprecated(note = "the DWT variant is `ProgressiveRegion::uses_reduce_extrapolate`")]
     pub fn uses_reduce_extrapolate(&self) -> bool {
-        self.flags & FLAG_DWT_REDUCE_EXTRAPOLATE != 0
+        self.flags & CONTEXT_FLAG_SUBBAND_DIFFING != 0
     }
 }
 
 impl Encode for ProgressiveContextPdu {
     fn encode(&self, dst: &mut WriteCursor<'_>) -> EncodeResult<()> {
         ensure_fixed_part_size!(in: dst);
+
+        if self.tile_size != TILE_SIZE {
+            return Err(invalid_field_err!("tileSize", "only 64x64 tiles supported", in: dst));
+        }
+
         dst.write_u8(self.context_id);
         dst.write_u16(self.tile_size);
         dst.write_u8(self.flags);
@@ -431,7 +500,7 @@ impl Decode<'_> for ProgressiveContextPdu {
         let context_id = src.read_u8();
         let tile_size = src.read_u16();
         if tile_size != TILE_SIZE {
-            return Err(invalid_field_err!("tileSize", "only 64x64 tiles supported"));
+            return Err(invalid_field_err!("tileSize", "only 64x64 tiles supported", in: src));
         }
         let flags = src.read_u8();
         Ok(Self {
@@ -477,10 +546,10 @@ impl Encode for TileSimple<'_> {
         dst.write_u16(self.x_idx);
         dst.write_u16(self.y_idx);
         dst.write_u8(self.flags);
-        dst.write_u16(cast_length!("yLen", self.y_data.len())?);
-        dst.write_u16(cast_length!("cbLen", self.cb_data.len())?);
-        dst.write_u16(cast_length!("crLen", self.cr_data.len())?);
-        dst.write_u16(cast_length!("tailLen", self.tail_data.len())?);
+        dst.write_u16(cast_length!("yLen", self.y_data.len(), in: dst)?);
+        dst.write_u16(cast_length!("cbLen", self.cb_data.len(), in: dst)?);
+        dst.write_u16(cast_length!("crLen", self.cr_data.len(), in: dst)?);
+        dst.write_u16(cast_length!("tailLen", self.tail_data.len(), in: dst)?);
         dst.write_slice(self.y_data);
         dst.write_slice(self.cb_data);
         dst.write_slice(self.cr_data);
@@ -567,10 +636,10 @@ impl Encode for TileFirst<'_> {
         dst.write_u16(self.y_idx);
         dst.write_u8(self.flags);
         dst.write_u8(self.quality);
-        dst.write_u16(cast_length!("yLen", self.y_data.len())?);
-        dst.write_u16(cast_length!("cbLen", self.cb_data.len())?);
-        dst.write_u16(cast_length!("crLen", self.cr_data.len())?);
-        dst.write_u16(cast_length!("tailLen", self.tail_data.len())?);
+        dst.write_u16(cast_length!("yLen", self.y_data.len(), in: dst)?);
+        dst.write_u16(cast_length!("cbLen", self.cb_data.len(), in: dst)?);
+        dst.write_u16(cast_length!("crLen", self.cr_data.len(), in: dst)?);
+        dst.write_u16(cast_length!("tailLen", self.tail_data.len(), in: dst)?);
         dst.write_slice(self.y_data);
         dst.write_slice(self.cb_data);
         dst.write_slice(self.cr_data);
@@ -661,12 +730,12 @@ impl Encode for TileUpgrade<'_> {
         dst.write_u16(self.x_idx);
         dst.write_u16(self.y_idx);
         dst.write_u8(self.quality);
-        dst.write_u16(cast_length!("ySrlLen", self.y_srl_data.len())?);
-        dst.write_u16(cast_length!("yRawLen", self.y_raw_data.len())?);
-        dst.write_u16(cast_length!("cbSrlLen", self.cb_srl_data.len())?);
-        dst.write_u16(cast_length!("cbRawLen", self.cb_raw_data.len())?);
-        dst.write_u16(cast_length!("crSrlLen", self.cr_srl_data.len())?);
-        dst.write_u16(cast_length!("crRawLen", self.cr_raw_data.len())?);
+        dst.write_u16(cast_length!("ySrlLen", self.y_srl_data.len(), in: dst)?);
+        dst.write_u16(cast_length!("yRawLen", self.y_raw_data.len(), in: dst)?);
+        dst.write_u16(cast_length!("cbSrlLen", self.cb_srl_data.len(), in: dst)?);
+        dst.write_u16(cast_length!("cbRawLen", self.cb_raw_data.len(), in: dst)?);
+        dst.write_u16(cast_length!("crSrlLen", self.cr_srl_data.len(), in: dst)?);
+        dst.write_u16(cast_length!("crRawLen", self.cr_raw_data.len(), in: dst)?);
         dst.write_slice(self.y_srl_data);
         dst.write_slice(self.y_raw_data);
         dst.write_slice(self.cb_srl_data);
@@ -763,6 +832,14 @@ impl ProgressiveTile<'_> {
             Self::Upgrade(t) => t.y_idx,
         }
     }
+
+    fn quant_indices(&self) -> [u8; 3] {
+        match self {
+            Self::Simple(t) => [t.quant_idx_y, t.quant_idx_cb, t.quant_idx_cr],
+            Self::First(t) => [t.quant_idx_y, t.quant_idx_cb, t.quant_idx_cr],
+            Self::Upgrade(t) => [t.quant_idx_y, t.quant_idx_cb, t.quant_idx_cr],
+        }
+    }
 }
 
 /// RFX_PROGRESSIVE_REGION: the main container holding rects, quant tables, and tiles.
@@ -782,6 +859,11 @@ impl ProgressiveRegion<'_> {
     /// tileSize(1) + numRects(2) + numQuant(1) + numProgQuant(1)
     /// + flags(1) + numTiles(2) + tileDataSize(4) = 12 bytes.
     const HEADER_SIZE: usize = 12;
+    /// Largest `numQuant` of [2.2.4.2.1.5] RFX_PROGRESSIVE_REGION.
+    ///
+    /// [2.2.4.2.1.5]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/ffa9dcfc-610c-4cc5-86ba-d9435cfb37aa
+    const MAX_QUANT_COUNT: usize = 7;
+    const TILE_SIZE: u8 = 0x40;
 
     /// Whether this region uses the reduce-extrapolate DWT variant.
     pub fn uses_reduce_extrapolate(&self) -> bool {
@@ -793,12 +875,29 @@ impl Encode for ProgressiveRegion<'_> {
     fn encode(&self, dst: &mut WriteCursor<'_>) -> EncodeResult<()> {
         ensure_size!(in: dst, size: self.size());
 
+        // The decoder refuses each of these, so writing one would produce a region it cannot read back.
+        if self.tile_size != Self::TILE_SIZE {
+            return Err(invalid_field_err!("tileSize", "only 64x64 tiles supported", in: dst));
+        }
+        if self.rects.is_empty() {
+            return Err(invalid_field_err!("numRects", "region must contain at least one rectangle", in: dst));
+        }
+        let quant_count = self.quant_vals.len();
+        if Self::MAX_QUANT_COUNT < quant_count {
+            return Err(invalid_field_err!("numQuant", "quant count exceeds maximum of 7", in: dst));
+        }
+        for tile in &self.tiles {
+            if tile.quant_indices().iter().any(|&i| quant_count <= usize::from(i)) {
+                return Err(invalid_field_err!("quantIdx", "tile quant index out of range", in: dst));
+            }
+        }
+
         dst.write_u8(self.tile_size);
-        dst.write_u16(cast_length!("numRects", self.rects.len())?);
-        dst.write_u8(cast_length!("numQuant", self.quant_vals.len())?);
-        dst.write_u8(cast_length!("numProgQuant", self.quant_prog_vals.len())?);
+        dst.write_u16(cast_length!("numRects", self.rects.len(), in: dst)?);
+        dst.write_u8(cast_length!("numQuant", self.quant_vals.len(), in: dst)?);
+        dst.write_u8(cast_length!("numProgQuant", self.quant_prog_vals.len(), in: dst)?);
         dst.write_u8(self.flags);
-        dst.write_u16(cast_length!("numTiles", self.tiles.len())?);
+        dst.write_u16(cast_length!("numTiles", self.tiles.len(), in: dst)?);
 
         // Compute tile data size (sum of block header + tile body for each tile)
         let tile_data_size: usize = self
@@ -813,7 +912,7 @@ impl Encode for ProgressiveRegion<'_> {
                     }
             })
             .sum();
-        dst.write_u32(cast_length!("tileDataSize", tile_data_size)?);
+        dst.write_u32(cast_length!("tileDataSize", tile_data_size, in: dst)?);
 
         for rect in &self.rects {
             rect.encode(dst)?;
@@ -832,7 +931,7 @@ impl Encode for ProgressiveRegion<'_> {
                 ProgressiveTile::First(f) => (ProgressiveBlockType::TileFirst, f.size()),
                 ProgressiveTile::Upgrade(u) => (ProgressiveBlockType::TileUpgrade, u.size()),
             };
-            let block_len: u32 = cast_length!("tileBlockLen", ProgressiveBlockHeader::SIZE + body_size)?;
+            let block_len: u32 = cast_length!("tileBlockLen", ProgressiveBlockHeader::SIZE + body_size, in: dst)?;
             let header = ProgressiveBlockHeader { block_type, block_len };
             header.encode(dst)?;
             match tile {
@@ -874,8 +973,8 @@ impl<'de> Decode<'de> for ProgressiveRegion<'de> {
         ensure_size!(ctx: Self::NAME, in: src, size: Self::HEADER_SIZE);
 
         let tile_size = src.read_u8();
-        if tile_size != 0x40 {
-            return Err(invalid_field_err!("tileSize", "only 64x64 tiles supported"));
+        if tile_size != Self::TILE_SIZE {
+            return Err(invalid_field_err!("tileSize", "only 64x64 tiles supported", in: src));
         }
 
         let num_rects = usize::from(src.read_u16());
@@ -884,13 +983,11 @@ impl<'de> Decode<'de> for ProgressiveRegion<'de> {
         let flags = src.read_u8();
 
         if num_rects == 0 {
-            return Err(invalid_field_err!(
-                "numRects",
-                "region must contain at least one rectangle"
-            ));
+            return Err(invalid_field_err!( "numRects",
+                "region must contain at least one rectangle", in: src));
         }
-        if num_quant > 7 {
-            return Err(invalid_field_err!("numQuant", "quant count exceeds maximum of 7"));
+        if Self::MAX_QUANT_COUNT < num_quant {
+            return Err(invalid_field_err!("numQuant", "quant count exceeds maximum of 7", in: src));
         }
         let num_tiles = usize::from(src.read_u16());
         let _tile_data_size = src.read_u32();
@@ -921,8 +1018,8 @@ impl<'de> Decode<'de> for ProgressiveRegion<'de> {
             let body_len = header
                 .block_len
                 .checked_sub(BLOCK_HEADER_SIZE_U32)
-                .ok_or_else(|| invalid_field_err!("blockLen", "tile block length too small"))?;
-            let body_len: usize = cast_length!("tileBodyLen", body_len)?;
+                .ok_or_else(|| invalid_field_err!("blockLen", "tile block length too small", in: src))?;
+            let body_len: usize = cast_length!("tileBodyLen", body_len, in: src)?;
             ensure_size!(ctx: Self::NAME, in: src, size: body_len);
             let tile_src = &mut ReadCursor::new(src.read_slice(body_len));
 
@@ -931,7 +1028,7 @@ impl<'de> Decode<'de> for ProgressiveRegion<'de> {
                 ProgressiveBlockType::TileFirst => ProgressiveTile::First(TileFirst::decode(tile_src)?),
                 ProgressiveBlockType::TileUpgrade => ProgressiveTile::Upgrade(TileUpgrade::decode(tile_src)?),
                 _ => {
-                    return Err(invalid_field_err!("blockType", "expected tile block inside region"));
+                    return Err(invalid_field_err!("blockType", "expected tile block inside region", in: src));
                 }
             };
             tiles.push(tile);
@@ -939,13 +1036,8 @@ impl<'de> Decode<'de> for ProgressiveRegion<'de> {
 
         let quant_count = quant_vals.len();
         for tile in &tiles {
-            let indices = match tile {
-                ProgressiveTile::Simple(t) => [t.quant_idx_y, t.quant_idx_cb, t.quant_idx_cr],
-                ProgressiveTile::First(t) => [t.quant_idx_y, t.quant_idx_cb, t.quant_idx_cr],
-                ProgressiveTile::Upgrade(t) => [t.quant_idx_y, t.quant_idx_cb, t.quant_idx_cr],
-            };
-            if indices.iter().any(|&i| usize::from(i) >= quant_count) {
-                return Err(invalid_field_err!("quantIdx", "tile quant index out of range"));
+            if tile.quant_indices().iter().any(|&i| usize::from(i) >= quant_count) {
+                return Err(invalid_field_err!("quantIdx", "tile quant index out of range", in: src));
             }
         }
 
@@ -1109,8 +1201,8 @@ mod tests {
                 lh2: 6,
                 hh2: 7,
                 hl1: 8,
-                lh1: 9,
-                hh1: 10,
+                lh1: 0,
+                hh1: 1,
             },
             cb_quant: ComponentCodecQuant::LOSSLESS,
             cr_quant: ComponentCodecQuant::LOSSLESS,
@@ -1147,9 +1239,8 @@ mod tests {
         let original = ProgressiveContextPdu {
             context_id: 0,
             tile_size: 0x0040,
-            flags: FLAG_DWT_REDUCE_EXTRAPOLATE,
+            flags: CONTEXT_FLAG_SUBBAND_DIFFING,
         };
-        assert!(original.uses_reduce_extrapolate());
 
         let mut buf = [0u8; ProgressiveContextPdu::FIXED_PART_SIZE];
         original.encode(&mut WriteCursor::new(&mut buf)).unwrap();
@@ -1170,7 +1261,7 @@ mod tests {
             quant_idx_cr: 0,
             x_idx: 3,
             y_idx: 7,
-            flags: 0,
+            flags: TILE_FLAG_DIFFERENCE,
             y_data,
             cb_data,
             cr_data,
@@ -1184,6 +1275,7 @@ mod tests {
         assert_eq!(decoded.y_data, y_data);
         assert_eq!(decoded.cb_data, cb_data);
         assert_eq!(decoded.cr_data, cr_data);
+        assert_eq!(decoded.flags, TILE_FLAG_DIFFERENCE);
     }
 
     #[test]
@@ -1194,7 +1286,7 @@ mod tests {
             quant_idx_cr: 0,
             x_idx: 0,
             y_idx: 0,
-            flags: 0,
+            flags: TILE_FLAG_DIFFERENCE,
             quality: 0x40,
             y_data: &[10, 20],
             cb_data: &[30],
@@ -1206,6 +1298,7 @@ mod tests {
         let decoded = TileFirst::decode(&mut ReadCursor::new(&buf)).unwrap();
         assert_eq!(decoded.quality, 0x40);
         assert_eq!(decoded.quant_idx_cb, 1);
+        assert_eq!(decoded.flags, TILE_FLAG_DIFFERENCE);
     }
 
     #[test]
@@ -1246,11 +1339,12 @@ mod tests {
             lh1: 8,
             hh1: 9,
         };
+        let stage_quant = ComponentCodecQuant { hh1: 8, ..quant };
         let prog_quant = ProgressiveCodecQuant {
             quality: 0x40,
-            y_quant: quant,
-            cb_quant: quant,
-            cr_quant: quant,
+            y_quant: stage_quant,
+            cb_quant: stage_quant,
+            cr_quant: stage_quant,
         };
 
         let region = ProgressiveRegion {
@@ -1284,7 +1378,7 @@ mod tests {
             ProgressiveBlock::Context(ProgressiveContextPdu {
                 context_id: 0,
                 tile_size: 0x0040,
-                flags: FLAG_DWT_REDUCE_EXTRAPOLATE,
+                flags: CONTEXT_FLAG_SUBBAND_DIFFING,
             }),
             ProgressiveBlock::FrameBegin(ProgressiveFrameBeginPdu {
                 frame_index: 0,

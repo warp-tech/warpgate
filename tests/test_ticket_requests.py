@@ -1,3 +1,4 @@
+import pytest
 import requests
 from uuid import uuid4
 
@@ -29,7 +30,13 @@ def _disable_self_service(url):
 
 
 class TestTicketRequests:
-    def _setup_user_and_target(self, api, echo_server_port):
+    def _setup_user_and_target(
+        self,
+        api,
+        echo_server_port,
+        *,
+        ticket_max_duration_seconds=None,
+    ):
         """Create a user with role-based access to an HTTP target."""
         role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
         user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
@@ -43,6 +50,7 @@ class TestTicketRequests:
                 require_approval=False,
                 ticket_requests_disabled=False,
                 ticket_require_approval=False,
+                ticket_max_duration_seconds=ticket_max_duration_seconds,
                 options=sdk.TargetOptions(
                     sdk.TargetOptionsTargetHTTPOptions(
                         kind="Http",
@@ -68,6 +76,40 @@ class TestTicketRequests:
         )
         assert resp.status_code // 100 == 2
         return session
+
+    @pytest.mark.parametrize("target_limit", [1800, None])
+    def test_request_targets_expose_target_duration_limit(
+        self,
+        echo_server_port,
+        shared_wg: WarpgateProcess,
+        target_limit,
+    ):
+        """The request form gets the target's own cap; null means the global
+        one from /info applies."""
+        url = f"https://localhost:{shared_wg.http_port}"
+        with admin_client(url) as api:
+            user, target, _ = self._setup_user_and_target(
+                api,
+                echo_server_port,
+                ticket_max_duration_seconds=target_limit,
+            )
+            api.update_parameters(
+                _default_params(
+                    ticket_self_service_enabled=True,
+                    ticket_max_duration_seconds=7200,
+                )
+            )
+
+        try:
+            session = self._login(url, user.username)
+            response = session.get(f"{url}/@warpgate/api/ticket-request-targets")
+            response.raise_for_status()
+            returned_target = next(
+                item for item in response.json() if item["id"] == str(target.id)
+            )
+            assert returned_target["ticket_max_duration_seconds"] == target_limit
+        finally:
+            _disable_self_service(url)
 
     def test_self_service_disabled_by_default(
         self,
@@ -285,7 +327,8 @@ class TestTicketRequests:
         echo_server_port,
         shared_wg: WarpgateProcess,
     ):
-        """Activating when the target has been deleted returns 410."""
+        """Activating after the target was deleted returns 404: the request
+        is cascade-deleted with the target."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
             user, target, role = self._setup_user_and_target(api, echo_server_port)
@@ -405,20 +448,43 @@ class TestTicketRequests:
 
     def test_admin_list_filter(
         self,
+        echo_server_port,
         shared_wg: WarpgateProcess,
     ):
-        """Admin can list and filter ticket requests by status."""
+        """Admin can filter ticket requests by status."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            # List all
-            all_requests = api.get_ticket_requests()
-            assert isinstance(all_requests, list)
+            user, target, role = self._setup_user_and_target(api, echo_server_port)
+            api.update_parameters(_default_params(
+                ticket_self_service_enabled=True,
+                ticket_auto_approve_existing_access=False,
+            ))
 
-            # Filter by status
-            pending = api.get_ticket_requests(status="Pending")
-            assert isinstance(pending, list)
-            for r in pending:
-                assert r.status == "Pending"
+        try:
+            session = self._login(url, user.username)
+
+            def create_request():
+                resp = session.post(
+                    f"{url}/@warpgate/api/ticket-requests",
+                    json={"target_name": target.name, "description": "filter test"},
+                )
+                assert resp.status_code == 201
+                return resp.json()["request"]["id"]
+
+            # A user can hold only one pending request per target, so the
+            # first one is approved before the second is created
+            approved_id = create_request()
+            with admin_client(url) as api:
+                api.approve_ticket_request(approved_id)
+            pending_id = create_request()
+
+            with admin_client(url) as api:
+                pending = api.get_ticket_requests(status=sdk.TicketRequestStatus.PENDING)
+            pending_ids = {r.id for r in pending}
+            assert pending_id in pending_ids
+            assert approved_id not in pending_ids
+        finally:
+            _disable_self_service(url)
 
     def test_revoke_self_service_ticket(
         self,

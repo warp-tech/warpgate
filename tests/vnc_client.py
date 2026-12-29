@@ -7,7 +7,7 @@ enough of the protocol to drive the tests:
 
 * the VeNCrypt handshake (TLS upgrade + Plain user/password auth),
 * reading framebuffer updates (Raw / CopyRect / DesktopSize),
-* keyboard / pointer input (e.g. typing a one-time password into the hold screen).
+* keyboard input (e.g. typing a one-time password into the hold screen).
 
 It advertises only Raw, CopyRect and DesktopSize so every framebuffer update it
 receives — the hold screen and, after the relay handoff, the backend — is decodable.
@@ -33,12 +33,11 @@ class VncError(Exception):
 
 
 class VncClient:
-    def __init__(self, host, port, username, password, shared=True, timeout=30):
+    def __init__(self, host, port, username, password, timeout=30):
         self.host = host
         self.port = port
         self.username = username
         self.password = password
-        self.shared = shared
         self.timeout = timeout
         self.sock = None
         self.width = 0
@@ -89,7 +88,7 @@ class VncClient:
         self._plain_auth()
         self._read_security_result()
 
-        self._send(bytes([1 if self.shared else 0]))  # ClientInit
+        self._send(bytes([1]))  # ClientInit, shared-flag set
         self._read_server_init()
         self.set_encodings()
 
@@ -145,9 +144,6 @@ class VncClient:
 
     def send_key(self, keysym, down):
         self._send(struct.pack(">BBHI", 4, 1 if down else 0, 0, keysym))
-
-    def send_pointer(self, x, y, buttons=0):
-        self._send(struct.pack(">BBHH", 5, buttons, x, y))
 
     def type_text(self, text):
         """Send each character as a key press + release (digits drive the OTP field)."""

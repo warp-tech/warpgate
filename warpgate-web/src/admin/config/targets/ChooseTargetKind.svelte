@@ -1,49 +1,49 @@
 <script lang="ts">
     import { Badge } from '@sveltestrap/sveltestrap'
     import NavListItem from 'common/NavListItem.svelte'
+    import OnboardingHint from 'common/OnboardingHint.svelte'
+    import { TARGET_KIND_LABELS } from 'common/targetKinds'
     import { TargetKind } from 'gateway/lib/api'
 
     const kinds: {
-        name: string
         value: TargetKind
         description: string
         experimental?: boolean
     }[] = [
         {
-            name: 'SSH',
             value: TargetKind.Ssh,
             description: 'Expose access to shell, SFTP and port forwarding',
         },
         {
-            name: 'HTTP',
             value: TargetKind.Http,
             description: 'Warpgate will act as a reverse proxy',
         },
         {
-            name: 'MySQL',
             value: TargetKind.MySql,
-            description: 'Expose access to a database server',
+            description: 'Expose access to a MySQL database server',
         },
         {
-            name: 'PostgreSQL',
             value: TargetKind.Postgres,
-            description: 'Expose access to a database server',
+            description: 'Expose access to a PostgreSQL database server',
         },
         {
-            name: 'Kubernetes',
             value: TargetKind.Kubernetes,
             description:
                 'Expose Kubernetes API protocol for tools like kubectl',
         },
         {
-            name: 'VNC',
             value: TargetKind.Vnc,
-            description: 'Access a remote desktop in the browser',
+            description: 'Expose access to a remote desktop',
         },
         {
-            name: 'RDP',
             value: TargetKind.Rdp,
-            description: 'Access a Windows remote desktop in the browser',
+            description: 'Expose access to a Windows remote desktop',
+        },
+        {
+            value: TargetKind.Tcp,
+            description:
+                'Expose a TCP port through SSH port forwarding and SOCKS',
+            experimental: true,
         },
     ]
 </script>
@@ -53,12 +53,17 @@
         <h1>add a target</h1>
     </div>
 
+    <OnboardingHint>
+        Choose the type of the service on your network that you want to expose
+        through Warpgate
+    </OnboardingHint>
+
     <div class="narrow-page">
         {#each kinds as kind (kind.value)}
             <NavListItem
-                title={kind.name}
+                title={TARGET_KIND_LABELS[kind.value]}
                 description={kind.description}
-                href={`/config/targets/create/${kind.value}`}
+                href={`/manage/targets/create/${kind.value}`}
             >
                 {#snippet addonSnippet()}
                     {#if kind.experimental}

@@ -4,14 +4,17 @@ use core::{fmt, mem};
 use std::str;
 use std::sync::Arc;
 
-use ironrdp_core::WriteBuf;
-use ironrdp_pdu::PduHint;
+use ironrdp_core::{WriteBuf, decode};
+use ironrdp_pdu::rdp::headers::BasicSecurityHeaderFlags;
 use ironrdp_pdu::rdp::server_license::{self, LicenseInformation, LicensePdu, ServerLicenseError};
+use ironrdp_pdu::{PduHint, mcs};
+use ironrdp_rdpsec::SharedSecurity;
 use rand::RngCore as _;
 use tracing::{debug, error, info, trace};
 
 use super::{ConnectorError, ConnectorErrorExt as _, custom_err, general_err};
-use crate::{ConnectorResult, ConnectorResultExt as _, Sequence, State, Written, encode_send_data_request};
+use crate::connection::encode_with_security_header;
+use crate::{ConnectorResult, ConnectorResultExt as _, MonotonicInstant, Sequence, State, Written};
 
 #[derive(Default, Debug)]
 #[non_exhaustive]
@@ -62,12 +65,50 @@ pub struct LicenseExchangeSequence {
     pub domain: Option<String>,
     pub hardware_id: [u32; 4],
     pub license_cache: Arc<dyn LicenseCache>,
+    pub rng: Arc<dyn LicenseRng>,
 }
 
 // Use RefUnwindSafe so that types that embed LicenseCache remain UnwindSafe
 pub trait LicenseCache: Sync + Send + Debug + RefUnwindSafe {
     fn get_license(&self, license_info: LicenseInformation) -> ConnectorResult<Option<Vec<u8>>>;
     fn store_license(&self, license_info: LicenseInformation) -> ConnectorResult<()>;
+}
+
+/// Source of the random values a client sends in answer to a Server License Request.
+///
+/// A caller can supply them because randomness read inside [`Sequence::step`] makes the sans-I/O machine
+/// non-deterministic.
+/// An implementation outside of tests must be cryptographically secure, as [2.2.2.2] Client New License Request
+/// (CLIENT_NEW_LICENSE_REQUEST) requires.
+///
+/// [2.2.2.2]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpele/c57e4890-9049-421e-9fe8-9a6f9519675a
+pub trait LicenseRng: Sync + Send + Debug + RefUnwindSafe {
+    /// Fills the client random and the premaster secret.
+    fn fill_secrets(
+        &self,
+        client_random: &mut [u8; server_license::RANDOM_NUMBER_SIZE],
+        premaster_secret: &mut [u8; server_license::PREMASTER_SECRET_SIZE],
+    );
+}
+
+/// Default [`LicenseRng`], backed by `rand::rng()`.
+#[derive(Debug)]
+pub(crate) struct DefaultLicenseRng;
+
+impl LicenseRng for DefaultLicenseRng {
+    fn fill_secrets(
+        &self,
+        client_random: &mut [u8; server_license::RANDOM_NUMBER_SIZE],
+        premaster_secret: &mut [u8; server_license::PREMASTER_SECRET_SIZE],
+    ) {
+        // UNTESTED: `rand::rng()` must stay cryptographically secure, because MS-RDPELE 2.2.2.2 requires it for the
+        // client random.
+        // These values also key the licensing exchange, and no test can tell a weak generator from a secure one.
+        // Check the generator's documentation when changing this.
+        let mut rng = rand::rng();
+        rng.fill_bytes(client_random);
+        rng.fill_bytes(premaster_secret);
+    }
 }
 
 #[derive(Debug)]
@@ -98,26 +139,27 @@ impl LicenseExchangeSequence {
             domain,
             hardware_id,
             license_cache,
-        }
-    }
-}
-
-impl Sequence for LicenseExchangeSequence {
-    fn next_pdu_hint(&self) -> Option<&dyn PduHint> {
-        match self.state {
-            LicenseExchangeState::Consumed => None,
-            LicenseExchangeState::NewLicenseRequest => Some(&ironrdp_pdu::X224_HINT),
-            LicenseExchangeState::PlatformChallenge { .. } => Some(&ironrdp_pdu::X224_HINT),
-            LicenseExchangeState::UpgradeLicense { .. } => Some(&ironrdp_pdu::X224_HINT),
-            LicenseExchangeState::LicenseExchanged => None,
+            rng: Arc::new(DefaultLicenseRng),
         }
     }
 
-    fn state(&self) -> &dyn State {
-        &self.state
-    }
+    pub(crate) fn step_with_security(
+        &mut self,
+        rdp_security: Option<&SharedSecurity>,
+        server_certificate: Option<&[u8]>,
+        input: &[u8],
+        output: &mut WriteBuf,
+    ) -> ConnectorResult<Written> {
+        // Servers advertise their ability to decrypt licensing responses on each licensing PDU.
+        let response_security = |header: &server_license::LicenseHeader| {
+            rdp_security.filter(|_| {
+                header
+                    .security_header
+                    .flags
+                    .contains(BasicSecurityHeaderFlags::LICENSE_ENCRYPT_CS)
+            })
+        };
 
-    fn step(&mut self, input: &[u8], output: &mut WriteBuf) -> ConnectorResult<Written> {
         let (written, next_state) = match mem::take(&mut self.state) {
             LicenseExchangeState::Consumed => {
                 return Err(general_err!(
@@ -127,20 +169,25 @@ impl Sequence for LicenseExchangeSequence {
 
             LicenseExchangeState::NewLicenseRequest => {
                 let send_data_indication_ctx =
-                    ironrdp_pdu::mcs::decode_send_data_indication(input).map_err(ConnectorError::decode)?;
+                    mcs::decode_send_data_indication(input).map_err(ConnectorError::decode)?;
                 let license_pdu = send_data_indication_ctx
                     .decode_user_data::<LicensePdu>()
                     .map_err(ConnectorError::decode)
                     .with_context("decode during LicenseExchangeState::NewLicenseRequest")?;
 
                 match license_pdu {
-                    LicensePdu::ServerLicenseRequest(license_request) => {
-                        let mut rng = rand::rng();
+                    LicensePdu::ServerLicenseRequest(mut license_request) => {
+                        debug!(message = ?license_request, "Received");
+                        // MS-RDPELE section 2.2.2.1 permits an empty certificate blob on an encrypted connection.
+                        if license_request.server_certificate.is_none() {
+                            license_request.server_certificate = server_certificate
+                                .map(decode)
+                                .transpose()
+                                .map_err(ConnectorError::decode)?;
+                        }
                         let mut client_random = [0u8; server_license::RANDOM_NUMBER_SIZE];
-                        rng.fill_bytes(&mut client_random);
-
                         let mut premaster_secret = [0u8; server_license::PREMASTER_SECRET_SIZE];
-                        rng.fill_bytes(&mut premaster_secret);
+                        self.rng.fill_secrets(&mut client_random, &mut premaster_secret);
 
                         let license_info = license_request
                             .scope_list
@@ -169,12 +216,14 @@ impl Sequence for LicenseExchangeSequence {
                             ) {
                                 Ok((client_license_info, encryption_data)) => {
                                     trace!(?encryption_data, "Successfully generated Client License Info");
-                                    trace!(message = ?client_license_info, "Send");
+                                    debug!(message = ?client_license_info, "Send");
 
-                                    let written = encode_send_data_request::<LicensePdu>(
+                                    let pdu: LicensePdu = client_license_info.into();
+                                    let written = encode_with_security_header(
+                                        response_security(&license_request.license_header),
                                         send_data_indication_ctx.initiator_id,
                                         send_data_indication_ctx.channel_id,
-                                        &client_license_info.into(),
+                                        &pdu,
                                         output,
                                     )?;
 
@@ -200,12 +249,14 @@ impl Sequence for LicenseExchangeSequence {
                             ) {
                                 Ok((new_license_request, encryption_data)) => {
                                     trace!(?encryption_data, "Successfully generated Client New License Request");
-                                    trace!(message = ?new_license_request, "Send");
+                                    debug!(message = ?new_license_request, "Send");
 
-                                    let written = encode_send_data_request::<LicensePdu>(
+                                    let pdu: LicensePdu = new_license_request.into();
+                                    let written = encode_with_security_header(
+                                        response_security(&license_request.license_header),
                                         send_data_indication_ctx.initiator_id,
                                         send_data_indication_ctx.channel_id,
-                                        &new_license_request.into(),
+                                        &pdu,
                                         output,
                                     )?;
 
@@ -248,6 +299,7 @@ impl Sequence for LicenseExchangeSequence {
                                 ServerLicenseError::from(error_message)
                             ));
                         }
+                        debug!(message = ?error_message, "Received");
                         info!("Server did not initiate license exchange");
                         (Written::Nothing, LicenseExchangeState::LicenseExchanged)
                     }
@@ -261,7 +313,7 @@ impl Sequence for LicenseExchangeSequence {
 
             LicenseExchangeState::PlatformChallenge { encryption_data } => {
                 let send_data_indication_ctx =
-                    ironrdp_pdu::mcs::decode_send_data_indication(input).map_err(ConnectorError::decode)?;
+                    mcs::decode_send_data_indication(input).map_err(ConnectorError::decode)?;
 
                 let license_pdu = send_data_indication_ctx
                     .decode_user_data::<LicensePdu>()
@@ -282,10 +334,12 @@ impl Sequence for LicenseExchangeSequence {
 
                         debug!(message = ?challenge_response, "Send");
 
-                        let written = encode_send_data_request::<LicensePdu>(
+                        let pdu: LicensePdu = challenge_response.into();
+                        let written = encode_with_security_header(
+                            response_security(&challenge.license_header),
                             send_data_indication_ctx.initiator_id,
                             send_data_indication_ctx.channel_id,
-                            &challenge_response.into(),
+                            &pdu,
                             output,
                         )?;
 
@@ -315,7 +369,7 @@ impl Sequence for LicenseExchangeSequence {
 
             LicenseExchangeState::UpgradeLicense { encryption_data } => {
                 let send_data_indication_ctx =
-                    ironrdp_pdu::mcs::decode_send_data_indication(input).map_err(ConnectorError::decode)?;
+                    mcs::decode_send_data_indication(input).map_err(ConnectorError::decode)?;
 
                 let license_pdu = send_data_indication_ctx
                     .decode_user_data::<LicensePdu>()
@@ -365,5 +419,30 @@ impl Sequence for LicenseExchangeSequence {
         self.state = next_state;
 
         Ok(written)
+    }
+}
+
+impl Sequence for LicenseExchangeSequence {
+    fn next_pdu_hint(&self) -> Option<&dyn PduHint> {
+        match self.state {
+            LicenseExchangeState::Consumed => None,
+            LicenseExchangeState::NewLicenseRequest => Some(&ironrdp_pdu::X224_HINT),
+            LicenseExchangeState::PlatformChallenge { .. } => Some(&ironrdp_pdu::X224_HINT),
+            LicenseExchangeState::UpgradeLicense { .. } => Some(&ironrdp_pdu::X224_HINT),
+            LicenseExchangeState::LicenseExchanged => None,
+        }
+    }
+
+    fn state(&self) -> &dyn State {
+        &self.state
+    }
+
+    fn step(
+        &mut self,
+        input: &[u8],
+        _received_at: Option<MonotonicInstant>,
+        output: &mut WriteBuf,
+    ) -> ConnectorResult<Written> {
+        self.step_with_security(None, None, input, output)
     }
 }

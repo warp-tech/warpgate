@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use config::{Config, File, FileFormat};
 use notify::{RecursiveMode, Watcher, recommended_watcher};
 use tokio::sync::{Mutex, mpsc, watch};
 use tracing::{error, info};
@@ -13,18 +12,13 @@ use warpgate_common::{
 pub fn load_config(params: &GlobalParams, secure: bool) -> Result<WarpgateConfig> {
     clear_config_warnings();
 
-    let mut store: yaml_serde::Value = Config::builder()
-        .add_source(File::new(
-            params
-                .config_path()
-                .to_str()
-                .context("Invalid config path")?,
-            FileFormat::Yaml,
-        ))
-        .build()
-        .context("Could not load config")?
-        .try_deserialize()
-        .context("Could not parse YAML")?;
+    let text = std::fs::read_to_string(params.config_path()).context("Could not load config")?;
+    let mut store: yaml_serde::Value =
+        match yaml_serde::from_str(&text).context("Could not parse YAML")? {
+            // An empty file loads as an empty config, not as null.
+            yaml_serde::Value::Null => yaml_serde::Value::Mapping(yaml_serde::Mapping::default()),
+            value => value,
+        };
 
     if secure && params.should_secure_files() {
         secure_file(params.config_path()).context("Could not secure config")?;
@@ -35,7 +29,7 @@ pub fn load_config(params: &GlobalParams, secure: bool) -> Result<WarpgateConfig
     // Deserialize via serde_ignored so that unknown / misplaced keys are
     // surfaced instead of silently dropped. Warpgate's config structs do not
     // use `deny_unknown_fields`, so a typo'd or wrongly-nested key (e.g.
-    // `role_mappings` placed on the sso_providers entry instead of under
+    // `roles_claim` placed on the sso_providers entry instead of under
     // `provider`, or `log.retention_days` instead of `log.retention`) would
     // otherwise parse green and have no effect — and `warpgate check` could not
     // catch it. We keep loading (non-breaking) but warn with the full path of
@@ -127,11 +121,58 @@ fn check_and_migrate_config(store: &mut yaml_serde::Value) {
                 ));
                 ssh.insert(key, Value::String(humantime));
             }
+
+            for option in [
+                "inactivity_timeout",
+                "keepalive_interval",
+                "target_handshake_timeout",
+                "host_key_verification",
+            ] {
+                if ssh.contains_key(option) {
+                    emit_config_warning(format!(
+                        "The `ssh.{option}` config option is deprecated. Its value has been imported into the database, you can remove it from the file."
+                    ));
+                }
+            }
+        }
+
+        // An older config may map a group to a single role name
+        if let Some(Value::Sequence(providers)) = map.get_mut("sso_providers") {
+            for entry in providers {
+                for key in ["role_mappings", "admin_role_mappings"] {
+                    // An older config has the mappings under `provider`. An
+                    // entry-level key had no effect there
+                    if let Some(Value::Mapping(provider)) = entry.get_mut("provider")
+                        && let Some(mappings) = provider.remove(key)
+                        && let Value::Mapping(entry) = entry
+                    {
+                        entry.insert(Value::String(key.into()), mappings);
+                    }
+                    let Some(Value::Mapping(mappings)) = entry.get_mut(key) else {
+                        continue;
+                    };
+                    for roles in mappings.values_mut() {
+                        if let Value::String(_) = roles {
+                            *roles = Value::Sequence(vec![std::mem::take(roles)]);
+                        }
+                    }
+                }
+            }
         }
 
         if store.get("recordings").is_some() {
             emit_config_warning(
                 "The `recordings` config section is deprecated. Its values have been imported into the database, you can remove this section from the file.".to_owned()
+            );
+        }
+
+        if store
+            .get("sso_providers")
+            .and_then(Value::as_sequence)
+            .is_some_and(|providers| !providers.is_empty())
+        {
+            emit_config_warning(
+                "The SSO provider config has been imported into the database and are editable in the UI. You can remove the `sso_providers` config section.".to_owned()
             );
         }
     }
@@ -181,7 +222,7 @@ pub async fn watch_config(
                 }
             }
 
-            match load_config(&params, false) {
+            match load_config(&params, true) {
                 Ok(new_config) => {
                     *(config.lock().await) = new_config.clone();
                     let _ = tx2.send(new_config);
@@ -217,7 +258,41 @@ mod tests {
         let (store, ignored) = deserialize_store_collecting_ignored(value).unwrap();
         assert!(ignored.is_empty(), "unexpected ignored keys: {ignored:?}");
         assert_eq!(store.ssh.keepalive_interval, Some(Duration::from_secs(90)));
-        assert_eq!(store.ssh.inactivity_timeout, Duration::from_secs(300));
+        assert_eq!(store.ssh.inactivity_timeout, Some(Duration::from_secs(300)));
+    }
+
+    #[test]
+    fn migrates_provider_role_mappings() {
+        let mut value: yaml_serde::Value = yaml_serde::from_str(
+            "
+sso_providers:
+  - name: keycloak
+    provider:
+      type: custom
+      client_id: x
+      client_secret: y
+      issuer_url: https://idp.example
+      scopes: [email]
+      role_mappings:
+        devs: developer
+        ops: [admin, developer]
+      admin_role_mappings:
+        ops: warpgate:admin
+",
+        )
+        .unwrap();
+        check_and_migrate_config(&mut value);
+
+        let (store, ignored) = deserialize_store_collecting_ignored(value).unwrap();
+        assert!(ignored.is_empty(), "unexpected ignored keys: {ignored:?}");
+        let provider = &store.sso_providers[0];
+        let roles = provider.role_mappings.as_ref().unwrap();
+        assert_eq!(roles["devs"], vec!["developer"]);
+        assert_eq!(roles["ops"], vec!["admin", "developer"]);
+        assert_eq!(
+            provider.admin_role_mappings.as_ref().unwrap()["ops"],
+            vec!["warpgate:admin"]
+        );
     }
 
     #[test]
@@ -245,8 +320,7 @@ mod tests {
 
     #[test]
     fn reports_misplaced_nested_key_with_full_path() {
-        // role_mappings belongs UNDER `provider:`, not on the sso_providers entry.
-        // Misplaced here it is silently ignored, so SSO users get no roles.
+        // roles_claim belongs under `provider:`, not on the sso_providers entry
         let yaml = "
 sso_providers:
   - name: keycloak
@@ -256,13 +330,12 @@ sso_providers:
       client_secret: secret
       issuer_url: https://id.example/realms/x
       scopes: [openid]
-    role_mappings:
-      admins: warpgate:admin
+    roles_claim: groups
 ";
         let (_store, ignored) = parse(yaml);
         assert!(
-            ignored.iter().any(|p| p.contains("role_mappings")),
-            "expected the misplaced role_mappings to be reported, got {ignored:?}"
+            ignored.iter().any(|p| p.contains("roles_claim")),
+            "expected the misplaced roles_claim to be reported, got {ignored:?}"
         );
     }
 }

@@ -40,6 +40,7 @@
         { id: 'kubernetes', name: 'Kubernetes' },
         { id: 'vnc', name: 'VNC' },
         { id: 'rdp', name: 'RDP' },
+        { id: 'socks', name: 'SOCKS' },
     ]
 
     const possibleCredentialsByProtocol = $derived(
@@ -61,7 +62,7 @@
         { kind: CredentialKind.Certificate, label: 'Certificate' },
         { kind: CredentialKind.Totp, label: 'OTP' },
         { kind: CredentialKind.Sso, label: 'SSO' },
-        { kind: CredentialKind.WebUserApproval, label: 'In-browser auth' },
+        { kind: CredentialKind.WebUserApproval, label: 'In-browser approval' },
     ]
 
     const requiresPassword = (id: ProtocolID) => id === 'vnc' || id === 'rdp'
@@ -75,6 +76,7 @@
         ]),
         http: new Map(),
         mysql: new Map(),
+        socks: new Map(),
         ssh: new Map(),
         vnc: new Map([
             [

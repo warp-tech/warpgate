@@ -20,8 +20,7 @@ pub async fn command(params: &GlobalParams) -> Result<()> {
         let backend = key
             .secret_key
             .as_reference()
-            .map(|r| format!(" (from secret backend '{}')", r.backend))
-            .unwrap_or_default();
+            .map_or_default(|r| format!(" (from secret backend '{}')", r.backend));
         println!("{} {}{default}{backend}", key.public_key, key.label);
     }
     Ok(())

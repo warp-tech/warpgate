@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use tracing::{debug, info};
 use warpgate_common_cache::Cache;
+use warpgate_tls::TlsCryptoLevel;
 
 use crate::AwsError;
 
@@ -20,6 +21,7 @@ pub struct Ec2InstanceInfo {
 
 /// Detect if running on EC2 by querying the IMDS endpoint with a 1s timeout.
 pub async fn is_running_on_ec2() -> bool {
+    #[allow(clippy::disallowed_methods)] // IMDS is plain HTTP on a link-local address
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(1))
         .build()
@@ -50,18 +52,21 @@ pub async fn is_running_on_ec2() -> bool {
 }
 
 /// Look up an EC2 instance by IP address across all regions (cached)
-pub async fn find_instance_by_ip(ip: &str) -> Result<Ec2InstanceInfo, AwsError> {
+pub async fn find_instance_by_ip(
+    ip: &str,
+    crypto_level: TlsCryptoLevel,
+) -> Result<Ec2InstanceInfo, AwsError> {
     let ip = ip.to_string();
     INSTANCE_CACHE
         .get_or_build(&ip, &(), || async {
-            let regions = list_all_regions().await?;
+            let regions = list_all_regions(crypto_level).await?;
 
             // Query all regions in parallel
             let mut handles = Vec::new();
             for region_name in regions {
                 let ip = ip.clone();
                 handles.push(tokio::spawn(async move {
-                    find_instance_in_region(&ip, &region_name).await
+                    find_instance_in_region(&ip, &region_name, crypto_level).await
                 }));
             }
 
@@ -79,12 +84,14 @@ pub async fn find_instance_by_ip(ip: &str) -> Result<Ec2InstanceInfo, AwsError> 
 async fn find_instance_in_region(
     ip: &str,
     region_name: &str,
+    crypto_level: TlsCryptoLevel,
 ) -> Result<Option<Ec2InstanceInfo>, AwsError> {
     let region = aws_sdk_ec2::config::Region::new(region_name.to_string());
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .region(region)
-        .load()
-        .await;
+    let config = crate::load_config(
+        aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region),
+        crypto_level,
+    )
+    .await;
     let client = aws_sdk_ec2::Client::new(&config);
 
     // Try private IP first, then public IP
@@ -123,10 +130,12 @@ async fn find_instance_in_region(
     Ok(None)
 }
 
-async fn list_all_regions() -> Result<Vec<String>, AwsError> {
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .load()
-        .await;
+async fn list_all_regions(crypto_level: TlsCryptoLevel) -> Result<Vec<String>, AwsError> {
+    let config = crate::load_config(
+        aws_config::defaults(aws_config::BehaviorVersion::latest()),
+        crypto_level,
+    )
+    .await;
     let client = aws_sdk_ec2::Client::new(&config);
 
     let output = client
@@ -150,12 +159,14 @@ pub async fn send_ssh_public_key(
     region: &str,
     os_user: &str,
     ssh_public_key: &str,
+    crypto_level: TlsCryptoLevel,
 ) -> Result<(), AwsError> {
     let region_obj = aws_sdk_ec2instanceconnect::config::Region::new(region.to_string());
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .region(region_obj)
-        .load()
-        .await;
+    let config = crate::load_config(
+        aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region_obj),
+        crypto_level,
+    )
+    .await;
 
     let client = aws_sdk_ec2instanceconnect::Client::new(&config);
     client

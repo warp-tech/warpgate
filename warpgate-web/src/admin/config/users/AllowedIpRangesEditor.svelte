@@ -61,7 +61,7 @@
             {#if range?.trim() && !isValidCidr(range)}
                 <small
                     class="form-text text-danger d-block mb-2"
-                    style="margin-top: -0.5rem"
+                    style="margin-top: -0.5rem;"
                 >
                     Invalid CIDR notation. Use a format like 192.168.1.0/24 or
                     10.0.0.1/32.

@@ -14,6 +14,8 @@ use warpgate_common_http::{
     AuthenticatedRequestContext, RequestAuthorization, SessionAuthorization,
 };
 use warpgate_core::ConfigProvider;
+use warpgate_core::resources::sync::{REQUEST_SOURCE, latest_outcome};
+use warpgate_db_entities::ProviderSync::SyncStatus;
 use warpgate_db_entities::{LdapServer, Parameters};
 
 use crate::api::common::local_logout_disabled;
@@ -30,6 +32,7 @@ pub struct PortsInfo {
     kubernetes: Option<u16>,
     vnc: Option<u16>,
     rdp: Option<u16>,
+    socks: Option<u16>,
 }
 
 #[derive(Serialize, Object)]
@@ -41,6 +44,7 @@ pub struct ExternalHostsInfo {
     kubernetes: Option<String>,
     vnc: Option<String>,
     rdp: Option<String>,
+    socks: Option<String>,
 }
 
 #[derive(Serialize, Object, Debug)]
@@ -52,7 +56,7 @@ pub struct SetupState {
 
 impl SetupState {
     pub const fn completed(&self) -> bool {
-        self.tutorial_dismissed || (self.has_targets && self.has_users)
+        self.tutorial_dismissed
     }
 }
 
@@ -83,6 +87,14 @@ pub struct AdminPermissions {
     config_edit: bool,
     admin_roles_manage: bool,
     ticket_requests_manage: bool,
+
+    gitops_manage: bool,
+
+    ssh_keys_create: bool,
+    ssh_keys_edit: bool,
+    ssh_keys_delete: bool,
+
+    sso_providers_manage: bool,
 }
 
 impl From<AdminPermissionSet> for AdminPermissions {
@@ -107,8 +119,21 @@ impl From<AdminPermissionSet> for AdminPermissions {
             config_edit: set.contains(AdminPermission::ConfigEdit),
             admin_roles_manage: set.contains(AdminPermission::AdminRolesManage),
             ticket_requests_manage: set.contains(AdminPermission::TicketRequestsManage),
+            gitops_manage: set.contains(AdminPermission::GitopsManage),
+            ssh_keys_create: set.contains(AdminPermission::SshKeysCreate),
+            ssh_keys_edit: set.contains(AdminPermission::SshKeysEdit),
+            ssh_keys_delete: set.contains(AdminPermission::SshKeysDelete),
+            sso_providers_manage: set.contains(AdminPermission::SsoProvidersManage),
         }
     }
+}
+
+/// The latest GitOps sync
+#[derive(Serialize, Object)]
+pub struct GitopsSyncInfo {
+    status: SyncStatus,
+    started_at: time::OffsetDateTime,
+    error: Option<String>,
 }
 
 #[derive(Serialize, Object)]
@@ -146,6 +171,11 @@ pub struct Info {
     show_session_menu: bool,
     logo_etag: Option<String>,
     config_warnings: Option<Vec<String>>,
+    /// For admins
+    ssh_inactivity_timeout_seconds: Option<i32>,
+    /// For admins, while a GitOps source is configured or files are pushed
+    /// through the API
+    gitops_sync: Option<GitopsSyncInfo>,
 }
 
 #[derive(ApiResponse)]
@@ -281,20 +311,44 @@ impl Api {
                     .external_host
                     .clone()
                     .or_else(|| fallback_host.clone()),
+                socks: config
+                    .store
+                    .socks
+                    .external_host
+                    .clone()
+                    .or_else(|| fallback_host.clone()),
             })
         } else {
             None
         };
 
         // Admin permissions for the UI, from the one shared loader (only if authenticated).
-        let admin_permissions = match &auth_ctx {
-            Some(ctx) => Some(AdminPermissions::from(
-                warpgate_admin::api::admin_permission_set(ctx).await?,
-            )),
+        let permission_set = match &auth_ctx {
+            Some(ctx) => Some(warpgate_admin::api::admin_permission_set(ctx).await?),
             None => None,
+        };
+        let admin_permissions = permission_set.map(AdminPermissions::from);
+
+        // Without a source, only syncs pushed through the API count: an old
+        // failure from a source since removed would never clear
+        let gitops_sync = if permission_set.is_some_and(AdminPermissionSet::is_admin) {
+            latest_outcome(&ctx.services().db)
+                .await
+                .context("loading the latest GitOps sync")?
+                .filter(|sync| parameters.gitops_source.is_some() || sync.source == REQUEST_SOURCE)
+                .map(|sync| GitopsSyncInfo {
+                    status: sync.status,
+                    started_at: sync.started_at,
+                    error: sync.error,
+                })
+        } else {
+            None
         };
 
         let can_edit_config = admin_permissions.as_ref().is_some_and(|p| p.config_edit);
+        let ssh_inactivity_timeout_seconds = admin_permissions
+            .is_some()
+            .then_some(parameters.ssh_inactivity_timeout_seconds);
 
         let should_prompt_analytics = {
             let instance_older_than_a_week = time::OffsetDateTime::now_utc()
@@ -322,7 +376,7 @@ impl Api {
             authorized_via_sso_with_single_logout: session
                 .get_sso_login_state()
                 .is_some_and(|state| state.supports_single_logout),
-            local_logout_disabled: local_logout_disabled(session, &config),
+            local_logout_disabled: local_logout_disabled(session, &ctx.services().db).await?,
             external_hosts: protocol_external_hosts,
             ports: if auth_ctx.is_some() {
                 PortsInfo {
@@ -357,6 +411,11 @@ impl Api {
                     } else {
                         None
                     },
+                    socks: config
+                        .store
+                        .socks
+                        .available()
+                        .then(|| config.store.socks.external_port()),
                 }
             } else {
                 PortsInfo {
@@ -367,6 +426,7 @@ impl Api {
                     kubernetes: None,
                     vnc: None,
                     rdp: None,
+                    socks: None,
                 }
             },
             control_plane_host: config
@@ -397,6 +457,8 @@ impl Api {
             logo_etag: parameters.logo_etag(),
             show_session_menu: parameters.show_session_menu,
             config_warnings: can_edit_config.then(warnings),
+            ssh_inactivity_timeout_seconds,
+            gitops_sync,
         })))
     }
 

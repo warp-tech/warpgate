@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.30.0-modified"
+    "version": "v0.32.0-24-g7710f1abb-modified"
   },
   "servers": [
     {
@@ -327,16 +327,6 @@
               }
             }
           },
-          "409": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
           "400": {
             "description": "",
             "content": {
@@ -479,6 +469,16 @@
           "204": {
             "description": ""
           },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": ""
           }
@@ -492,6 +492,47 @@
           }
         ],
         "operationId": "delete_role"
+      }
+    },
+    "/role/{id}/release": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/Role"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "release_role"
       }
     },
     "/role/{id}/targets": {
@@ -642,6 +683,16 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -729,6 +780,19 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
           },
           "404": {
             "description": ""
@@ -1389,6 +1453,26 @@
               }
             }
           },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": ""
           }
@@ -1431,6 +1515,16 @@
               }
             }
           },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": ""
           }
@@ -1444,6 +1538,48 @@
           }
         ],
         "operationId": "delete_ssh_own_key"
+      }
+    },
+    "/ssh/own-keys/{id}/release": {
+      "post": {
+        "summary": "Hands a managed key back to manual editing",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/SSHClientKey"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "release_ssh_own_key"
       }
     },
     "/logs": {
@@ -1556,16 +1692,6 @@
               }
             }
           },
-          "409": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
           "400": {
             "description": "",
             "content": {
@@ -1664,7 +1790,14 @@
             }
           },
           "400": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "409": {
             "description": "",
@@ -1708,6 +1841,16 @@
           "204": {
             "description": ""
           },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": ""
           }
@@ -1721,6 +1864,47 @@
           }
         ],
         "operationId": "delete_target"
+      }
+    },
+    "/targets/{id}/release": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/Target"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "release_target"
       }
     },
     "/targets/{id}/known-ssh-host-keys": {
@@ -1845,6 +2029,16 @@
             "description": ""
           },
           "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
             "description": ""
           }
         },
@@ -1886,6 +2080,16 @@
         "responses": {
           "204": {
             "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "404": {
             "description": ""
@@ -1947,16 +2151,6 @@
               "application/json; charset=utf-8": {
                 "schema": {
                   "$ref": "#/components/schemas/TargetGroup"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "type": "string"
                 }
               }
             }
@@ -2103,6 +2297,16 @@
           "204": {
             "description": ""
           },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": ""
           }
@@ -2116,6 +2320,47 @@
           }
         ],
         "operationId": "delete_target_group"
+      }
+    },
+    "/target-groups/{id}/release": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetGroup"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "release_target_group"
       }
     },
     "/users": {
@@ -3059,8 +3304,28 @@
               }
             }
           },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3121,8 +3386,28 @@
               }
             }
           },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3600,16 +3885,6 @@
               }
             }
           },
-          "409": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
           "400": {
             "description": "",
             "content": {
@@ -4005,6 +4280,51 @@
         "operationId": "get_analytics_preview"
       }
     },
+    "/parameters/logo": {
+      "put": {
+        "summary": "Replaces the Warpgate logo in the web UI. `GET /@warpgate/api/logo`\nserves it.",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/LogoUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "set_logo"
+      },
+      "delete": {
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "delete_logo"
+      }
+    },
     "/parameters/recordings-storage/test": {
       "post": {
         "requestBody": {
@@ -4282,6 +4602,35 @@
           }
         ],
         "operationId": "get_ip_echo"
+      }
+    },
+    "/network/connection-security": {
+      "get": {
+        "summary": "TLS params of this request's connection",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionSecurity"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_connection_security"
       }
     },
     "/session-approvals": {
@@ -4988,6 +5337,519 @@
         ],
         "operationId": "get_secret_reference_usage"
       }
+    },
+    "/gitops/sync": {
+      "post": {
+        "summary": "Syncs the GitOps source now and waits for the outcome",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncGitopsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderSync"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "sync_gitops"
+      }
+    },
+    "/gitops/dry-run": {
+      "post": {
+        "summary": "Fetches and plans the GitOps source like a sync, without applying anything",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncGitopsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/DryRun"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "dry_run_gitops"
+      }
+    },
+    "/gitops/export": {
+      "get": {
+        "summary": "Every target, group, role and SSH client key that GitOps doesn't\nmanage yet, as resource documents that adopt them.",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "export_gitops_unmanaged"
+      }
+    },
+    "/gitops/history": {
+      "get": {
+        "parameters": [
+          {
+            "name": "offset",
+            "schema": {
+              "type": "integer",
+              "format": "uint64"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "format": "uint64",
+              "maximum": 1000.0
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedResponse_ProviderSync"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_gitops_history"
+      }
+    },
+    "/gitops/history/{id}/plan": {
+      "get": {
+        "summary": "What a recorded sync changed or was refused, without the unchanged\nresources",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlannedChange"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_gitops_sync_plan"
+      }
+    },
+    "/gitops/history/latest": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitopsHistoryLatest"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_gitops_history_latest"
+      }
+    },
+    "/sso-providers": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SsoProvider"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_sso_providers"
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/SsoProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoProvider"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_sso_provider"
+      }
+    },
+    "/sso-providers/test": {
+      "post": {
+        "summary": "Fetches the discovery document of a provider that is not saved yet",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/SsoProviderConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSsoProviderResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "test_sso_provider"
+      }
+    },
+    "/sso-providers/preview-urls": {
+      "post": {
+        "summary": "URLs that a provider with these settings would have",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/SsoProviderConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoProviderUrls"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "preview_sso_provider_urls"
+      }
+    },
+    "/sso-providers/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoProvider"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_sso_provider_config"
+      },
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/SsoProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoProvider"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_sso_provider"
+      },
+      "delete": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "delete_sso_provider"
+      }
     }
   },
   "components": {
@@ -5038,6 +5900,7 @@
           "id",
           "name",
           "description",
+          "builtin",
           "targets_create",
           "targets_edit",
           "targets_delete",
@@ -5056,7 +5919,12 @@
           "tickets_delete",
           "config_edit",
           "admin_roles_manage",
-          "ticket_requests_manage"
+          "ticket_requests_manage",
+          "gitops_manage",
+          "ssh_keys_create",
+          "ssh_keys_edit",
+          "ssh_keys_delete",
+          "sso_providers_manage"
         ],
         "properties": {
           "id": {
@@ -5068,6 +5936,9 @@
           },
           "description": {
             "type": "string"
+          },
+          "builtin": {
+            "type": "boolean"
           },
           "targets_create": {
             "type": "boolean"
@@ -5124,6 +5995,21 @@
             "type": "boolean"
           },
           "ticket_requests_manage": {
+            "type": "boolean"
+          },
+          "gitops_manage": {
+            "type": "boolean"
+          },
+          "ssh_keys_create": {
+            "type": "boolean"
+          },
+          "ssh_keys_edit": {
+            "type": "boolean"
+          },
+          "ssh_keys_delete": {
+            "type": "boolean"
+          },
+          "sso_providers_manage": {
             "type": "boolean"
           }
         }
@@ -5216,6 +6102,21 @@
           },
           "ticket_requests_manage": {
             "type": "boolean"
+          },
+          "gitops_manage": {
+            "type": "boolean"
+          },
+          "ssh_keys_create": {
+            "type": "boolean"
+          },
+          "ssh_keys_edit": {
+            "type": "boolean"
+          },
+          "ssh_keys_delete": {
+            "type": "boolean"
+          },
+          "sso_providers_manage": {
+            "type": "boolean"
           }
         }
       },
@@ -5243,6 +6144,37 @@
           "payload": {
             "type": "string",
             "description": "Pretty-printed JSON request body that would be sent."
+          }
+        }
+      },
+      "AppleProviderConfig": {
+        "type": "object",
+        "title": "AppleProviderConfig",
+        "required": [
+          "client_id",
+          "client_secret",
+          "key_id",
+          "team_id"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "client_secret": {
+            "type": "string",
+            "description": "The EC private key that signs the client secret JWT. PEM, optionally\nbase64-encoded"
+          },
+          "key_id": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "team_id": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
           }
         }
       },
@@ -5284,6 +6216,204 @@
       "AutoCredentials": {
         "type": "object",
         "title": "AutoCredentials"
+      },
+      "AzureBlobConfig": {
+        "type": "object",
+        "title": "AzureBlobConfig",
+        "description": "Everything needed to reach one blob container. Serves as both the stored\n(serde) and admin-API (poem-openapi) representation.",
+        "required": [
+          "account",
+          "container",
+          "prefix",
+          "credentials"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Storage account name, e.g. `mywarpgatestorage`.",
+            "pattern": "^[a-z0-9]{3,24}$"
+          },
+          "container": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{3,63}$"
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "Service endpoint for a sovereign cloud; `None` = public Azure.",
+            "pattern": "^https://[a-z0-9.-]+\\.blob\\.(core\\.windows\\.net|core\\.usgovcloudapi\\.net|core\\.chinacloudapi\\.cn|storage\\.azure\\.net)/?$"
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Blob-name prefix prepended to every recording path."
+          },
+          "credentials": {
+            "$ref": "#/components/schemas/AzureCredentials"
+          },
+          "scratch_path": {
+            "type": "string",
+            "description": "Local directory buffering recordings before upload, resolved against the\nconfig file's directory unless absolute. Defaults to `data/recordings-scratch`."
+          },
+          "serve_through_warpgate": {
+            "type": "boolean",
+            "description": "Stream recordings through Warpgate instead of redirecting the browser to\na SAS URL.\n\nRedirecting is cheaper — the bytes never touch Warpgate — but it needs\nthe container to carry a CORS policy allowing this origin to issue Range\nrequests, and it needs the browser to be able to reach the storage\naccount at all, which it cannot when the account sits behind a private\nendpoint.",
+            "default": false
+          }
+        }
+      },
+      "AzureCredentials": {
+        "type": "object",
+        "description": "How a client authenticates to Azure Storage.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AzureCredentials_ManagedIdentityCredentials"
+          },
+          {
+            "$ref": "#/components/schemas/AzureCredentials_WorkloadIdentityCredentials"
+          },
+          {
+            "$ref": "#/components/schemas/AzureCredentials_ServicePrincipalCredentials"
+          },
+          {
+            "$ref": "#/components/schemas/AzureCredentials_DeveloperToolsCredentials"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "mode",
+          "mapping": {
+            "ManagedIdentity": "#/components/schemas/AzureCredentials_ManagedIdentityCredentials",
+            "WorkloadIdentity": "#/components/schemas/AzureCredentials_WorkloadIdentityCredentials",
+            "ServicePrincipal": "#/components/schemas/AzureCredentials_ServicePrincipalCredentials",
+            "DeveloperTools": "#/components/schemas/AzureCredentials_DeveloperToolsCredentials"
+          }
+        }
+      },
+      "AzureCredentials_DeveloperToolsCredentials": {
+        "description": "How a client authenticates to Azure Storage.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "DeveloperTools"
+                ],
+                "example": "DeveloperTools"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/DeveloperToolsCredentials"
+          }
+        ]
+      },
+      "AzureCredentials_ManagedIdentityCredentials": {
+        "description": "How a client authenticates to Azure Storage.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "ManagedIdentity"
+                ],
+                "example": "ManagedIdentity"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/ManagedIdentityCredentials"
+          }
+        ]
+      },
+      "AzureCredentials_ServicePrincipalCredentials": {
+        "description": "How a client authenticates to Azure Storage.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "ServicePrincipal"
+                ],
+                "example": "ServicePrincipal"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/ServicePrincipalCredentials"
+          }
+        ]
+      },
+      "AzureCredentials_WorkloadIdentityCredentials": {
+        "description": "How a client authenticates to Azure Storage.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "WorkloadIdentity"
+                ],
+                "example": "WorkloadIdentity"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/WorkloadIdentityCredentials"
+          }
+        ]
+      },
+      "AzureProviderConfig": {
+        "type": "object",
+        "title": "AzureProviderConfig",
+        "required": [
+          "client_id",
+          "client_secret",
+          "tenant"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "client_secret": {
+            "type": "string"
+          },
+          "tenant": {
+            "type": "string",
+            "description": "Tenant ID or domain. It becomes a path segment of the issuer URL",
+            "maxLength": 255,
+            "pattern": "^[A-Za-z0-9.-]+$"
+          },
+          "roles_claim": {
+            "type": "string",
+            "description": "OIDC claim to read group memberships from (e.g. \"groups\").\nWhen unset, the warpgate_roles / warpgate_admin_roles claims are used.",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "admin_roles_claim": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          }
+        }
       },
       "BackendType": {
         "type": "string",
@@ -5374,6 +6504,25 @@
           }
         }
       },
+      "ConnectionSecurity": {
+        "type": "object",
+        "title": "ConnectionSecurity",
+        "required": [
+          "tls_version",
+          "post_quantum"
+        ],
+        "properties": {
+          "tls_version": {
+            "type": "string"
+          },
+          "key_exchange": {
+            "type": "string"
+          },
+          "post_quantum": {
+            "type": "boolean"
+          }
+        }
+      },
       "CreateLdapServerRequest": {
         "type": "object",
         "title": "CreateLdapServerRequest",
@@ -5393,7 +6542,9 @@
           "port": {
             "type": "integer",
             "format": "int32",
-            "default": 389
+            "default": 389,
+            "maximum": 65535.0,
+            "minimum": 1.0
           },
           "bind_dn": {
             "type": "string"
@@ -5509,6 +6660,67 @@
           "WebUserApproval"
         ]
       },
+      "CustomProviderConfig": {
+        "type": "object",
+        "title": "CustomProviderConfig",
+        "required": [
+          "client_id",
+          "client_secret",
+          "issuer_url",
+          "scopes"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "client_secret": {
+            "type": "string",
+            "description": "Blank in responses; blank in an update keeps the stored secret"
+          },
+          "issuer_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^https?://"
+          },
+          "discovery_url": {
+            "type": "string",
+            "description": "Full discovery document URL when it is hosted separately from the issuer.\nThe document and ID tokens must still match issuer_url exactly.\nKubernetes OIDC clients discover from issuer_url and ignore this",
+            "maxLength": 2048,
+            "pattern": "^https?://"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64
+          },
+          "roles_claim": {
+            "type": "string",
+            "description": "OIDC claim to read group memberships from (e.g. \"groups\").\nWhen unset, the warpgate_roles / warpgate_admin_roles claims are used.",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "admin_roles_claim": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "additional_trusted_audiences": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64
+          },
+          "trust_unknown_audiences": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
       "DatabaseTargetAuth": {
         "type": "object",
         "oneOf": [
@@ -5592,6 +6804,46 @@
         "title": "DenyTicketRequestBody",
         "properties": {
           "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "DeveloperToolsCredentials": {
+        "type": "object",
+        "title": "DeveloperToolsCredentials"
+      },
+      "DryRun": {
+        "type": "object",
+        "title": "DryRun",
+        "description": "What a sync would do",
+        "required": [
+          "source",
+          "unchanged",
+          "pending"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "plan": {
+            "type": "array",
+            "title": "A sync's plan, one entry per resource",
+            "items": {
+              "$ref": "#/components/schemas/PlannedChange"
+            }
+          },
+          "unchanged": {
+            "type": "integer",
+            "format": "uint64"
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "if anything would be written"
+          },
+          "error": {
             "type": "string"
           }
         }
@@ -5684,8 +6936,7 @@
         "type": "object",
         "title": "ExistingSsoCredential",
         "required": [
-          "id",
-          "email"
+          "id"
         ],
         "properties": {
           "id": {
@@ -5696,6 +6947,9 @@
             "type": "string"
           },
           "email": {
+            "type": "string"
+          },
+          "subject": {
             "type": "string"
           }
         }
@@ -5756,6 +7010,171 @@
           "related_admin_roles": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "GitopsDirectorySource": {
+        "type": "object",
+        "title": "GitopsDirectorySource",
+        "description": "A directory on the node, such as a mounted ConfigMap or git-sync volume.\nIn a cluster every node must see the same files.",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          }
+        }
+      },
+      "GitopsGitSource": {
+        "type": "object",
+        "title": "GitopsGitSource",
+        "required": [
+          "url",
+          "reference"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "`https://` URL without credentials; `file://` is for tests",
+            "maxLength": 2048,
+            "pattern": "^(https|file)://[^@/]*(/.*)?$"
+          },
+          "reference": {
+            "type": "string",
+            "description": "Branch, tag, full ref name or commit",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "username": {
+            "type": "string",
+            "description": "Optional. Without it, a password or token is sent as user `git`. With\nneither, the connection is anonymous.",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "password": {
+            "type": "string",
+            "description": "Password or access token, inline or a `secret://` reference. The admin\nAPI returns an inline value empty, and an empty one on update keeps the\nstored value while the URL stays the same",
+            "default": ""
+          },
+          "path": {
+            "type": "string",
+            "description": "Directory inside the repository that holds the files; the root if unset.\nRelative, and no segment starts with a dot, so it can't leave the checkout.",
+            "maxLength": 4096,
+            "pattern": "^[^/\\\\.][^/\\\\]*(/[^/\\\\.][^/\\\\]*)*$"
+          }
+        }
+      },
+      "GitopsHistoryLatest": {
+        "type": "object",
+        "title": "GitopsHistoryLatest",
+        "properties": {
+          "latest": {
+            "$ref": "#/components/schemas/ProviderSync"
+          },
+          "latest_success": {
+            "$ref": "#/components/schemas/ProviderSync"
+          }
+        }
+      },
+      "GitopsSource": {
+        "type": "object",
+        "description": "Where the GitOps provider reads resource files from. Serves as both the\nstored and the admin-API representation.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/GitopsSource_GitopsDirectorySource"
+          },
+          {
+            "$ref": "#/components/schemas/GitopsSource_GitopsGitSource"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "Directory": "#/components/schemas/GitopsSource_GitopsDirectorySource",
+            "Git": "#/components/schemas/GitopsSource_GitopsGitSource"
+          }
+        }
+      },
+      "GitopsSource_GitopsDirectorySource": {
+        "description": "Where the GitOps provider reads resource files from. Serves as both the\nstored and the admin-API representation.",
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Directory"
+                ],
+                "example": "Directory"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/GitopsDirectorySource"
+          }
+        ]
+      },
+      "GitopsSource_GitopsGitSource": {
+        "description": "Where the GitOps provider reads resource files from. Serves as both the\nstored and the admin-API representation.",
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Git"
+                ],
+                "example": "Git"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/GitopsGitSource"
+          }
+        ]
+      },
+      "GoogleProviderConfig": {
+        "type": "object",
+        "title": "GoogleProviderConfig",
+        "required": [
+          "client_id",
+          "client_secret"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "client_secret": {
+            "type": "string"
+          },
+          "service_account_email": {
+            "type": "string",
+            "description": "Service account email for Google Directory API group lookups",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "service_account_key": {
+            "type": "string",
+            "description": "PEM private key from the service account JSON key file"
+          },
+          "admin_email": {
+            "type": "string",
+            "description": "A Google Workspace admin email for domain-wide delegation",
+            "maxLength": 255,
+            "minLength": 1
           }
         }
       },
@@ -5872,6 +7291,16 @@
             "type": "string"
           }
         }
+      },
+      "KubernetesImpersonation": {
+        "type": "string",
+        "enum": [
+          "Off",
+          "AllowAll",
+          "WarpgateUsername",
+          "WarpgateUsernameAndRoles",
+          "WarpgateUsernameAndSsoGroups"
+        ]
       },
       "KubernetesTargetAuth": {
         "type": "object",
@@ -6206,6 +7635,31 @@
           }
         }
       },
+      "LogoUpdate": {
+        "type": "object",
+        "title": "LogoUpdate",
+        "required": [
+          "logo"
+        ],
+        "properties": {
+          "logo": {
+            "type": "string",
+            "description": "Only browser-renderable image data URLs are stored: the value is served\nto every visitor as an image, so nothing else must ever end up in it.\nThe size cap is mirrored in the Parameters UI.",
+            "maxLength": 4194304,
+            "pattern": "^data:image/(png|jpeg|gif|webp|svg\\+xml);base64,[A-Za-z0-9+/]+={0,2}$"
+          }
+        }
+      },
+      "ManagedIdentityCredentials": {
+        "type": "object",
+        "title": "ManagedIdentityCredentials",
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "description": "Client ID of a user-assigned identity; `None` selects the system-assigned one."
+          }
+        }
+      },
       "MfaEnforcement": {
         "type": "string",
         "enum": [
@@ -6261,15 +7715,19 @@
       "NewSsoCredential": {
         "type": "object",
         "title": "NewSsoCredential",
-        "required": [
-          "email"
-        ],
         "properties": {
           "provider": {
             "type": "string"
           },
           "email": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
           }
         }
       },
@@ -6282,6 +7740,31 @@
           "ForcedOn",
           "ForcedOff"
         ]
+      },
+      "PaginatedResponse_ProviderSync": {
+        "type": "object",
+        "title": "PaginatedResponse_ProviderSync",
+        "required": [
+          "items",
+          "offset",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderSync"
+            }
+          },
+          "offset": {
+            "type": "integer",
+            "format": "uint64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "uint64"
+          }
+        }
       },
       "PaginatedResponse_UserSessionSnapshot": {
         "type": "object",
@@ -6331,6 +7814,24 @@
           },
           "ssh_host_key_verification": {
             "$ref": "#/components/schemas/SshHostKeyVerificationMode"
+          },
+          "ssh_post_quantum_host_key_enabled": {
+            "type": "boolean"
+          },
+          "ssh_inactivity_timeout_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1.0
+          },
+          "ssh_keepalive_interval_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1.0
+          },
+          "ssh_target_handshake_timeout_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1.0
           },
           "password_login_mode": {
             "$ref": "#/components/schemas/PasswordLoginMode"
@@ -6448,17 +7949,46 @@
           "lp_user_exempt_admins": {
             "type": "boolean"
           },
+          "lp_preauth_max_connections": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 100000.0,
+            "minimum": 1.0
+          },
+          "lp_preauth_max_connections_per_source": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 100000.0,
+            "minimum": 1.0
+          },
+          "lp_preauth_timeout_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1.0
+          },
           "banner": {
             "type": "string"
           },
-          "logo": {
-            "type": "string",
-            "description": "Only browser-renderable image data URLs are stored: the value is served\nto every visitor as an image, so nothing else must ever end up in it.\n`null` clears the logo. The size cap is mirrored in the Parameters UI.",
-            "maxLength": 4194304,
-            "pattern": "^data:image/(png|jpeg|gif|webp|svg\\+xml);base64,[A-Za-z0-9+/]+={0,2}$"
-          },
           "web_clients_enabled": {
             "type": "boolean"
+          },
+          "post_quantum_only_clients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Protocol"
+            }
+          },
+          "post_quantum_only_targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostQuantumTargetProtocol"
+            }
+          },
+          "post_quantum_only_services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostQuantumService"
+            }
           },
           "web_auth_max_age_seconds": {
             "type": "integer",
@@ -6491,6 +8021,27 @@
           },
           "recordings_storage": {
             "$ref": "#/components/schemas/RecordingsStorageConfig"
+          },
+          "gitops_source": {
+            "$ref": "#/components/schemas/GitopsSource"
+          },
+          "gitops_sync_interval_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Checked every 15 seconds; `null` syncs at startup and on request only",
+            "minimum": 1.0
+          },
+          "gitops_sync_on_startup": {
+            "type": "boolean"
+          },
+          "gitops_webhook_secret": {
+            "type": "string",
+            "description": "Authenticates pushes to `/@warpgate/api/gitops/webhook`, sent as\n`X-Hub-Signature-256` or `X-Gitlab-Token`. Write-only; `null` turns the\nwebhook off",
+            "maxLength": 255,
+            "minLength": 16
+          },
+          "gitops_prune": {
+            "type": "boolean"
           }
         }
       },
@@ -6503,6 +8054,8 @@
           "ssh_client_auth_password",
           "ssh_client_auth_keyboard_interactive",
           "ssh_host_key_verification",
+          "ssh_post_quantum_host_key_enabled",
+          "ssh_inactivity_timeout_seconds",
           "password_login_mode",
           "mfa_enforcement",
           "mfa_policy_exempt_sso_users",
@@ -6530,12 +8083,22 @@
           "lp_user_auto_unlock",
           "lp_user_lockout_duration_seconds",
           "lp_user_exempt_admins",
+          "lp_preauth_max_connections",
+          "lp_preauth_max_connections_per_source",
+          "lp_preauth_timeout_seconds",
           "banner",
           "web_clients_enabled",
+          "post_quantum_only_clients",
+          "post_quantum_only_targets",
+          "post_quantum_only_services",
           "analytics_consent",
           "analytics_normal",
           "recordings_enable",
-          "recordings_storage"
+          "recordings_storage",
+          "gitops_sync_on_startup",
+          "gitops_webhook_secret_set",
+          "gitops_git_password_set",
+          "gitops_prune"
         ],
         "properties": {
           "allow_own_credential_management": {
@@ -6556,6 +8119,21 @@
           },
           "ssh_host_key_verification": {
             "$ref": "#/components/schemas/SshHostKeyVerificationMode"
+          },
+          "ssh_post_quantum_host_key_enabled": {
+            "type": "boolean"
+          },
+          "ssh_inactivity_timeout_seconds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "ssh_keepalive_interval_seconds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "ssh_target_handshake_timeout_seconds": {
+            "type": "integer",
+            "format": "int32"
           },
           "password_login_mode": {
             "$ref": "#/components/schemas/PasswordLoginMode"
@@ -6660,11 +8238,44 @@
           "lp_user_exempt_admins": {
             "type": "boolean"
           },
+          "lp_preauth_max_connections": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "lp_preauth_max_connections_per_source": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "lp_preauth_timeout_seconds": {
+            "type": "integer",
+            "format": "int32"
+          },
           "banner": {
             "type": "string"
           },
           "web_clients_enabled": {
             "type": "boolean"
+          },
+          "post_quantum_only_clients": {
+            "type": "array",
+            "description": "Protocols whose clients must use a post-quantum key exchange",
+            "items": {
+              "$ref": "#/components/schemas/Protocol"
+            }
+          },
+          "post_quantum_only_targets": {
+            "type": "array",
+            "description": "Protocols whose targets must be reached with a post-quantum key exchange",
+            "items": {
+              "$ref": "#/components/schemas/PostQuantumTargetProtocol"
+            }
+          },
+          "post_quantum_only_services": {
+            "type": "array",
+            "description": "Services that Warpgate must reach with a post-quantum key exchange",
+            "items": {
+              "$ref": "#/components/schemas/PostQuantumService"
+            }
           },
           "logo_etag": {
             "type": "string"
@@ -6696,6 +8307,26 @@
           },
           "recordings_storage": {
             "$ref": "#/components/schemas/RecordingsStorageConfig"
+          },
+          "gitops_source": {
+            "$ref": "#/components/schemas/GitopsSource"
+          },
+          "gitops_sync_interval_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "gitops_sync_on_startup": {
+            "type": "boolean"
+          },
+          "gitops_webhook_secret_set": {
+            "type": "boolean"
+          },
+          "gitops_git_password_set": {
+            "type": "boolean",
+            "description": "Whether the Git source has a stored password or token. `gitops_source`\nis redacted and can't show it."
+          },
+          "gitops_prune": {
+            "type": "boolean"
           }
         }
       },
@@ -6750,12 +8381,244 @@
           "MissingSpecial"
         ]
       },
+      "PlanAction": {
+        "type": "string",
+        "enum": [
+          "create",
+          "update",
+          "adopt",
+          "unchanged",
+          "collision",
+          "blocked",
+          "guarded",
+          "would_prune",
+          "delete"
+        ]
+      },
+      "PlanStats": {
+        "type": "object",
+        "title": "PlanStats",
+        "description": "How many resources of a plan fall under each [`PlanAction`]",
+        "required": [
+          "create",
+          "update",
+          "adopt",
+          "delete",
+          "collision",
+          "blocked",
+          "guarded",
+          "would_prune"
+        ],
+        "properties": {
+          "create": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "update": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "adopt": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "delete": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "collision": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "blocked": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "guarded": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "would_prune": {
+            "type": "integer",
+            "format": "uint32"
+          }
+        }
+      },
+      "PlannedChange": {
+        "type": "object",
+        "title": "PlannedChange",
+        "description": "One resource in a plan",
+        "required": [
+          "kind",
+          "name",
+          "action",
+          "fields"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The resource's row, when it had one at planning time"
+          },
+          "action": {
+            "$ref": "#/components/schemas/PlanAction"
+          },
+          "fields": {
+            "type": "array",
+            "description": "For an update or adoption",
+            "items": {
+              "$ref": "#/components/schemas/PlannedField"
+            }
+          },
+          "reason": {
+            "type": "string",
+            "description": "For a collision or a blocked change"
+          }
+        }
+      },
+      "PlannedField": {
+        "type": "object",
+        "title": "PlannedField",
+        "description": "A changed field of a resource",
+        "required": [
+          "path",
+          "credential"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Where in the resource, e.g. `spec.options.ssh.port`"
+          },
+          "credential": {
+            "type": "boolean",
+            "description": "Set for a credential. Its values are never in a plan, so `from` and\n`to` are absent."
+          },
+          "from": {},
+          "to": {}
+        }
+      },
+      "PostQuantumService": {
+        "type": "string",
+        "description": "A service that Warpgate itself connects to",
+        "enum": [
+          "Ldap",
+          "Sso",
+          "SecretBackends",
+          "RecordingStorage",
+          "Aws",
+          "Gitops",
+          "Analytics"
+        ]
+      },
+      "PostQuantumTargetProtocol": {
+        "type": "string",
+        "description": "A protocol whose target connections can be required to use a\npost-quantum key exchange",
+        "enum": [
+          "Http",
+          "Ssh",
+          "MySql",
+          "Postgres",
+          "Kubernetes",
+          "Rdp"
+        ]
+      },
       "PostgresProtocolVersion": {
         "type": "string",
         "enum": [
           "3.0",
           "3.2"
         ]
+      },
+      "Protocol": {
+        "type": "string",
+        "enum": [
+          "Http",
+          "Ssh",
+          "MySql",
+          "Postgres",
+          "Kubernetes",
+          "Vnc",
+          "Rdp",
+          "Socks"
+        ]
+      },
+      "Provider": {
+        "type": "object",
+        "title": "Provider",
+        "description": "A provider as the API returns it: its ID and display name",
+        "required": [
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "ProviderSync": {
+        "type": "object",
+        "title": "ProviderSync",
+        "required": [
+          "id",
+          "provider",
+          "triggered_by",
+          "status",
+          "started_at",
+          "checked_at",
+          "source",
+          "needs_force"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "triggered_by": {
+            "$ref": "#/components/schemas/SyncTrigger"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SyncStatus"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string",
+            "description": "The commit, or a hash of the files"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/PlanStats"
+          },
+          "needs_force": {
+            "type": "boolean",
+            "description": "mass-deletion guard refuses the sync"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
       },
       "RdpTargetAuth": {
         "type": "object",
@@ -6862,7 +8725,7 @@
           "generation": {
             "type": "integer",
             "format": "int32",
-            "description": "Storage layout: 1 = single legacy file, 2 = folder (`data.ndjson`, plus an\n`index.ndjson` for desktop recordings), 3 = folder with an `index.ndjson` for\nterminal recordings too. Defaults to 1 for rows created before the folder layout."
+            "description": "Storage layout: 1 = single legacy file, 2 = folder (`data.ndjson`, plus an\n`index.ndjson` for desktop recordings), 3 = folder with an `index.ndjson` for\nterminal recordings too, 4 = for Kubernetes API recordings too. Defaults to 1\nfor rows created before the folder layout."
           }
         }
       },
@@ -6896,15 +8759,42 @@
           },
           {
             "$ref": "#/components/schemas/RecordingsStorageConfig_S3StorageConfig"
+          },
+          {
+            "$ref": "#/components/schemas/RecordingsStorageConfig_AzureBlobConfig"
           }
         ],
         "discriminator": {
           "propertyName": "kind",
           "mapping": {
             "Disk": "#/components/schemas/RecordingsStorageConfig_RecordingsDiskConfig",
-            "S3": "#/components/schemas/RecordingsStorageConfig_S3StorageConfig"
+            "S3": "#/components/schemas/RecordingsStorageConfig_S3StorageConfig",
+            "Azure": "#/components/schemas/RecordingsStorageConfig_AzureBlobConfig"
           }
         }
+      },
+      "RecordingsStorageConfig_AzureBlobConfig": {
+        "description": "Where session recordings are stored, and everything that backend needs.\nServes as both the stored (serde) and admin-API (poem-openapi)\nrepresentation, so only valid field combinations can exist (e.g. no S3\nsettings while on disk).",
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Azure"
+                ],
+                "example": "Azure"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/AzureBlobConfig"
+          }
+        ]
       },
       "RecordingsStorageConfig_RecordingsDiskConfig": {
         "description": "Where session recordings are stored, and everything that backend needs.\nServes as both the stored (serde) and admin-API (poem-openapi)\nrepresentation, so only valid field combinations can exist (e.g. no S3\nsettings while on disk).",
@@ -6986,6 +8876,9 @@
           },
           "is_default": {
             "type": "boolean"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
           }
         }
       },
@@ -7105,6 +8998,11 @@
           "scratch_path": {
             "type": "string",
             "description": "Local directory buffering recordings before upload, resolved against the\nconfig file's directory unless absolute. Defaults to `data/recordings-scratch`."
+          },
+          "serve_through_warpgate": {
+            "type": "boolean",
+            "description": "Stream recordings through Warpgate instead of redirecting the browser to\na presigned URL. Needed when the browser cannot reach the bucket, e.g.\nbehind a private endpoint. Off by default, so existing setups keep\nredirecting.",
+            "default": false
           }
         }
       },
@@ -7137,6 +9035,9 @@
           },
           "secret_backend": {
             "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
           }
         }
       },
@@ -7144,7 +9045,8 @@
         "type": "string",
         "enum": [
           "Ed25519",
-          "Rsa"
+          "Rsa",
+          "MlDsa44Ed25519"
         ]
       },
       "SSHKnownHost": {
@@ -7522,13 +9424,17 @@
           },
           {
             "$ref": "#/components/schemas/SecretReferenceUsageInstance_SecretReferenceUsageSshClientKey"
+          },
+          {
+            "$ref": "#/components/schemas/SecretReferenceUsageInstance_SecretReferenceUsageSsoProvider"
           }
         ],
         "discriminator": {
           "propertyName": "kind",
           "mapping": {
             "Target": "#/components/schemas/SecretReferenceUsageInstance_SecretReferenceUsageTarget",
-            "SshClientKey": "#/components/schemas/SecretReferenceUsageInstance_SecretReferenceUsageSshClientKey"
+            "SshClientKey": "#/components/schemas/SecretReferenceUsageInstance_SecretReferenceUsageSshClientKey",
+            "SsoProvider": "#/components/schemas/SecretReferenceUsageInstance_SecretReferenceUsageSsoProvider"
           }
         }
       },
@@ -7551,6 +9457,28 @@
           },
           {
             "$ref": "#/components/schemas/SecretReferenceUsageSshClientKey"
+          }
+        ]
+      },
+      "SecretReferenceUsageInstance_SecretReferenceUsageSsoProvider": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "SsoProvider"
+                ],
+                "example": "SsoProvider"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/SecretReferenceUsageSsoProvider"
           }
         ]
       },
@@ -7589,6 +9517,23 @@
             "format": "uuid"
           },
           "label": {
+            "type": "string"
+          }
+        }
+      },
+      "SecretReferenceUsageSsoProvider": {
+        "type": "object",
+        "title": "SecretReferenceUsageSsoProvider",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
             "type": "string"
           }
         }
@@ -7635,6 +9580,31 @@
           "failed_attempts_last_24h": {
             "type": "integer",
             "format": "uint64"
+          }
+        }
+      },
+      "ServicePrincipalCredentials": {
+        "type": "object",
+        "title": "ServicePrincipalCredentials",
+        "required": [
+          "tenant_id",
+          "client_id",
+          "client_secret"
+        ],
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "description": "Directory (tenant) ID.",
+            "minLength": 1
+          },
+          "client_id": {
+            "type": "string",
+            "description": "Application (client) ID.",
+            "minLength": 1
+          },
+          "client_secret": {
+            "type": "string",
+            "description": "Blank in responses; blank in an update keeps the stored secret."
           }
         }
       },
@@ -7705,6 +9675,14 @@
           }
         }
       },
+      "SshCryptoLevel": {
+        "type": "string",
+        "enum": [
+          "AllowLegacy",
+          "Modern",
+          "PostQuantumOnly"
+        ]
+      },
       "SshHostKeyVerificationMode": {
         "type": "string",
         "description": "What to do when a target's SSH host key isn't in the known hosts list.",
@@ -7773,6 +9751,511 @@
           }
         }
       },
+      "SsoMatchBy": {
+        "type": "string",
+        "description": "The claim that identifies a user",
+        "enum": [
+          "email",
+          "subject"
+        ]
+      },
+      "SsoProvider": {
+        "type": "object",
+        "title": "SsoProvider",
+        "required": [
+          "id",
+          "name",
+          "provider",
+          "return_url_domain",
+          "return_url_prefix",
+          "match_by",
+          "service_account_key_set",
+          "credential_count"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "provider": {
+            "$ref": "#/components/schemas/SsoProviderSettings"
+          },
+          "return_domain_whitelist": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "maxItems": 64
+          },
+          "return_url_domain": {
+            "$ref": "#/components/schemas/SsoReturnUrlDomainPreference"
+          },
+          "return_url_prefix": {
+            "$ref": "#/components/schemas/SsoProviderReturnUrlPrefix"
+          },
+          "auto_create_users": {
+            "type": "boolean",
+            "default": false
+          },
+          "match_by": {
+            "$ref": "#/components/schemas/SsoMatchBy"
+          },
+          "role_mappings": {
+            "type": "object",
+            "description": "Maps the user's groups to Warpgate role names. A login without a\ngroup removes the roles mapped to it.\nFor Google the keys are group e-mail addresses, and \"*\" sets the roles\nof any group that is not listed",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "admin_role_mappings": {
+            "type": "object",
+            "description": "Like role_mappings, for admin roles",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "default_credential_policy": {
+            "description": "Default credential policy for auto-created users.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UserRequireCredentialsPolicy"
+              },
+              {
+                "description": "Default credential policy for auto-created users."
+              }
+            ]
+          },
+          "kubernetes": {
+            "description": "kubectl OIDC parameters for generating a kubelogin kubeconfig.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SsoProviderKubernetesConfig"
+              },
+              {
+                "description": "kubectl OIDC parameters for generating a kubelogin kubeconfig."
+              }
+            ]
+          },
+          "disable_local_logout": {
+            "type": "boolean",
+            "description": "Disable the \"log out from Warpgate\" link when the provider supports SLO",
+            "default": false
+          },
+          "service_account_key_set": {
+            "type": "boolean"
+          },
+          "credential_count": {
+            "type": "integer",
+            "format": "uint64"
+          },
+          "return_url": {
+            "type": "string"
+          },
+          "backchannel_logout_url": {
+            "type": "string"
+          },
+          "url_error": {
+            "type": "string",
+            "description": "Reason the URLs are unknown"
+          }
+        }
+      },
+      "SsoProviderConfig": {
+        "type": "object",
+        "title": "SsoProviderConfig",
+        "required": [
+          "name",
+          "provider",
+          "return_url_domain",
+          "return_url_prefix",
+          "match_by"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "provider": {
+            "$ref": "#/components/schemas/SsoProviderSettings"
+          },
+          "return_domain_whitelist": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "maxItems": 64
+          },
+          "return_url_domain": {
+            "$ref": "#/components/schemas/SsoReturnUrlDomainPreference"
+          },
+          "return_url_prefix": {
+            "$ref": "#/components/schemas/SsoProviderReturnUrlPrefix"
+          },
+          "auto_create_users": {
+            "type": "boolean",
+            "default": false
+          },
+          "match_by": {
+            "$ref": "#/components/schemas/SsoMatchBy"
+          },
+          "role_mappings": {
+            "type": "object",
+            "description": "Maps the user's groups to Warpgate role names. A login without a\ngroup removes the roles mapped to it.\nFor Google the keys are group e-mail addresses, and \"*\" sets the roles\nof any group that is not listed",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "admin_role_mappings": {
+            "type": "object",
+            "description": "Like role_mappings, for admin roles",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "default_credential_policy": {
+            "description": "Default credential policy for auto-created users.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UserRequireCredentialsPolicy"
+              },
+              {
+                "description": "Default credential policy for auto-created users."
+              }
+            ]
+          },
+          "kubernetes": {
+            "description": "kubectl OIDC parameters for generating a kubelogin kubeconfig.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SsoProviderKubernetesConfig"
+              },
+              {
+                "description": "kubectl OIDC parameters for generating a kubelogin kubeconfig."
+              }
+            ]
+          },
+          "disable_local_logout": {
+            "type": "boolean",
+            "description": "Disable the \"log out from Warpgate\" link when the provider supports SLO",
+            "default": false
+          }
+        }
+      },
+      "SsoProviderKubernetesConfig": {
+        "type": "object",
+        "title": "SsoProviderKubernetesConfig",
+        "required": [
+          "client_id"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "description": "Public OIDC client id used by kubectl (kubelogin). Must be listed in the\nprovider's `additional_trusted_audiences`.",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "scopes": {
+            "type": "array",
+            "description": "Extra scopes for kubelogin. Defaults to openid/email/profile when unset.",
+            "items": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "maxItems": 64
+          },
+          "client_secret": {
+            "type": "string",
+            "description": "Optional client secret (only for confidential kubectl clients).\nEvery user receives it in their kubeconfig",
+            "maxLength": 1024
+          }
+        }
+      },
+      "SsoProviderRequest": {
+        "type": "object",
+        "title": "SsoProviderRequest",
+        "required": [
+          "name",
+          "provider",
+          "return_url_domain",
+          "return_url_prefix",
+          "match_by"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "provider": {
+            "$ref": "#/components/schemas/SsoProviderSettings"
+          },
+          "return_domain_whitelist": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "maxItems": 64
+          },
+          "return_url_domain": {
+            "$ref": "#/components/schemas/SsoReturnUrlDomainPreference"
+          },
+          "return_url_prefix": {
+            "$ref": "#/components/schemas/SsoProviderReturnUrlPrefix"
+          },
+          "auto_create_users": {
+            "type": "boolean",
+            "default": false
+          },
+          "match_by": {
+            "$ref": "#/components/schemas/SsoMatchBy"
+          },
+          "role_mappings": {
+            "type": "object",
+            "description": "Maps the user's groups to Warpgate role names. A login without a\ngroup removes the roles mapped to it.\nFor Google the keys are group e-mail addresses, and \"*\" sets the roles\nof any group that is not listed",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "admin_role_mappings": {
+            "type": "object",
+            "description": "Like role_mappings, for admin roles",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "default_credential_policy": {
+            "description": "Default credential policy for auto-created users.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UserRequireCredentialsPolicy"
+              },
+              {
+                "description": "Default credential policy for auto-created users."
+              }
+            ]
+          },
+          "kubernetes": {
+            "description": "kubectl OIDC parameters for generating a kubelogin kubeconfig.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SsoProviderKubernetesConfig"
+              },
+              {
+                "description": "kubectl OIDC parameters for generating a kubelogin kubeconfig."
+              }
+            ]
+          },
+          "disable_local_logout": {
+            "type": "boolean",
+            "description": "Disable the \"log out from Warpgate\" link when the provider supports SLO",
+            "default": false
+          },
+          "skip_verification": {
+            "type": "boolean",
+            "description": "Save even if the provider's discovery document cannot be fetched or a\nmapped role does not exist",
+            "default": false
+          }
+        }
+      },
+      "SsoProviderReturnUrlPrefix": {
+        "type": "string",
+        "enum": [
+          "@",
+          "_"
+        ]
+      },
+      "SsoProviderSettings": {
+        "type": "object",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SsoProviderSettings_GoogleProviderConfig"
+          },
+          {
+            "$ref": "#/components/schemas/SsoProviderSettings_AppleProviderConfig"
+          },
+          {
+            "$ref": "#/components/schemas/SsoProviderSettings_AzureProviderConfig"
+          },
+          {
+            "$ref": "#/components/schemas/SsoProviderSettings_CustomProviderConfig"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "type",
+          "mapping": {
+            "google": "#/components/schemas/SsoProviderSettings_GoogleProviderConfig",
+            "apple": "#/components/schemas/SsoProviderSettings_AppleProviderConfig",
+            "azure": "#/components/schemas/SsoProviderSettings_AzureProviderConfig",
+            "custom": "#/components/schemas/SsoProviderSettings_CustomProviderConfig"
+          }
+        }
+      },
+      "SsoProviderSettings_AppleProviderConfig": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "apple"
+                ],
+                "example": "apple"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/AppleProviderConfig"
+          }
+        ]
+      },
+      "SsoProviderSettings_AzureProviderConfig": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "azure"
+                ],
+                "example": "azure"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/AzureProviderConfig"
+          }
+        ]
+      },
+      "SsoProviderSettings_CustomProviderConfig": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "custom"
+                ],
+                "example": "custom"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/CustomProviderConfig"
+          }
+        ]
+      },
+      "SsoProviderSettings_GoogleProviderConfig": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "google"
+                ],
+                "example": "google"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/GoogleProviderConfig"
+          }
+        ]
+      },
+      "SsoProviderUrls": {
+        "type": "object",
+        "title": "SsoProviderUrls",
+        "description": "URLs to register at the provider. A URL is `null` if it cannot be determined",
+        "properties": {
+          "return_url": {
+            "type": "string"
+          },
+          "backchannel_logout_url": {
+            "type": "string"
+          },
+          "url_error": {
+            "type": "string",
+            "description": "Reason the URLs are unknown"
+          }
+        }
+      },
+      "SsoReturnUrlDomainPreference": {
+        "type": "string",
+        "enum": [
+          "external_host",
+          "host_header"
+        ]
+      },
       "StaticCredentials": {
         "type": "object",
         "title": "StaticCredentials",
@@ -7785,9 +10268,43 @@
           },
           "secret_access_key": {
             "type": "string",
-            "description": "`None` on the admin API means \"keep the stored secret\" (it's never sent\nout); always `Some` in a stored config."
+            "description": "Encrypted at rest. Blank in responses; absent or blank in an update\nkeeps the stored secret."
           }
         }
+      },
+      "SyncGitopsRequest": {
+        "type": "object",
+        "title": "SyncGitopsRequest",
+        "properties": {
+          "force_prune": {
+            "type": "boolean",
+            "description": "Prunes even when that deletes most of the managed resources. Has no\neffect while pruning is off.",
+            "default": false
+          },
+          "yaml": {
+            "type": "string",
+            "description": "Resource documents to use as the full desired state. A sync refuses\nthem while a source is configured; a dry run doesn't.",
+            "maxLength": 16000000
+          }
+        }
+      },
+      "SyncStatus": {
+        "type": "string",
+        "enum": [
+          "Applied",
+          "Unchanged",
+          "Failed"
+        ]
+      },
+      "SyncTrigger": {
+        "type": "string",
+        "enum": [
+          "Startup",
+          "Interval",
+          "Api",
+          "Webhook",
+          "Cli"
+        ]
       },
       "Target": {
         "type": "object",
@@ -7846,6 +10363,9 @@
           "ticket_max_uses": {
             "type": "integer",
             "format": "int16"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
           }
         }
       },
@@ -7926,6 +10446,9 @@
           },
           "color": {
             "$ref": "#/components/schemas/BootstrapThemeColor"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
           }
         }
       },
@@ -7979,7 +10502,8 @@
         "required": [
           "cluster_url",
           "tls",
-          "auth"
+          "auth",
+          "impersonation"
         ],
         "properties": {
           "cluster_url": {
@@ -7990,6 +10514,9 @@
           },
           "auth": {
             "$ref": "#/components/schemas/KubernetesTargetAuth"
+          },
+          "impersonation": {
+            "$ref": "#/components/schemas/KubernetesImpersonation"
           }
         }
       },
@@ -8049,6 +10576,9 @@
           },
           {
             "$ref": "#/components/schemas/TargetOptions_TargetRdpOptions"
+          },
+          {
+            "$ref": "#/components/schemas/TargetOptions_TargetTcpOptions"
           }
         ],
         "discriminator": {
@@ -8060,7 +10590,8 @@
             "MySql": "#/components/schemas/TargetOptions_TargetMySqlOptions",
             "Postgres": "#/components/schemas/TargetOptions_TargetPostgresOptions",
             "Vnc": "#/components/schemas/TargetOptions_TargetVncOptions",
-            "Rdp": "#/components/schemas/TargetOptions_TargetRdpOptions"
+            "Rdp": "#/components/schemas/TargetOptions_TargetRdpOptions",
+            "Tcp": "#/components/schemas/TargetOptions_TargetTcpOptions"
           }
         }
       },
@@ -8196,6 +10727,28 @@
           }
         ]
       },
+      "TargetOptions_TargetTcpOptions": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Tcp"
+                ],
+                "example": "Tcp"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/TargetTcpOptions"
+          }
+        ]
+      },
       "TargetOptions_TargetVncOptions": {
         "allOf": [
           {
@@ -8288,7 +10841,7 @@
           },
           "kdc_url": {
             "type": "string",
-            "description": "Kerberos KDC for network-level authentication: `tcp://dc:88`, `udp://dc:88`\nor a KDC proxy `https://` URL. When set, CredSSP negotiates Kerberos (falling\nback to NTLM), which accounts barred from NTLM (Protected Users) require.\nThe target host must then be a name matching its `TERMSRV/` SPN, not an IP.",
+            "description": "Kerberos KDC for network-level authentication: `tcp://dc:88`, `udp://dc:88`\nor a KDC proxy `https://` URL. When set, CredSSP negotiates Kerberos (falling\nback to NTLM), which accounts barred from NTLM (Protected Users) require.\nThe target host must then be a name matching its `TERMSRV/` SPN, not an IP.\nA post-quantum only crypto level refuses every KDC except an `https://` proxy.",
             "maxLength": 2048,
             "pattern": "^$|^(tcp|udp|https?)://.+"
           },
@@ -8308,6 +10861,9 @@
           },
           "tls_security": {
             "$ref": "#/components/schemas/RdpTlsSecurity"
+          },
+          "crypto_level": {
+            "$ref": "#/components/schemas/TlsCryptoLevel"
           }
         }
       },
@@ -8334,7 +10890,12 @@
             "type": "string"
           },
           "allow_insecure_algos": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Deprecated, to be removed in v0.32: use `crypto_level`. Ignored when\n`crypto_level` is set.",
+            "deprecated": true
+          },
+          "crypto_level": {
+            "$ref": "#/components/schemas/SshCryptoLevel"
           },
           "auth": {
             "$ref": "#/components/schemas/SSHTargetAuth"
@@ -8342,6 +10903,12 @@
           "jump_host": {
             "type": "string",
             "format": "uuid"
+          },
+          "inactivity_timeout_seconds": {
+            "type": "integer",
+            "format": "uint64",
+            "description": "Capped at the global `ssh_inactivity_timeout_seconds` parameter",
+            "minimum": 1.0
           }
         }
       },
@@ -8396,6 +10963,30 @@
           }
         }
       },
+      "TargetTcpOptions": {
+        "type": "object",
+        "title": "TargetTcpOptions",
+        "required": [
+          "host",
+          "port"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "minLength": 1
+          },
+          "port": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 1.0
+          },
+          "inactivity_timeout_seconds": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 1.0
+          }
+        }
+      },
       "TargetVncOptions": {
         "type": "object",
         "title": "TargetVncOptions",
@@ -8435,7 +11026,9 @@
           },
           "port": {
             "type": "integer",
-            "format": "int32"
+            "format": "int32",
+            "maximum": 65535.0,
+            "minimum": 1.0
           },
           "bind_dn": {
             "type": "string"
@@ -8500,6 +11093,27 @@
           "reference": {
             "type": "string",
             "maxLength": 1024
+          }
+        }
+      },
+      "TestSsoProviderResponse": {
+        "type": "object",
+        "title": "TestSsoProviderResponse",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "scopes_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "claims_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -8659,6 +11273,14 @@
           },
           "verify": {
             "type": "boolean"
+          },
+          "crypto_level": {
+            "$ref": "#/components/schemas/TlsCryptoLevel"
+          },
+          "ca": {
+            "type": "string",
+            "description": "PEM certificates trusted in addition to the system roots when `verify`\nis on",
+            "maxLength": 262144
           }
         }
       },
@@ -8681,6 +11303,13 @@
             "format": "date-time"
           }
         }
+      },
+      "TlsCryptoLevel": {
+        "type": "string",
+        "enum": [
+          "Normal",
+          "PostQuantumOnly"
+        ]
       },
       "TlsMode": {
         "type": "string",
@@ -8741,7 +11370,9 @@
           },
           "port": {
             "type": "integer",
-            "format": "int32"
+            "format": "int32",
+            "maximum": 65535.0,
+            "minimum": 1.0
           },
           "bind_dn": {
             "type": "string"
@@ -8917,6 +11548,12 @@
             "items": {
               "$ref": "#/components/schemas/CredentialKind"
             }
+          },
+          "socks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialKind"
+            }
           }
         }
       },
@@ -8929,7 +11566,8 @@
           "name",
           "description",
           "is_expired",
-          "is_active"
+          "is_active",
+          "sso_groups"
         ],
         "properties": {
           "id": {
@@ -8962,6 +11600,13 @@
           "is_active": {
             "type": "boolean",
             "description": "Whether this assignment is currently active (not expired, not revoked)"
+          },
+          "sso_groups": {
+            "type": "array",
+            "description": "Mapped IdP group(s) seen in the last SSO login that activated this role assignment",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -9160,6 +11805,10 @@
             "type": "string"
           }
         }
+      },
+      "WorkloadIdentityCredentials": {
+        "type": "object",
+        "title": "WorkloadIdentityCredentials"
       }
     },
     "securitySchemes": {

@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.94"
 name = "ironrdp-pdu"
-version = "0.9.0"
+version = "0.12.0"
 authors = [
     "Devolutions Inc. <infos@devolutions.net>",
     "Teleport <goteleport.com>",
@@ -48,6 +48,7 @@ arbitrary = [
     "alloc",
     "dep:arbitrary",
     "bitflags/arbitrary",
+    "ironrdp-str/arbitrary",
 ]
 default = []
 qoi = []
@@ -80,22 +81,31 @@ version = "1.5"
 [dependencies.der-parser]
 version = "10.0"
 
+[dependencies.hmac]
+version = "0.12"
+default-features = false
+
 [dependencies.ironrdp-core]
-version = "0.2"
+version = "0.3.1"
 features = ["std"]
 
 [dependencies.ironrdp-error]
-version = "0.2"
+version = "0.2.1"
+
+[dependencies.ironrdp-str]
+version = "0.2.2"
+features = ["alloc"]
+default-features = false
 
 [dependencies.md5]
 version = "0.10"
 package = "md-5"
 
 [dependencies.num-bigint]
-version = "0.4"
+version = "0.4.2"
 
 [dependencies.num-derive]
-version = "0.4"
+version = "0.5"
 
 [dependencies.num-integer]
 version = "0.1"
@@ -104,18 +114,23 @@ version = "0.1"
 version = "0.2"
 
 [dependencies.pkcs1]
-version = "0.7"
+version = "0.8"
+features = ["std"]
 
 [dependencies.sha1]
-version = "0.10"
+version = "0.11"
 
 [dependencies.tap]
-version = "1"
+version = "1.0.1"
 
 [dependencies.x509-cert]
-version = "0.2"
+version = "0.3"
 features = ["std"]
 default-features = false
+
+[dependencies.zeroize]
+version = "1.8"
+features = ["derive"]
 
 [dev-dependencies.expect-test]
 version = "1"
@@ -213,7 +228,6 @@ wildcard_dependencies = "warn"
 wildcard_imports = "warn"
 
 [lints.rust]
-# Vendored code: silence upstream lints so they do not surface in our builds.
 warnings = { level = "allow", priority = 1 }
 absolute_paths_not_starting_with_crate = "warn"
 ambiguous_negative_literals = "warn"

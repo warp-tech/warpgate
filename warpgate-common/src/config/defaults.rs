@@ -1,4 +1,4 @@
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use crate::{ListenEndpoint, Secret};
@@ -84,6 +84,11 @@ pub fn _default_vnc_listen() -> ListenEndpoint {
 }
 
 #[inline]
+pub fn _default_socks_listen() -> ListenEndpoint {
+    ListenEndpoint::from(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 1080))
+}
+
+#[inline]
 pub fn _default_rdp_listen() -> ListenEndpoint {
     ListenEndpoint::from(SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 3389))
 }
@@ -115,14 +120,6 @@ pub const fn _default_empty_vec<T>() -> Vec<T> {
 
 pub fn _default_ssh_listen() -> ListenEndpoint {
     ListenEndpoint::from(SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 2222))
-}
-
-pub const fn _default_ssh_inactivity_timeout() -> Duration {
-    Duration::from_mins(5)
-}
-
-pub const fn _default_ssh_target_handshake_timeout() -> Duration {
-    Duration::from_secs(30)
 }
 
 #[inline]

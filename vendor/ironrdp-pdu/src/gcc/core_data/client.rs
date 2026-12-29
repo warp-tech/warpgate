@@ -101,10 +101,8 @@ impl Encode for ClientCoreData {
     fn encode(&self, dst: &mut WriteCursor<'_>) -> EncodeResult<()> {
         ensure_size!(in: dst, size: self.size());
 
-        let mut client_name_dst = utils::to_utf16_bytes(self.client_name.as_ref());
-        client_name_dst.resize(CLIENT_NAME_SIZE - 2, 0);
-        let mut ime_file_name_dst = utils::to_utf16_bytes(self.ime_file_name.as_ref());
-        ime_file_name_dst.resize(IME_FILE_NAME_SIZE - 2, 0);
+        let client_name_dst = utf16_field(&self.client_name, CLIENT_NAME_SIZE - 2);
+        let ime_file_name_dst = utf16_field(&self.ime_file_name, IME_FILE_NAME_SIZE - 2);
 
         dst.write_u32(self.version.0);
         dst.write_u16(self.desktop_width);
@@ -133,6 +131,20 @@ impl Encode for ClientCoreData {
     }
 }
 
+/// Encodes `value` as UTF-16, cut or padded to `len` bytes.
+///
+/// INVARIANT: the last UTF-16 unit is never an unpaired high surrogate.
+fn utf16_field(value: &str, len: usize) -> Vec<u8> {
+    let mut dst = utils::to_utf16_bytes(value);
+    dst.resize(len, 0);
+    if let Some(unit) = dst.chunks_exact_mut(2).next_back() {
+        if matches!(unit, [_, 0xD8..=0xDB]) {
+            unit.fill(0);
+        }
+    }
+    dst
+}
+
 impl<'de> Decode<'de> for ClientCoreData {
     fn decode(src: &mut ReadCursor<'de>) -> DecodeResult<Self> {
         ensure_fixed_part_size!(in: src);
@@ -143,11 +155,11 @@ impl<'de> Decode<'de> for ClientCoreData {
         let color_depth = src
             .read_u16()
             .pipe(ColorDepth::from_u16)
-            .ok_or_else(|| invalid_field_err!("colorDepth", "invalid color depth"))?;
+            .ok_or_else(|| invalid_field_err!("colorDepth", "invalid color depth", in: src))?;
         let sec_access_sequence = src
             .read_u16()
             .pipe(SecureAccessSequence::from_u16)
-            .ok_or_else(|| invalid_field_err!("secAccessSequence", "invalid secure access sequence"))?;
+            .ok_or_else(|| invalid_field_err!("secAccessSequence", "invalid secure access sequence", in: src))?;
         let keyboard_layout = src.read_u32();
         let client_build = src.read_u32();
 
@@ -227,51 +239,45 @@ impl Encode for ClientCoreOptionalData {
 
         if let Some(value) = self.client_product_id {
             if self.post_beta2_color_depth.is_none() {
-                return Err(invalid_field_err!(
-                    "postBeta2ColorDepth",
-                    "postBeta2ColorDepth must be present"
-                ));
+                return Err(invalid_field_err!( "postBeta2ColorDepth",
+                    "postBeta2ColorDepth must be present", in: dst));
             }
             dst.write_u16(value);
         }
 
         if let Some(value) = self.serial_number {
             if self.client_product_id.is_none() {
-                return Err(invalid_field_err!("clientProductId", "clientProductId must be present"));
+                return Err(invalid_field_err!("clientProductId", "clientProductId must be present", in: dst));
             }
             dst.write_u32(value);
         }
 
         if let Some(value) = self.high_color_depth {
             if self.serial_number.is_none() {
-                return Err(invalid_field_err!("serialNumber", "serialNumber must be present"));
+                return Err(invalid_field_err!("serialNumber", "serialNumber must be present", in: dst));
             }
             dst.write_u16(value.as_u16());
         }
 
         if let Some(value) = self.supported_color_depths {
             if self.high_color_depth.is_none() {
-                return Err(invalid_field_err!("highColorDepth", "highColorDepth must be present"));
+                return Err(invalid_field_err!("highColorDepth", "highColorDepth must be present", in: dst));
             }
             dst.write_u16(value.bits());
         }
 
         if let Some(value) = self.early_capability_flags {
             if self.supported_color_depths.is_none() {
-                return Err(invalid_field_err!(
-                    "supportedColorDepths",
-                    "supportedColorDepths must be present"
-                ));
+                return Err(invalid_field_err!( "supportedColorDepths",
+                    "supportedColorDepths must be present", in: dst));
             }
             dst.write_u16(value.bits());
         }
 
         if let Some(ref value) = self.dig_product_id {
             if self.early_capability_flags.is_none() {
-                return Err(invalid_field_err!(
-                    "earlyCapabilityFlags",
-                    "earlyCapabilityFlags must be present"
-                ));
+                return Err(invalid_field_err!( "earlyCapabilityFlags",
+                    "earlyCapabilityFlags must be present", in: dst));
             }
             let mut dig_product_id_buffer = utils::to_utf16_bytes(value);
             dig_product_id_buffer.resize(DIG_PRODUCT_ID_SIZE - 2, 0);
@@ -282,7 +288,7 @@ impl Encode for ClientCoreOptionalData {
 
         if let Some(value) = self.connection_type {
             if self.dig_product_id.is_none() {
-                return Err(invalid_field_err!("digProductId", "digProductId must be present"));
+                return Err(invalid_field_err!("digProductId", "digProductId must be present", in: dst));
             }
             dst.write_u8(value.as_u8());
             write_padding!(dst, 1);
@@ -290,57 +296,47 @@ impl Encode for ClientCoreOptionalData {
 
         if let Some(value) = self.server_selected_protocol {
             if self.connection_type.is_none() {
-                return Err(invalid_field_err!("connectionType", "connectionType must be present"));
+                return Err(invalid_field_err!("connectionType", "connectionType must be present", in: dst));
             }
             dst.write_u32(value.bits())
         }
 
         if let Some(value) = self.desktop_physical_width {
             if self.server_selected_protocol.is_none() {
-                return Err(invalid_field_err!(
-                    "serverSelectedProtocol",
-                    "serverSelectedProtocol must be present"
-                ));
+                return Err(invalid_field_err!( "serverSelectedProtocol",
+                    "serverSelectedProtocol must be present", in: dst));
             }
             dst.write_u32(value);
         }
 
         if let Some(value) = self.desktop_physical_height {
             if self.desktop_physical_width.is_none() {
-                return Err(invalid_field_err!(
-                    "desktopPhysicalWidth",
-                    "desktopPhysicalWidth must be present"
-                ));
+                return Err(invalid_field_err!( "desktopPhysicalWidth",
+                    "desktopPhysicalWidth must be present", in: dst));
             }
             dst.write_u32(value);
         }
 
         if let Some(value) = self.desktop_orientation {
             if self.desktop_physical_height.is_none() {
-                return Err(invalid_field_err!(
-                    "desktopPhysicalHeight",
-                    "desktopPhysicalHeight must be present"
-                ));
+                return Err(invalid_field_err!( "desktopPhysicalHeight",
+                    "desktopPhysicalHeight must be present", in: dst));
             }
             dst.write_u16(value);
         }
 
         if let Some(value) = self.desktop_scale_factor {
             if self.desktop_orientation.is_none() {
-                return Err(invalid_field_err!(
-                    "desktopOrientation",
-                    "desktopOrientation must be present"
-                ));
+                return Err(invalid_field_err!( "desktopOrientation",
+                    "desktopOrientation must be present", in: dst));
             }
             dst.write_u32(value);
         }
 
         if let Some(value) = self.device_scale_factor {
             if self.desktop_scale_factor.is_none() {
-                return Err(invalid_field_err!(
-                    "desktopScaleFactor",
-                    "desktopScaleFactor must be present"
-                ));
+                return Err(invalid_field_err!( "desktopScaleFactor",
+                    "desktopScaleFactor must be present", in: dst));
             }
             dst.write_u32(value);
         }
@@ -417,7 +413,7 @@ impl<'de> Decode<'de> for ClientCoreOptionalData {
 
         optional_data.post_beta2_color_depth = Some(
             ColorDepth::from_u16(try_or_return!(src.try_read_u16(), optional_data))
-                .ok_or_else(|| invalid_field_err!("postBeta2ColorDepth", "invalid color depth"))?,
+                .ok_or_else(|| invalid_field_err!("postBeta2ColorDepth", "invalid color depth", in: src))?,
         );
 
         optional_data.client_product_id = Some(try_or_return!(src.try_read_u16(), optional_data));
@@ -425,17 +421,17 @@ impl<'de> Decode<'de> for ClientCoreOptionalData {
 
         optional_data.high_color_depth = Some(
             HighColorDepth::from_u16(try_or_return!(src.try_read_u16(), optional_data))
-                .ok_or_else(|| invalid_field_err!("highColorDepth", "invalid color depth"))?,
+                .ok_or_else(|| invalid_field_err!("highColorDepth", "invalid color depth", in: src))?,
         );
 
         optional_data.supported_color_depths = Some(
             SupportedColorDepths::from_bits(try_or_return!(src.try_read_u16(), optional_data))
-                .ok_or_else(|| invalid_field_err!("supportedColorDepths", "invalid supported color depths"))?,
+                .ok_or_else(|| invalid_field_err!("supportedColorDepths", "invalid supported color depths", in: src))?,
         );
 
         optional_data.early_capability_flags = Some(
             ClientEarlyCapabilityFlags::from_bits(try_or_return!(src.try_read_u16(), optional_data))
-                .ok_or_else(|| invalid_field_err!("earlyCapabilityFlags", "invalid early capability flags"))?,
+                .ok_or_else(|| invalid_field_err!("earlyCapabilityFlags", "invalid early capability flags", in: src))?,
         );
 
         if src.len() < DIG_PRODUCT_ID_SIZE {
@@ -447,23 +443,32 @@ impl<'de> Decode<'de> for ClientCoreOptionalData {
 
         optional_data.connection_type = Some(
             ConnectionType::from_u8(try_or_return!(src.try_read_u8(), optional_data))
-                .ok_or_else(|| invalid_field_err!("connectionType", "invalid connection type"))?,
+                .ok_or_else(|| invalid_field_err!("connectionType", "invalid connection type", in: src))?,
         );
 
         try_or_return!(src.try_read_u8(), optional_data);
 
-        optional_data.server_selected_protocol = Some(
-            SecurityProtocol::from_bits(try_or_return!(src.try_read_u32(), optional_data))
-                .ok_or_else(|| invalid_field_err!("serverSelectedProtocol", "invalid security protocol"))?,
-        );
+        // Echo of the selectedProtocol from the X.224 RDP Negotiation
+        // Response, which nego.rs already decodes with from_bits_retain; the
+        // echo must not be stricter than the original. [MS-RDPBCGR]
+        // 3.3.5.3.3's mandated handling is a value comparison against what
+        // the server actually sent (SHOULD drop on mismatch), which needs
+        // the value to survive decode. The protocol list has grown three
+        // times (RDSTLS, HYBRID_EX, RDSAAD).
+        optional_data.server_selected_protocol = Some(SecurityProtocol::from_bits_retain(try_or_return!(
+            src.try_read_u32(),
+            optional_data
+        )));
 
         optional_data.desktop_physical_width = Some(try_or_return!(src.try_read_u32(), optional_data));
         // physical height must be present, if the physical width is present
+        ensure_size!(in: src, size: DESKTOP_PHYSICAL_HEIGHT_SIZE);
         optional_data.desktop_physical_height = Some(src.read_u32());
 
         optional_data.desktop_orientation = Some(try_or_return!(src.try_read_u16(), optional_data));
         optional_data.desktop_scale_factor = Some(try_or_return!(src.try_read_u32(), optional_data));
         // device scale factor must be present, if the desktop scale factor is present
+        ensure_size!(in: src, size: DEVICE_SCALE_FACTOR_SIZE);
         optional_data.device_scale_factor = Some(src.read_u32());
 
         Ok(optional_data)
@@ -621,6 +626,16 @@ impl ConnectionType {
     )]
     fn as_u8(self) -> u8 {
         self as u8
+    }
+
+    /// Converts a specified `connectionType` value (1 through 7), rejecting 0 (`NotUsed`) and unknown values.
+    pub fn from_specified(value: u8) -> Option<Self> {
+        Self::from_u8(value).filter(|connection_type| *connection_type != Self::NotUsed)
+    }
+
+    /// Returns the `connectionType` value, or `None` for [`NotUsed`](Self::NotUsed).
+    pub fn specified_value(self) -> Option<u8> {
+        (self != Self::NotUsed).then(|| self.as_u8())
     }
 }
 

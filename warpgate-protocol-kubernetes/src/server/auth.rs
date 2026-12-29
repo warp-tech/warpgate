@@ -7,42 +7,75 @@ use poem::Request;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use time::OffsetDateTime;
 use tokio::sync::Mutex;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 use uuid::Uuid;
 use warpgate_aws::EksClusterInfo;
 use warpgate_ca::{deserialize_certificate, serialize_certificate_serial};
 use warpgate_common::auth::{AuthResult, AuthState, AuthStateUserInfo, CredentialKind};
 use warpgate_common::{
-    Protocol, Secret, TargetKubernetesOptions, User, UserSessionId, WarpgateError,
+    PostQuantumService, Protocol, Secret, Target, TargetKubernetesOptions, TargetOptions, User,
+    UserSessionId, WarpgateError,
 };
 use warpgate_common_http::authorization_token;
 use warpgate_common_http::logging::get_client_ip_addr;
-use warpgate_core::login_protection::FailedAttemptInfo;
+use warpgate_core::logging::AuditEvent;
 use warpgate_core::{
     AuthorizedIdentity, ConfigProvider, Services, TargetAuthorization, ValidatedTicket,
     authorize_for_target, validate_ticket, vet_credential_bearer, wait_for_auth_completion,
 };
 use warpgate_db_entities::{CertificateCredential, CertificateRevocation, Parameters};
+use warpgate_tls::{TlsCryptoLevel, configure_http_tls_connector, set_client_certificate};
 
 use crate::server::client_certs::RequestCertificateExt;
 
+// used to key correlator entries to prevent cross-token/ticket approvals
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TransportCredential {
+    Ticket(Uuid),
+    ApiToken(Uuid),
+    /// ID tokens are reissued every few minutes, so the stable issuer-side
+    /// identity is the credential, not the token bytes.
+    OidcToken {
+        provider: String,
+        subject: String,
+    },
+    ClientCertificate(Uuid),
+}
+
+impl TransportCredential {
+    /// Stable text form for the cross-node session key. The free-text OIDC
+    /// fields go last so they cannot be mistaken for a leading segment.
+    pub fn key_segment(&self) -> String {
+        match self {
+            Self::Ticket(id) => format!("ticket:{id}"),
+            Self::ApiToken(id) => format!("token:{id}"),
+            Self::OidcToken { provider, subject } => format!("oidc:{provider}:{subject}"),
+            Self::ClientCertificate(id) => format!("cert:{id}"),
+        }
+    }
+}
+
+#[allow(clippy::large_enum_variant)]
 pub enum KubernetesIdentity {
-    User(User),
+    User {
+        user: User,
+        credential: TransportCredential,
+    },
     Ticket(ValidatedTicket),
 }
 
 impl KubernetesIdentity {
     pub fn user_info(&self) -> AuthStateUserInfo {
         match self {
-            Self::User(user) => user.into(),
+            Self::User { user, .. } => user.into(),
             Self::Ticket(ticket) => ticket.user_info().clone(),
         }
     }
 
-    pub fn ticket_id(&self) -> Option<Uuid> {
+    pub fn credential(&self) -> TransportCredential {
         match self {
-            Self::User(_) => None,
-            Self::Ticket(ticket) => Some(ticket.id()),
+            Self::User { credential, .. } => credential.clone(),
+            Self::Ticket(ticket) => TransportCredential::Ticket(ticket.id()),
         }
     }
 }
@@ -70,17 +103,14 @@ fn presented_credential_kind(req: &Request) -> Option<&'static str> {
 /// Emit the shared `UserAuthenticationFailed1` audit event. A failed Kubernetes
 /// auth has no established session, so a fresh id tags this attempt.
 fn emit_authentication_failed(client_ip: Option<IpAddr>, credential_type: &str, reason: &str) {
-    let client_ip = client_ip.map_or_else(|| "<unknown>".to_string(), |ip| ip.to_string());
-    info!(
-        target: "audit",
-        _type = "UserAuthenticationFailed1",
-        session = %Uuid::new_v4(),
-        client_ip = %client_ip,
-        username = "",
-        credentials = %credential_type,
-        reason = %reason,
-        "Authentication failed",
-    );
+    AuditEvent::UserAuthenticationFailed {
+        session_id: UserSessionId(Uuid::new_v4()),
+        client_ip,
+        username: String::new(),
+        credentials: credential_type.to_owned(),
+        reason: reason.to_owned(),
+    }
+    .emit();
 }
 
 /// Resolve and vet the caller's identity from the request's transport credentials
@@ -116,13 +146,12 @@ pub async fn authenticate_kubernetes_user(
             &Secret::new(secret.to_owned()),
             client_ip,
             crate::PROTOCOL_NAME,
+            &services.post_quantum_policy().await?,
         )
         .await?
         .map(KubernetesIdentity::Ticket)
     } else {
-        authenticate(req, services)
-            .await?
-            .map(KubernetesIdentity::User)
+        authenticate(req, services).await?
     };
 
     let Some(identity) = identity else {
@@ -130,14 +159,9 @@ pub async fn authenticate_kubernetes_user(
         // protection and is audited; a request with no credential at all is a
         // plain unauthenticated probe and is neither recorded nor audited.
         if let (Some(ip), Some(kind)) = (client_ip, credential_kind) {
-            let _ = services
+            services
                 .login_protection
-                .record_failed_attempt(FailedAttemptInfo {
-                    username: String::new(),
-                    remote_ip: ip,
-                    protocol: crate::PROTOCOL_NAME,
-                    credential_type: kind.to_string(),
-                })
+                .note_failed_login(ip, "", crate::PROTOCOL_NAME, kind)
                 .await;
             emit_authentication_failed(client_ip, kind, "no matching credential");
         }
@@ -146,7 +170,7 @@ pub async fn authenticate_kubernetes_user(
 
     // Account lockout and the user's IP allow-list, both fail-closed. A ticket's
     // bearer is vetted the same way inside `validate_ticket`.
-    if let KubernetesIdentity::User(user) = &identity
+    if let KubernetesIdentity::User { user, .. } = &identity
         && !vet_credential_bearer(&services.login_protection, user, client_ip).await?
     {
         return Err(unauthorized());
@@ -175,7 +199,7 @@ pub async fn authenticate_kubernetes_user(
 pub async fn authorize_kubernetes_target(
     req: &Request,
     user: &User,
-    target_name: &str,
+    target: Target,
     session_id: UserSessionId,
     services: &Services,
 ) -> poem::Result<TargetAuthorization<TargetKubernetesOptions>> {
@@ -184,8 +208,39 @@ pub async fn authorize_kubernetes_target(
     // When the user has a Kubernetes credential policy, enforce its web-approval
     // factor on top of the transport identity; otherwise use the identity directly.
     let identity =
-        authorize_kubernetes_identity(services, user, client_ip, target_name, session_id).await?;
-    lookup_authorized_k8s_target(services.config_provider.as_ref(), target_name, &identity).await
+        authorize_kubernetes_identity(services, user, client_ip, &target.name, session_id).await?;
+    authorize_k8s_target(services.config_provider.as_ref(), target, &identity).await
+}
+
+/// For joining a session another node admitted. Re-checks roles but skips the
+/// credential policy, which the opener already satisfied.
+pub async fn authorize_kubernetes_join(
+    user: &User,
+    target: Target,
+    services: &Services,
+) -> poem::Result<TargetAuthorization<TargetKubernetesOptions>> {
+    let identity = AuthorizedIdentity::for_authenticated_session(user.into(), crate::PROTOCOL_NAME);
+    authorize_k8s_target(services.config_provider.as_ref(), target, &identity).await
+}
+
+fn target_not_found(target_name: &str) -> poem::Error {
+    poem::Error::from_string(
+        format!("Kubernetes target not found: {target_name}"),
+        poem::http::StatusCode::NOT_FOUND,
+    )
+}
+
+pub async fn resolve_kubernetes_target(
+    services: &Services,
+    target_name: &str,
+) -> poem::Result<Target> {
+    services
+        .config_provider
+        .get_target_by_name(target_name)
+        .await
+        .context("looking up target")?
+        .filter(|target| matches!(target.options, TargetOptions::Kubernetes(_)))
+        .ok_or_else(|| target_not_found(target_name))
 }
 
 /// Turn a validated Kubernetes identity into an [`AuthorizedIdentity`], applying
@@ -292,19 +347,22 @@ async fn await_kubernetes_web_approval(
 /// web approval on top). Returns `None` if no presented credential validated;
 /// genuine lookup/verification errors propagate rather than being treated as a
 /// failure.
-async fn authenticate(req: &Request, services: &Services) -> poem::Result<Option<User>> {
+async fn authenticate(
+    req: &Request,
+    services: &Services,
+) -> poem::Result<Option<KubernetesIdentity>> {
     // Bearer token authentication (API tokens, then OIDC ID tokens).
     if let Some(token) = authorization_token(req, "Bearer") {
-        if let Ok(Some(user)) = services.config_provider.validate_api_token(token).await {
-            return Ok(Some(user));
+        if let Ok(Some(token)) = services.config_provider.validate_api_token(token).await {
+            return Ok(Some(KubernetesIdentity::User {
+                user: token.user,
+                credential: TransportCredential::ApiToken(token.id),
+            }));
         }
 
         // API token did not match — try OIDC ID token validation against any SSO
         // provider that has opted into Kubernetes OIDC.
-        let sso_providers = {
-            let config = services.config.lock().await;
-            config.store.sso_providers.clone()
-        };
+        let sso_providers = warpgate_core::sso_providers::list_enabled(&services.db).await?;
 
         // Routing hint: only a provider whose issuer matches the token can
         // verify it, so we avoid issuer-discovery network calls to the others.
@@ -313,13 +371,14 @@ async fn authenticate(req: &Request, services: &Services) -> poem::Result<Option
         for provider_config in sso_providers.iter().filter(|p| p.kubernetes.is_some()) {
             if let Some(ref token_issuer) = token_issuer
                 && let Ok(provider_issuer) = provider_config.provider.issuer_url()
-                && provider_issuer.url().as_str().trim_end_matches('/')
-                    != token_issuer.trim_end_matches('/')
+                && provider_issuer.trim_end_matches('/') != token_issuer.trim_end_matches('/')
             {
                 continue;
             }
 
-            let client = match warpgate_sso::SsoClient::new(provider_config.provider.clone()) {
+            let client = match warpgate_core::sso_providers::client_for(services, provider_config)
+                .await
+            {
                 Ok(c) => c,
                 Err(e) => {
                     debug!(provider = %provider_config.name, error = %e, "Skipping SSO provider (client init failed)");
@@ -338,7 +397,7 @@ async fn authenticate(req: &Request, services: &Services) -> poem::Result<Option
 
             let Some(username) = warpgate_core::resolve_and_map_sso_user(
                 services.config_provider.as_ref(),
-                provider_config,
+                &provider_config,
                 &response,
             )
             .await
@@ -356,7 +415,13 @@ async fn authenticate(req: &Request, services: &Services) -> poem::Result<Option
             // the stored-SSO-linkage `validate_credential` arm, which would deny
             // legitimately-authenticated users resolved via preferred-username or
             // role mapping.
-            return Ok(Some(user_for_username(services, &username).await?));
+            return Ok(Some(KubernetesIdentity::User {
+                user: user_for_username(services, &username).await?,
+                credential: TransportCredential::OidcToken {
+                    provider: provider_config.name.clone(),
+                    subject: response.subject,
+                },
+            }));
         }
     }
 
@@ -366,7 +431,7 @@ async fn authenticate(req: &Request, services: &Services) -> poem::Result<Option
         debug!("Found client certificate from middleware, validating against database");
 
         match validate_client_certificate(&client_cert.der_bytes, services).await {
-            Ok(Some(user)) => return Ok(Some(user)),
+            Ok(Some(identity)) => return Ok(Some(identity)),
             Ok(None) => debug!("Client certificate provided but not found in database"),
             // A rejected certificate returns `Ok(None)`; an `Err` is a fault in the
             // certificate store (DB) or an unparseable cert, not a credential
@@ -386,25 +451,13 @@ async fn authenticate(req: &Request, services: &Services) -> poem::Result<Option
     Ok(None)
 }
 
-/// Look up a Kubernetes target by name and prove the user is authorized for it.
-/// Shared by the API-token, OIDC and client-certificate auth paths.
-async fn lookup_authorized_k8s_target<C: ConfigProvider + Send>(
+/// Checks the identity's roles against a resolved Kubernetes target.
+async fn authorize_k8s_target<C: ConfigProvider + Send>(
     config_provider: &C,
-    target_name: &str,
+    target: Target,
     identity: &AuthorizedIdentity,
 ) -> poem::Result<TargetAuthorization<TargetKubernetesOptions>> {
-    let not_found = || {
-        poem::Error::from_string(
-            format!("Kubernetes target not found: {target_name}"),
-            poem::http::StatusCode::NOT_FOUND,
-        )
-    };
-    let target = config_provider
-        .get_target_by_name(target_name)
-        .await
-        .context("looking up target")?
-        .ok_or_else(not_found)?;
-
+    let target_name = target.name.clone();
     authorize_for_target(config_provider, identity, target)
         .await?
         .ok_or_else(|| {
@@ -414,14 +467,13 @@ async fn lookup_authorized_k8s_target<C: ConfigProvider + Send>(
             )
         })?
         .narrow()
-        .map_err(|_| not_found())
+        .map_err(|_| target_not_found(&target_name))
 }
 
 /// Load a resolved SSO user by username.
 async fn user_for_username(services: &Services, username: &str) -> poem::Result<User> {
     let db = &services.db;
-    let model = warpgate_db_entities::User::Entity::find()
-        .filter(warpgate_db_entities::User::Entity::username_eq_ci(username))
+    let model = warpgate_db_entities::User::Entity::find_by_username(username)
         .one(db)
         .await
         .context("looking up user in database")?
@@ -442,6 +494,7 @@ async fn user_for_username(services: &Services, username: &str) -> poem::Result<
 pub async fn create_authenticated_client(
     k8s_options: &TargetKubernetesOptions,
     services: &Services,
+    http1_only: bool,
 ) -> anyhow::Result<reqwest::ClientBuilder> {
     debug!(
         server_url = ?k8s_options.cluster_url,
@@ -450,18 +503,23 @@ pub async fn create_authenticated_client(
         "Creating authenticated Kubernetes client"
     );
 
-    // Create HTTP client with the configuration
-    let mut client_builder = reqwest::Client::builder();
-
-    if let Some(host) = url::Url::parse(&k8s_options.cluster_url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
-    {
-        client_builder = client_builder.retry(upstream_retry_policy(host));
+    let mut client_builder = upstream_client_builder(&k8s_options.cluster_url);
+    if http1_only {
+        client_builder = client_builder.http1_only();
     }
 
-    if !k8s_options.tls.verify {
-        client_builder = client_builder.danger_accept_invalid_certs(true);
+    // This config replaces reqwest's own TLS setup. Certificate checking and
+    // the client certificate must be set on it, not on the builder
+    let mut tls = configure_http_tls_connector(
+        k8s_options.tls.verification(),
+        k8s_options.tls.crypto_level,
+        http1_only,
+    )
+    .context("setting up TLS for the Kubernetes upstream")?;
+
+    // A plain-HTTP cluster URL has no key exchange at all
+    if k8s_options.tls.crypto_level == TlsCryptoLevel::PostQuantumOnly {
+        client_builder = client_builder.https_only(true);
     }
 
     match &k8s_options.auth {
@@ -482,27 +540,26 @@ pub async fn create_authenticated_client(
         }
         warpgate_common::KubernetesTargetAuth::Certificate(auth) => {
             // Expect PEM certificate and PEM private key in the auth config
-            // Combine into a single PEM bundle for reqwest::Identity
             let cert_pem = auth.certificate.expose_secret();
             let key_pem = auth.private_key.resolve(&*services.secret_backends).await?;
-            let pem_bundle = format!(
-                "{}\n{}\n",
-                cert_pem.trim_end_matches('\n'),
-                key_pem.expose_secret().trim_end_matches('\n')
-            );
-
-            let identity = reqwest::Identity::from_pem(pem_bundle.as_bytes())
-                .context("Invalid client certificate/key for Kubernetes upstream")?;
-            client_builder = client_builder.identity(identity);
+            set_client_certificate(
+                &mut tls,
+                cert_pem.as_bytes(),
+                key_pem.expose_secret().as_bytes(),
+            )
+            .context("Invalid client certificate/key for Kubernetes upstream")?;
         }
         warpgate_common::KubernetesTargetAuth::IamRole(_) => {
             // EKS IAM role authentication: generate a token from the cluster URL
+            let aws_crypto_level = services
+                .service_crypto_level(PostQuantumService::Aws)
+                .await?;
             let EksClusterInfo { name, region } =
-                warpgate_aws::find_eks_cluster_by_url(&k8s_options.cluster_url)
+                warpgate_aws::find_eks_cluster_by_url(&k8s_options.cluster_url, aws_crypto_level)
                     .await
                     .context("EKS cluster lookup")?;
 
-            let token = warpgate_aws::generate_eks_token(&name, &region)
+            let token = warpgate_aws::generate_eks_token(&name, &region, aws_crypto_level)
                 .await
                 .context("EKS token generation")?;
 
@@ -516,7 +573,7 @@ pub async fn create_authenticated_client(
         }
     }
 
-    Ok(client_builder)
+    Ok(client_builder.tls_backend_preconfigured(tls))
 }
 
 /// Retry policy for requests to the Kubernetes API server.
@@ -529,6 +586,26 @@ pub async fn create_authenticated_client(
 /// SNI-routing front ends can miss a ClientHello that spans two TCP segments
 /// and answer with their default certificate (kubernetes/ingress-nginx#11491),
 /// and a ClientHello with a post-quantum key share is big enough to do that.
+pub(super) fn upstream_client_builder(cluster_url: &str) -> reqwest::ClientBuilder {
+    // Never follow untrusted redirects. Responses pass through still encoded:
+    // reqwest's gzip decoder stops after the first gzip member, and Kubernetes
+    // (WatchListCompression) gzips a WatchList response as one member per flush.
+    #[allow(clippy::disallowed_methods)] // `create_authenticated_client` sets its TLS
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd();
+    match url::Url::parse(cluster_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+    {
+        Some(host) => builder.retry(upstream_retry_policy(host)),
+        None => builder,
+    }
+}
+
 fn upstream_retry_policy(host: String) -> reqwest::retry::Builder {
     reqwest::retry::for_host(host).classify_fn(|req_rep| match req_rep.error() {
         Some(error) if is_safe_to_resend(error) => {
@@ -568,7 +645,7 @@ fn cert_is_currently_valid(not_before: SystemTime, not_after: SystemTime, now: S
 pub async fn validate_client_certificate(
     cert_der: &[u8],
     services: &Services,
-) -> anyhow::Result<Option<User>> {
+) -> anyhow::Result<Option<KubernetesIdentity>> {
     // Convert DER to PEM format for comparison
     let cert_pem = der_to_pem(cert_der);
 
@@ -618,6 +695,7 @@ pub async fn validate_client_certificate(
                     "Client certificate validated for user"
                 );
 
+                let credential_id = cert_credential.id;
                 // Update last_used timestamp
                 let mut active_model: CertificateCredential::ActiveModel = cert_credential.into();
                 active_model.last_used = Set(Some(OffsetDateTime::now_utc()));
@@ -625,7 +703,10 @@ pub async fn validate_client_certificate(
                     warn!("Failed to update certificate last_used timestamp: {}", e);
                 }
 
-                return Ok(Some(User::try_from(user)?));
+                return Ok(Some(KubernetesIdentity::User {
+                    user: User::try_from(user)?,
+                    credential: TransportCredential::ClientCertificate(credential_id),
+                }));
             }
         }
     }
@@ -666,9 +747,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    use super::upstream_retry_policy;
+    use super::{upstream_client_builder, upstream_retry_policy};
 
     fn client_builder() -> reqwest::ClientBuilder {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -765,5 +847,45 @@ mod tests {
         };
         assert_eq!(requests(upstream_retry_policy("127.0.0.1".into())).await, 3);
         assert_eq!(requests(reqwest::retry::never()).await, 1);
+    }
+
+    /// Answers every HTTP/1.1 request with `response` and counts requests.
+    async fn canned_server(response: String) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        (url, requests)
+    }
+
+    #[tokio::test]
+    async fn redirects_are_passed_through() {
+        let (internal, internal_hits) = canned_server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret".into(),
+        )
+        .await;
+        let (api, _) = canned_server(format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {internal}/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ))
+        .await;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let client = upstream_client_builder(&api).build().unwrap();
+        let response = client
+            .get(format!("{api}/api/v1/namespaces/default/services/x/proxy/"))
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(internal_hits.load(Ordering::SeqCst), 0);
     }
 }

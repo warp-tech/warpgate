@@ -5,36 +5,41 @@
 //! so the web-desktop manager and the native RDP server front end both work unchanged.
 
 mod input;
+mod kdc;
 mod logon;
 mod tls;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use bytes::Bytes;
-use ironrdp::cliprdr::CliprdrClient;
-use ironrdp::cliprdr::backend::ClipboardMessage;
-use ironrdp::connector::connection_activation::{
+use ironrdp_cliprdr::CliprdrClient;
+use ironrdp_cliprdr::backend::ClipboardMessage;
+use ironrdp_connector::connection_activation::{
     ConnectionActivationFactory, ConnectionActivationState,
 };
-use ironrdp::connector::credssp::KerberosConfig;
-use ironrdp::connector::{self, ConnectionResult, Credentials};
-use ironrdp::core::WriteBuf;
-use ironrdp::displaycontrol::client::DisplayControlClient;
-use ironrdp::displaycontrol::pdu::MonitorLayoutEntry;
-use ironrdp::dvc::DrdynvcClient;
-use ironrdp::graphics::image_processing::PixelFormat;
-use ironrdp::pdu::gcc::KeyboardType;
-use ironrdp::pdu::geometry::InclusiveRectangle;
-use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, client_codecs_capabilities};
-use ironrdp::pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
-use ironrdp::pdu::rdp::headers::ShareDataPdu;
-use ironrdp::pdu::rdp::refresh_rectangle::RefreshRectanglePdu;
-use ironrdp::session::image::DecodedImage;
-use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
+use ironrdp_connector::credssp::{CredsspAuth, CredsspSequence, KerberosConfig};
+use ironrdp_connector::{self as connector, ConnectionResult, Credentials, Sequence};
+use ironrdp_core::{MonotonicInstant, WriteBuf};
+use ironrdp_displaycontrol::client::DisplayControlClient;
+use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
+use ironrdp_dvc::DrdynvcClient;
 use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp_egfx::pdu::{Codec1Type, GfxPdu};
-use ironrdp_tokio::reqwest::ReqwestNetworkClient;
+use ironrdp_graphics::image_processing::PixelFormat;
+use ironrdp_graphics::pointer::DecodedPointer;
+use ironrdp_pdu::Action;
+use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
+use ironrdp_pdu::geometry::InclusiveRectangle;
+use ironrdp_pdu::rdp::capability_sets::{
+    MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
+};
+use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
+use ironrdp_pdu::rdp::multitransport::MultitransportResponsePdu;
+use ironrdp_session::image::DecodedImage;
+use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_tokio::{FramedWrite as _, TokioFramed};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -45,7 +50,9 @@ use warpgate_core::{
     DesktopInput, DesktopRect, DesktopState, check_desktop_size, within_deadline,
 };
 
-pub(crate) use self::logon::LogonWatcher;
+pub use self::logon::LogonWatcher;
+use crate::client::input::InputHold;
+use crate::client::kdc::KdcClient;
 use crate::clipboard::{Clipboard, ClipboardSink, TextClipboard};
 use crate::desktop_size::bound_desktop_size;
 
@@ -53,6 +60,9 @@ type Framed = TokioFramed<tls::TargetTlsStream>;
 
 /// Signals that the session was aborted from the Warpgate side.
 struct Aborted;
+
+/// How long input is held for a target that does not acknowledge a clipboard offer.
+const CLIPBOARD_ACK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// cliprdr passes this to active_loop which owns transport and events
 #[derive(Debug)]
@@ -108,15 +118,7 @@ pub async fn run(
 
     let (connection_result, framed) = within_deadline(
         DESKTOP_HANDSHAKE_TIMEOUT,
-        connect(
-            config,
-            options.host.clone(),
-            options.port,
-            options.verify_tls,
-            options.tls_security,
-            options.kdc_url.clone().filter(|url| !url.is_empty()),
-            clipboard.backend(),
-        ),
+        Box::pin(connect(config, &options, clipboard.backend())),
     )
     .await?;
 
@@ -161,6 +163,14 @@ async fn active_loop(
     logon: &LogonWatcher,
 ) -> Result<()> {
     let activation_factory = connection_result.activation_factory;
+    let channel_ids = ChannelIds {
+        io: connection_result.io_channel_id,
+        user: connection_result.user_channel_id,
+    };
+    let mut redraw = RedrawSupport {
+        refresh_rect: connection_result.refresh_rect_support,
+        suppress_output: connection_result.suppress_output_support,
+    };
     let mut active_stage = ActiveStageBuilder {
         static_channels: connection_result.static_channels,
         user_channel_id: connection_result.user_channel_id,
@@ -172,7 +182,7 @@ async fn active_loop(
         pointer_software_rendering: connection_result.pointer_software_rendering,
     }
     .build();
-    let mut input_db = ironrdp::input::Database::new();
+    let mut input_db = ironrdp_input::Database::new();
     // The Display Control channel only becomes usable once the target has created it and
     // sent its capabilities, which happens after the connection is already active. A
     // resize requested before then (notably the viewer's initial size) is held here and
@@ -182,6 +192,8 @@ async fn active_loop(
     // for it again is dropped: the target would still answer with a reactivation or a
     // graphics reset, and the viewer re-sends its size right after connecting.
     let mut requested_size = (u32::from(image.width()), u32::from(image.height()));
+    let mut input_hold = InputHold::new(clipboard.acks(), CLIPBOARD_ACK_TIMEOUT);
+    let mut deferred = DeferredFrames::new();
     let mut reported_size = None;
     if report_size(image, &mut reported_size, None, event_tx, abort_rx)
         .await
@@ -201,6 +213,12 @@ async fn active_loop(
         let outputs = tokio::select! {
             biased;
             _ = abort_rx.recv() => return Ok(()),
+            ops = input_hold.released() => {
+                let events = input_db.apply(ops);
+                active_stage
+                    .process_fastpath_input(image, &events)
+                    .context("processing input")?
+            }
             input = input_rx.recv() => {
                 let Some(first) = input else {
                     return Ok(());
@@ -218,13 +236,12 @@ async fn active_loop(
                     match input {
                         DesktopInput::Resize { width, height } => resize = Some((width, height)),
                         DesktopInput::Clipboard(text) => clipboard.offer(text),
-                        other => input::translate(other, &mut ops),
+                        other => input::translate(&other, &mut ops),
                     }
                 }
 
-                // flush cliprdr offers enqueued in the loop above
-                // flushed before the the fastpath messages below
-                // so that clipboard is written before ctrl-v arrives
+                // Flush cliprdr offers enqueued in the loop above ahead of the input that
+                // followed them.
                 while let Ok(out) = clipboard_rx.try_recv() {
                     if !handle_clipboard_out(out, &mut framed, &mut active_stage, event_tx, abort_rx)
                         .await?
@@ -244,6 +261,9 @@ async fn active_loop(
                 if ops.is_empty() {
                     continue;
                 }
+                let Some(ops) = input_hold.admit(ops) else {
+                    continue;
+                };
                 let events = input_db.apply(ops);
                 active_stage
                     .process_fastpath_input(image, &events)
@@ -262,10 +282,17 @@ async fn active_loop(
                 }
                 continue;
             }
+            // This arm precedes `read_pdu` to keep the target's frames in arrival order
+            Some((frame, received_at)) = async { deferred.pop_front() } => {
+                active_stage
+                    .process(image, Action::X224, &frame, received_at)
+                    .context("processing PDU")?
+            }
             pdu = framed.read_pdu() => {
                 let (action, payload) = pdu.context("reading PDU")?;
+                let received_at = framed.last_read_at();
                 active_stage
-                    .process(image, action, &payload)
+                    .process(image, action, &payload, received_at)
                     .context("processing PDU")?
             }
         };
@@ -274,9 +301,15 @@ async fn active_loop(
             .iter()
             .any(|output| matches!(output, ActiveStageOutput::DeactivateAll));
 
+        // `SessionId` precedes the `SaveSessionInfo` of the same notification.
+        let mut session_id = None;
         for output in &outputs {
-            if let ActiveStageOutput::SaveSessionInfo(pdu) = output {
-                logon.notify_logon_pdu(pdu);
+            match output {
+                ActiveStageOutput::SessionId(id) => session_id = Some(*id),
+                ActiveStageOutput::SaveSessionInfo { logon_complete } => {
+                    logon.notify_logon(*logon_complete, session_id.take());
+                }
+                _ => {}
             }
         }
 
@@ -294,11 +327,27 @@ async fn active_loop(
             Ok(false) => {}
         }
 
+        // A malformed fast-path bitmap was dropped; only the target can repaint that region.
+        if active_stage.take_bitmap_recovery_request() {
+            let size = connector::DesktopSize {
+                width: image.width(),
+                height: image.height(),
+            };
+            request_full_redraw(&mut framed, &mut active_stage, size, redraw).await?;
+        }
+
         if should_reactivate
-            && let Some(size) =
-                reactivate(&mut framed, &mut active_stage, &activation_factory, image)
-                    .await
-                    .context("RDP deactivation-reactivation sequence")?
+            && let Some(size) = reactivate(
+                &mut framed,
+                &mut active_stage,
+                &activation_factory,
+                channel_ids,
+                &mut redraw,
+                image,
+                &mut deferred,
+            )
+            .await
+            .context("RDP deactivation-reactivation sequence")?
         {
             // Reactivation resets the viewer's surface; re-seed it with the pre-resize content
             // (overlap kept, new margin black) so it isn't blank until the full refresh lands.
@@ -310,7 +359,7 @@ async fn active_loop(
             {
                 return Ok(());
             }
-            send_refresh_request(&mut framed, &mut active_stage, size).await?;
+            request_full_redraw(&mut framed, &mut active_stage, size, redraw).await?;
         }
     }
 }
@@ -402,34 +451,110 @@ async fn send_clipboard(
         .context("sending clipboard message")
 }
 
+/// MCS channel ids fixed for the life of the connection; a reactivation rebuilds the
+/// fast-path processor with them.
+#[derive(Clone, Copy)]
+struct ChannelIds {
+    io: u16,
+    user: u16,
+}
+
+/// Which full-redraw PDUs the target accepts, from its capability sets; renegotiated on
+/// every reactivation.
+#[derive(Clone, Copy)]
+struct RedrawSupport {
+    refresh_rect: bool,
+    suppress_output: bool,
+}
+
+/// Virtual channel frames received during a reactivation, with their arrival times
+type DeferredFrames = VecDeque<(Bytes, Option<MonotonicInstant>)>;
+
+/// A target can send virtual channel data indefinitely without completing the reactivation
+const MAX_DEFERRED_BYTES: usize = 16 * 1024 * 1024;
+
+fn is_virtual_channel_pdu(frame: &[u8], io_channel_id: u16) -> bool {
+    ironrdp_pdu::mcs::decode_send_data_indication(frame)
+        .is_ok_and(|ctx| ctx.channel_id != io_channel_id)
+}
+
 /// Drive the deactivation-reactivation sequence. Returns the new desktop size if the target
 /// came back at a different one than `image`.
 async fn reactivate(
     framed: &mut Framed,
     active_stage: &mut ActiveStage,
     activation_factory: &ConnectionActivationFactory,
+    channel_ids: ChannelIds,
+    redraw: &mut RedrawSupport,
     image: &DecodedImage,
+    deferred: &mut DeferredFrames,
 ) -> Result<Option<connector::DesktopSize>> {
     let mut activation = activation_factory.create();
     let mut output = WriteBuf::new();
 
+    let mut deferred_bytes = 0_usize;
+
     loop {
-        ironrdp_tokio::single_sequence_step(framed, &mut activation, &mut output)
-            .await
-            .context("driving connection reactivation")?;
+        output.clear();
+        let written = match activation.next_pdu_hint() {
+            Some(hint) => {
+                let frame = framed
+                    .read_by_hint(hint)
+                    .await
+                    .context("reading reactivation PDU")?;
+                let received_at = framed.last_read_at();
+                // The activation sequence can only parse I/O channel PDUs. Virtual channels
+                // stay open during a reactivation, and xrdp sends on them when it resumes a
+                // session
+                if is_virtual_channel_pdu(&frame, channel_ids.io) {
+                    deferred_bytes = deferred_bytes.saturating_add(frame.len());
+                    if deferred_bytes > MAX_DEFERRED_BYTES {
+                        bail!("too much virtual channel data during reactivation");
+                    }
+                    deferred.push_back((frame, received_at));
+                    continue;
+                }
+                activation.step(&frame, received_at, &mut output)
+            }
+            None => activation.step_no_input(&mut output),
+        }
+        .context("driving connection reactivation")?;
+        if written.size().is_some() {
+            framed
+                .write_all(output.filled())
+                .await
+                .context("writing reactivation PDU")?;
+        }
 
         let ConnectionActivationState::Finalized {
             desktop_size,
             share_id,
             enable_server_pointer,
+            pointer_software_rendering,
+            static_channel_chunk_size,
+            refresh_rect_support,
+            suppress_output_support,
             ..
         } = activation.connection_activation_state()
         else {
             continue;
         };
 
-        active_stage.set_share_id(share_id);
-        active_stage.set_enable_server_pointer(enable_server_pointer);
+        *redraw = RedrawSupport {
+            refresh_rect: refresh_rect_support,
+            suppress_output: suppress_output_support,
+        };
+
+        if !active_stage.reactivate(
+            channel_ids.io,
+            channel_ids.user,
+            share_id,
+            enable_server_pointer,
+            pointer_software_rendering,
+            static_channel_chunk_size,
+        ) {
+            bail!("target negotiated an invalid static channel chunk size");
+        }
         check_desktop_size(desktop_size.width, desktop_size.height)?;
 
         if image.width() != desktop_size.width || image.height() != desktop_size.height {
@@ -447,38 +572,37 @@ async fn reactivate(
 
 /// Ask the target to repaint the whole desktop. After a resize the target only sends the
 /// regions it considers changed, so the freshly-exposed margin of a grow would stay blank;
-/// a full refresh forces it to resend everything for the new size.
+/// a full redraw forces it to resend everything for the new size. Silently a no-op for a
+/// target that advertises neither Refresh Rect nor Suppress Output.
 ///
-/// `&mut` even though only `encode_static(&self)` is needed: `ActiveStage` is `Send` but not
-/// `Sync`, so a shared borrow held across the write would make the session future non-`Send`.
-async fn send_refresh_request(
+/// `&mut` even though only `request_full_redraw(&self)` is needed: `ActiveStage` is `Send`
+/// but not `Sync`, so a shared borrow held across the write would make the session future
+/// non-`Send`.
+#[allow(clippy::needless_pass_by_ref_mut)]
+async fn request_full_redraw(
     framed: &mut Framed,
     active_stage: &mut ActiveStage,
     size: connector::DesktopSize,
+    redraw: RedrawSupport,
 ) -> Result<()> {
-    let (Some(right), Some(bottom)) = (size.width.checked_sub(1), size.height.checked_sub(1))
-    else {
+    if size.width == 0 || size.height == 0 {
         return Ok(());
-    };
-
-    let mut output = WriteBuf::new();
-    active_stage
-        .encode_static(
-            &mut output,
-            ShareDataPdu::RefreshRectangle(RefreshRectanglePdu {
-                areas_to_refresh: vec![InclusiveRectangle {
-                    left: 0,
-                    top: 0,
-                    right,
-                    bottom,
-                }],
-            }),
+    }
+    let frames = active_stage
+        .request_full_redraw(
+            size.width,
+            size.height,
+            redraw.refresh_rect,
+            redraw.suppress_output,
         )
-        .context("encoding refresh rectangle request")?;
-    framed
-        .write_all(output.filled())
-        .await
-        .context("requesting refreshed desktop after resize")
+        .context("encoding full redraw request")?;
+    for frame in frames {
+        framed
+            .write_all(&frame)
+            .await
+            .context("requesting full redraw")?;
+    }
+    Ok(())
 }
 
 /// Handle a batch of active-stage outputs. Returns `true` if the session should terminate.
@@ -514,9 +638,16 @@ async fn process_outputs(
     report_size(image, reported_size, None, event_tx, abort_rx).await?;
 
     for out in outputs {
-        if let ActiveStageOutput::GraphicsUpdate(region) = out
-            && let Some(event) = encode_region(image, &region)
-        {
+        let event = match out {
+            ActiveStageOutput::GraphicsUpdate(region) => encode_region(image, &region),
+            ActiveStageOutput::PointerBitmap(pointer) => encode_pointer(&pointer),
+            ActiveStageOutput::PointerDefault => Some(DesktopEvent::CursorDefault),
+            ActiveStageOutput::PointerHidden => Some(DesktopEvent::CursorHidden),
+            // The viewer owns the pointer position; warping it to wherever the target last
+            // put its own would fight the user's mouse.
+            _ => None,
+        };
+        if let Some(event) = event {
             send_event(event_tx, abort_rx, event).await?;
         }
     }
@@ -619,6 +750,34 @@ fn encode_region(image: &DecodedImage, region: &InclusiveRectangle) -> Option<De
     })
 }
 
+/// Build the cursor shape update for a pointer bitmap. `None` for a degenerate or short
+/// bitmap rather than panicking downstream; a zero-sized pointer is how RDP hides one.
+fn encode_pointer(pointer: &DecodedPointer) -> Option<DesktopEvent> {
+    if pointer.width == 0 || pointer.height == 0 {
+        return Some(DesktopEvent::CursorHidden);
+    }
+    let len = usize::from(pointer.width) * usize::from(pointer.height) * 4;
+    if pointer.bitmap_data.len() != len {
+        return None;
+    }
+
+    // The decoder yields non-premultiplied RGBA for an accelerated target.
+    let mut data = Vec::with_capacity(len);
+    for px in pointer.bitmap_data.as_chunks::<4>().0 {
+        data.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+    }
+
+    Some(DesktopEvent::Cursor {
+        rect: DesktopRect {
+            x: pointer.hotspot_x.min(pointer.width - 1),
+            y: pointer.hotspot_y.min(pointer.height - 1),
+            width: pointer.width,
+            height: pointer.height,
+        },
+        data: Bytes::from(data),
+    })
+}
+
 /// A full BGRA frame for the resized desktop: opaque black with the pre-resize content copied
 /// into the overlap.
 fn encode_resized_keyframe(
@@ -704,6 +863,7 @@ fn build_config(
                 lossy_compression: false,
                 color_depth: 32,
                 codecs,
+                drawing_orders: false,
             }),
         client_build: 0,
         client_name: "warpgate".to_owned(),
@@ -720,14 +880,33 @@ fn build_config(
         // server has nothing to log the session on with and shows its sign-in screen.
         autologon: !options.interactive_logon,
         credssp_credentialless: options.interactive_logon,
+        #[expect(deprecated)]
         enable_audio_playback: false,
+        audio_playback_mode: None,
+        redirect_multiple_audio_devices: false,
+        dynamic_time_zone: None,
+        rdp_version: ironrdp_pdu::gcc::RdpVersion::V5_PLUS,
         performance_flags: PerformanceFlags::default(),
         license_cache: None,
         timezone_info: TimezoneInfo::default(),
         compression_type: None,
-        enable_server_pointer: false,
-        pointer_software_rendering: true,
+        // The target's pointer is relayed to the viewer as shape updates and never drawn into
+        // the framebuffer: software rendering would paint a second cursor under the viewer's
+        // own, and into recordings.
+        enable_server_pointer: true,
+        pointer_software_rendering: false,
         desktop_scale_factor: 0,
+        desktop_physical_size: None,
+        desktop_orientation: None,
+        device_scale_factor: None,
+        monitor_layout: None,
+        monitor_extended_layout: None,
+        relative_mouse_input: false,
+        enable_standard_rdp_security: false,
+        connection_type: ConnectionType::Lan,
+        remote_application_mode: false,
+        rail_support_level: RailSupportLevel::empty(),
+        enable_audio_capture: false,
         multitransport_flags: None,
         // `connect` registers the Graphics Pipeline channel from this flag: advertising
         // it without a processor leaves the desktop blank.
@@ -768,21 +947,21 @@ impl GraphicsPipelineHandler for GraphicsPipelineOutput {
 
 async fn connect(
     config: connector::Config,
-    server_name: String,
-    port: u16,
-    verify_tls: bool,
-    tls_security: warpgate_common::RdpTlsSecurity,
-    kdc_url: Option<String>,
+    options: &TargetRdpOptions,
     clipboard: TextClipboard<ClientClipboardSink>,
 ) -> Result<(ConnectionResult, Framed), DesktopConnectionError> {
+    let server_name = options.host.clone();
     // Without a Kerberos config IronRDP runs CredSSP over NTLM only.
-    let kerberos_config = kdc_url
-        .map(|url| KerberosConfig::new(Some(url), config.client_name.clone()))
+    let kerberos_config = options
+        .kdc_url
+        .clone()
+        .filter(|url| !url.is_empty())
+        .map(|url| KerberosConfig::new_with_kdc_url(Some(url), config.client_name.clone()))
         .transpose()
         .map_err(|error| connector_error("kerberos_config", error))?;
 
     let tcp_stream = within_deadline(DESKTOP_CONNECT_TIMEOUT, async {
-        TcpStream::connect((server_name.as_str(), port))
+        TcpStream::connect((server_name.as_str(), options.port))
             .await
             .map_err(DesktopConnectionError::Io)
     })
@@ -818,18 +997,18 @@ async fn connect(
     let (upgraded_stream, server_public_key) = tls::upgrade(
         initial_stream,
         server_name.clone(),
-        verify_tls,
-        tls_security,
+        options.verify_tls,
+        options.tls_security,
+        options.crypto_level.unwrap_or_default(),
     )
     .await
     .map_err(DesktopConnectionError::Tls)?;
 
-    let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
+    ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
     let mut upgraded_framed = TokioFramed::new(upgraded_stream);
 
-    let mut network_client = ReqwestNetworkClient::new();
-    let connection_result = ironrdp_tokio::connect_finalize(
-        upgraded,
+    let mut network_client = KdcClient::new(options.crypto_level.unwrap_or_default());
+    let connection_result = finalize_connection(
         connector,
         &mut upgraded_framed,
         &mut network_client,
@@ -838,6 +1017,7 @@ async fn connect(
         kerberos_config,
     )
     .await
+    .and_then(connector::ConnectionOutcome::into_connected)
     .map_err(|error| connector_error("connect_finalize", error))?;
 
     if connection_result.desktop_size.width == 0 || connection_result.desktop_size.height == 0 {
@@ -849,6 +1029,53 @@ async fn connect(
     )?;
 
     Ok((connection_result, upgraded_framed))
+}
+
+/// `ironrdp_tokio::connect_finalize` without multitransport, which the client never advertises:
+/// the future of the upstream function goes through an async closure and can't be proven `Send`.
+async fn finalize_connection(
+    mut connector: connector::ClientConnector,
+    framed: &mut Framed,
+    network_client: &mut KdcClient,
+    server_name: connector::ServerName,
+    server_public_key: Vec<u8>,
+    kerberos_config: Option<KerberosConfig>,
+) -> connector::ConnectorResult<connector::ConnectionOutcome> {
+    let mut buf = WriteBuf::new();
+    if connector.should_perform_credssp() {
+        let (sequence, request) = CredsspSequence::init_for_connector(
+            &connector,
+            server_name,
+            server_public_key,
+            kerberos_config.map_or(CredsspAuth::Ntlm, |config| {
+                CredsspAuth::Negotiate(Some(config))
+            }),
+        )?;
+        let sequence = ironrdp_tokio::perform_credssp_with_context(
+            framed,
+            network_client,
+            &mut buf,
+            sequence,
+            request,
+        )
+        .await?;
+        connector.complete_credssp(sequence)?;
+    }
+    loop {
+        if connector.should_perform_multitransport() {
+            ironrdp_tokio::complete_multitransport(
+                &mut connector,
+                framed,
+                connector::MultitransportResult::Failure(MultitransportResponsePdu::E_ABORT),
+            )
+            .await?;
+            continue;
+        }
+        ironrdp_tokio::single_sequence_step(framed, &mut connector, &mut buf).await?;
+        if let Some(outcome) = connector.state.take_outcome() {
+            return Ok(outcome);
+        }
+    }
 }
 
 fn connector_error(step: &'static str, error: connector::ConnectorError) -> DesktopConnectionError {
@@ -866,17 +1093,44 @@ fn connector_error(step: &'static str, error: connector::ConnectorError) -> Desk
 
 #[cfg(test)]
 mod tests {
-    use ironrdp::graphics::image_processing::PixelFormat;
-    use ironrdp::session::image::DecodedImage;
+    use ironrdp_graphics::image_processing::PixelFormat;
+    use ironrdp_graphics::pointer::DecodedPointer;
+    use ironrdp_session::image::DecodedImage;
     use warpgate_core::{DesktopEvent, DesktopRect};
 
-    use super::{GraphicsPipelineOutput, connector, encode_resized_keyframe};
+    use super::{
+        GraphicsPipelineOutput, connector, encode_pointer, encode_resized_keyframe,
+        is_virtual_channel_pdu,
+    };
+
+    #[test]
+    fn only_other_channels_are_kept_from_the_activation_sequence() {
+        use std::borrow::Cow;
+
+        use ironrdp_pdu::mcs::SendDataIndication;
+        use ironrdp_pdu::x224::X224;
+
+        let frame = |channel_id| {
+            // A short message's CHANNEL_PDU_HEADER. The activation sequence would decode it
+            // as a Share Control header with `pduType` 0
+            let user_data = [8, 0, 0, 0, 3, 0, 0, 0];
+            ironrdp_core::encode_vec(&X224(SendDataIndication {
+                initiator_id: 1002,
+                channel_id,
+                user_data: Cow::Borrowed(&user_data),
+            }))
+            .unwrap()
+        };
+        assert!(!is_virtual_channel_pdu(&frame(1003), 1003));
+        assert!(is_virtual_channel_pdu(&frame(1004), 1003));
+        assert!(!is_virtual_channel_pdu(&[3, 0, 0, 4], 1003));
+    }
 
     #[test]
     fn unhandled_graphics_are_reported_once_per_codec() {
-        use ironrdp::pdu::geometry::ExclusiveRectangle;
         use ironrdp_egfx::client::GraphicsPipelineHandler as _;
         use ironrdp_egfx::pdu::{Codec1Type, GfxPdu, PixelFormat, WireToSurface1Pdu};
+        use ironrdp_pdu::geometry::ExclusiveRectangle;
 
         let update = |codec_id| {
             GfxPdu::WireToSurface1(WireToSurface1Pdu {
@@ -922,5 +1176,57 @@ mod tests {
                 data,
             }) if data.len() == 4 * 3 * 4 && data.iter().skip(3).step_by(4).all(|alpha| *alpha == 255)
         ));
+    }
+
+    fn pointer(width: u16, height: u16, bitmap_data: Vec<u8>) -> DecodedPointer {
+        DecodedPointer {
+            width,
+            height,
+            hotspot_x: 1,
+            hotspot_y: 0,
+            bitmap_data,
+        }
+    }
+
+    #[test]
+    fn pointer_bitmap_becomes_a_bgra_cursor_with_its_hotspot() {
+        let event = encode_pointer(&pointer(2, 1, vec![1, 2, 3, 4, 5, 6, 7, 8]));
+
+        assert!(matches!(
+            event,
+            Some(DesktopEvent::Cursor {
+                rect: DesktopRect {
+                    x: 1,
+                    y: 0,
+                    width: 2,
+                    height: 1,
+                },
+                data,
+            }) if data[..] == [3, 2, 1, 4, 7, 6, 5, 8]
+        ));
+    }
+
+    #[test]
+    fn hotspot_outside_the_pointer_is_clamped() {
+        let mut decoded = pointer(1, 1, vec![0; 4]);
+        decoded.hotspot_x = 40;
+        decoded.hotspot_y = 40;
+
+        assert!(matches!(
+            encode_pointer(&decoded),
+            Some(DesktopEvent::Cursor {
+                rect: DesktopRect { x: 0, y: 0, .. },
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn empty_pointer_hides_the_cursor_and_short_one_is_dropped() {
+        assert!(matches!(
+            encode_pointer(&DecodedPointer::new_invisible()),
+            Some(DesktopEvent::CursorHidden)
+        ));
+        assert!(encode_pointer(&pointer(2, 2, vec![0; 4])).is_none());
     }
 }

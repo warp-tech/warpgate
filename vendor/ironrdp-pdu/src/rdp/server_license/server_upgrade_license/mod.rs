@@ -1,29 +1,32 @@
 #[cfg(test)]
 mod tests;
 
+use core::fmt;
+
 use ironrdp_core::{
-    Decode, DecodeResult, Encode, EncodeResult, ReadCursor, WriteCursor, cast_length, ensure_fixed_part_size,
-    ensure_size, invalid_field_err,
+    Decode, DecodeOwned as _, DecodeResult, Encode, EncodeResult, ReadCursor, WriteCursor, cast_length,
+    ensure_fixed_part_size, ensure_size, invalid_field_err,
 };
+use ironrdp_str::prefixed::CbU32StringNullIncluded;
 
 use super::{
     BLOB_LENGTH_SIZE, BLOB_TYPE_SIZE, BlobHeader, BlobType, LicenseEncryptionData, LicenseHeader, MAC_SIZE,
-    PreambleType, ServerLicenseError, UTF8_NULL_TERMINATOR_SIZE, UTF16_NULL_TERMINATOR_SIZE,
+    PreambleType, ServerLicenseError, Withheld,
 };
 use crate::crypto::rc4::Rc4;
 use crate::utils;
 use crate::utils::CharacterSet;
 
-const LICENSE_INFO_STATIC_FIELDS_SIZE: usize = 20;
-
 /// [2.2.2.6] Server Upgrade License (SERVER_UPGRADE_LICENSE)
 ///
 /// [2.2.2.6]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpele/e8339fbd-1fe3-42c2-a599-27c04407166d
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct ServerUpgradeLicense {
     pub license_header: LicenseHeader,
+    /// INVARIANT: `Debug` output withholds this field.
     pub encrypted_license_info: Vec<u8>,
+    /// INVARIANT: `Debug` output withholds this field.
     pub mac_data: Vec<u8>,
 }
 
@@ -45,15 +48,13 @@ impl ServerUpgradeLicense {
         if license_header.preamble_message_type != PreambleType::UpgradeLicense
             && license_header.preamble_message_type != PreambleType::NewLicense
         {
-            return Err(invalid_field_err!(
-                "preambleType",
-                "got unexpected message preamble type"
-            ));
+            return Err(invalid_field_err!( "preambleType",
+                "got unexpected message preamble type", in: src));
         }
 
         let encrypted_license_info_blob = BlobHeader::decode(src)?;
         if encrypted_license_info_blob.blob_type != BlobType::ENCRYPTED_DATA {
-            return Err(invalid_field_err!("blobType", "unexpected blob type"));
+            return Err(invalid_field_err!("blobType", "unexpected blob type", in: src));
         }
 
         ensure_size!(in: src, size: encrypted_license_info_blob.length + MAC_SIZE);
@@ -98,20 +99,21 @@ impl ServerUpgradeLicense {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct LicenseInformation {
     pub version: u32,
     pub scope: String,
-    pub company_name: String,
-    pub product_id: String,
+    pub company_name: CbU32StringNullIncluded,
+    pub product_id: CbU32StringNullIncluded,
+    /// INVARIANT: `Debug` output withholds this field.
     pub license_info: Vec<u8>,
 }
 
 impl LicenseInformation {
     const NAME: &'static str = "LicenseInformation";
 
-    const FIXED_PART_SIZE: usize = LICENSE_INFO_STATIC_FIELDS_SIZE;
+    const FIXED_PART_SIZE: usize = 4 /* dwVersion */ + 4 /* cbScope */ + 4 /* cbLicenseInfo */;
 }
 
 impl Encode for LicenseInformation {
@@ -120,22 +122,15 @@ impl Encode for LicenseInformation {
 
         dst.write_u32(self.version);
 
-        dst.write_u32(cast_length!("scopeLen", self.scope.len() + UTF8_NULL_TERMINATOR_SIZE)?);
+        dst.write_u32(
+            cast_length!("scopeLen", utils::encoded_str_len(&self.scope, CharacterSet::Ansi, true), in: dst)?,
+        );
         utils::write_string_to_cursor(dst, &self.scope, CharacterSet::Ansi, true)?;
 
-        dst.write_u32(cast_length!(
-            "companyLen",
-            self.company_name.len() * 2 + UTF16_NULL_TERMINATOR_SIZE
-        )?);
-        utils::write_string_to_cursor(dst, &self.company_name, CharacterSet::Unicode, true)?;
+        self.company_name.encode(dst)?;
+        self.product_id.encode(dst)?;
 
-        dst.write_u32(cast_length!(
-            "produceIdLen",
-            self.product_id.len() * 2 + UTF16_NULL_TERMINATOR_SIZE
-        )?);
-        utils::write_string_to_cursor(dst, &self.product_id, CharacterSet::Unicode, true)?;
-
-        dst.write_u32(cast_length!("licenseInfoLen", self.license_info.len())?);
+        dst.write_u32(cast_length!("licenseInfoLen", self.license_info.len(), in: dst)?);
         dst.write_slice(self.license_info.as_slice());
 
         Ok(())
@@ -147,11 +142,9 @@ impl Encode for LicenseInformation {
 
     fn size(&self) -> usize {
         Self::FIXED_PART_SIZE
-            + self.scope.len() + UTF8_NULL_TERMINATOR_SIZE
-            + self.company_name.len() * 2 // utf16
-            + UTF16_NULL_TERMINATOR_SIZE
-            + self.product_id.len() * 2 // utf16
-            + UTF16_NULL_TERMINATOR_SIZE
+            + utils::encoded_str_len(&self.scope, CharacterSet::Ansi, true)
+            + self.company_name.size()
+            + self.product_id.size()
             + self.license_info.len()
     }
 }
@@ -162,19 +155,16 @@ impl<'de> Decode<'de> for LicenseInformation {
 
         let version = src.read_u32();
 
-        let scope_len: usize = cast_length!("scopeLen", src.read_u32())?;
+        let scope_len: usize = cast_length!("scopeLen", src.read_u32(), in: src)?;
         ensure_size!(in: src, size: scope_len);
         let scope = utils::decode_string(src.read_slice(scope_len), CharacterSet::Ansi, true)?;
 
-        let company_name_len: usize = cast_length!("companyLen", src.read_u32())?;
-        ensure_size!(in: src, size: company_name_len);
-        let company_name = utils::decode_string(src.read_slice(company_name_len), CharacterSet::Unicode, true)?;
+        let company_name = CbU32StringNullIncluded::decode_owned(src)?;
 
-        let product_id_len: usize = cast_length!("productIdLen", src.read_u32())?;
-        ensure_size!(in: src, size: product_id_len);
-        let product_id = utils::decode_string(src.read_slice(product_id_len), CharacterSet::Unicode, true)?;
+        let product_id = CbU32StringNullIncluded::decode_owned(src)?;
 
-        let license_info_len = cast_length!("licenseInfoLen", src.read_u32())?;
+        ensure_size!(in: src, size: 4);
+        let license_info_len = cast_length!("licenseInfoLen", src.read_u32(), in: src)?;
         ensure_size!(in: src, size: license_info_len);
         let license_info = src.read_slice(license_info_len).into();
 
@@ -185,5 +175,27 @@ impl<'de> Decode<'de> for LicenseInformation {
             product_id,
             license_info,
         })
+    }
+}
+
+impl fmt::Debug for ServerUpgradeLicense {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerUpgradeLicense")
+            .field("license_header", &self.license_header)
+            .field("encrypted_license_info", &Withheld(&self.encrypted_license_info))
+            .field("mac_data", &Withheld(&self.mac_data))
+            .finish()
+    }
+}
+
+impl fmt::Debug for LicenseInformation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LicenseInformation")
+            .field("version", &self.version)
+            .field("scope", &self.scope)
+            .field("company_name", &self.company_name)
+            .field("product_id", &self.product_id)
+            .field("license_info", &Withheld(&self.license_info))
+            .finish()
     }
 }

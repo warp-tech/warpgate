@@ -1,14 +1,16 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::ops::Deref;
+
+use warpgate_common::{TargetId, UserId};
 
 mod db;
 mod sso_user;
 
-pub use db::DatabaseConfigProvider;
+pub use db::{DatabaseConfigProvider, role_key};
 use enum_dispatch::enum_dispatch;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
-pub use sso_user::resolve_and_map_sso_user;
+pub use sso_user::{SsoRolePreview, preview_sso_roles, resolve_and_map_sso_user};
 use time::OffsetDateTime;
 use tracing::warn;
 use uuid::Uuid;
@@ -18,11 +20,10 @@ use warpgate_common::auth::{
 };
 use warpgate_common::helpers::hash::hash_secret;
 use warpgate_common::{
-    Protocol, Secret, SpecificTarget, Target, TargetOptions, TargetOptionsVariant, User,
-    WarpgateError,
+    FromTargetOptions, PostQuantumPolicy, Protocol, Secret, SpecificTarget, SsoProviderConfig,
+    Target, TargetKind, TargetOptions, User, WarpgateError,
 };
 use warpgate_db_entities as e;
-use warpgate_sso::SsoProviderConfig;
 
 use crate::login_protection::LoginProtectionService;
 
@@ -40,7 +41,7 @@ pub trait ConfigProvider {
 
     async fn get_target_by_name(&self, name: &str) -> Result<Option<Target>, WarpgateError>;
 
-    async fn get_target_by_id(&self, id: Uuid) -> Result<Option<Target>, WarpgateError>;
+    async fn get_target_by_id(&self, id: TargetId) -> Result<Option<Target>, WarpgateError>;
 
     async fn get_target_by_hostname(&self, hostname: &str)
     -> Result<Option<Target>, WarpgateError>;
@@ -51,6 +52,13 @@ pub trait ConfigProvider {
         client_credential: &AuthCredential,
     ) -> Result<Option<StoredCredential>, WarpgateError>;
 
+    async fn validate_public_key_offer(
+        &self,
+        username: &str,
+        kind: &russh::keys::Algorithm,
+        public_key_bytes: &[u8],
+    ) -> Result<bool, WarpgateError>;
+
     async fn username_for_sso_credential(
         &self,
         client_credential: &AuthCredential,
@@ -58,11 +66,14 @@ pub trait ConfigProvider {
         sso_config: SsoProviderConfig,
     ) -> Result<Option<String>, WarpgateError>;
 
+    /// Grants the user the roles in `granted` and revokes the other roles in
+    /// `managed_role_names` (all roles when `None`). Each granted role is
+    /// recorded with the provider's groups that map to it
     async fn apply_sso_role_mappings(
         &self,
         username: &str,
         managed_role_names: Option<Vec<String>>,
-        active_role_names: Vec<String>,
+        granted: HashMap<String, BTreeSet<String>>,
     ) -> Result<(), WarpgateError>;
 
     /// Similar to `apply_sso_role_mappings` but operates on *admin* roles.
@@ -83,19 +94,30 @@ pub trait ConfigProvider {
 
     async fn authorize_target_by_id(
         &self,
-        user_id: Uuid,
-        target_id: Uuid,
+        user_id: UserId,
+        target_id: TargetId,
     ) -> Result<bool, WarpgateError>;
 
     /// IDs of all targets the user is authorized for, in a single query.
-    async fn authorized_target_ids(&self, user_id: Uuid) -> Result<HashSet<Uuid>, WarpgateError>;
+    async fn authorized_target_ids(
+        &self,
+        user_id: UserId,
+    ) -> Result<HashSet<TargetId>, WarpgateError>;
 
     async fn update_public_key_last_used(
         &self,
         credential: Option<AuthCredential>,
     ) -> Result<(), WarpgateError>;
 
-    async fn validate_api_token(&self, token: &str) -> Result<Option<User>, WarpgateError>;
+    async fn validate_api_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<ValidatedApiToken>, WarpgateError>;
+}
+
+pub struct ValidatedApiToken {
+    pub id: Uuid,
+    pub user: User,
 }
 
 /// Proof that a user authenticated for a given protocol, and so may be handed to
@@ -154,6 +176,18 @@ impl std::ops::Deref for AuthorizedIdentity {
     }
 }
 
+/// Converts a stored target into the target that a session connects to.
+/// Every target that reaches a protocol client must pass through here,
+/// because this applies the post-quantum policy
+pub fn connectable_target(
+    model: e::Target::Model,
+    policy: &PostQuantumPolicy,
+) -> Result<Target, WarpgateError> {
+    let mut target = Target::try_from(model)?;
+    target.options = target.options.for_connection(policy);
+    Ok(target)
+}
+
 /// Proof that a user is authorized for a specific target (but not necessarily allowed to connect yet pending approval, see [ApprovedTarget]).
 pub struct TargetAuthorization<O = TargetOptions> {
     user_info: AuthStateUserInfo,
@@ -163,36 +197,23 @@ pub struct TargetAuthorization<O = TargetOptions> {
 }
 
 impl TargetAuthorization {
-    #[cfg(test)]
-    pub(crate) fn for_test(
+    pub fn new(
         user_info: AuthStateUserInfo,
         target: Target,
         protocol: Protocol,
+        ticket_id: Option<Uuid>,
     ) -> Self {
         Self {
             user_info,
-            target: SpecificTarget::any(target),
+            target: SpecificTarget::new(target),
             protocol,
-            ticket_id: None,
+            ticket_id,
         }
     }
 
-    pub fn for_ticket_session(
-        user_info: AuthStateUserInfo,
-        target: Target,
-        ticket_id: Option<Uuid>,
-        protocol: Protocol,
-    ) -> Result<Self, WarpgateError> {
-        Ok(Self {
-            user_info,
-            target: SpecificTarget::any(target),
-            protocol,
-            ticket_id,
-        })
-    }
-
-    pub fn narrow<O: TargetOptionsVariant>(self) -> Result<TargetAuthorization<O>, WarpgateError> {
-        if O::PROTOCOL != self.protocol {
+    /// Fails for a target that the authorizing protocol does not serve
+    pub fn narrow<O: FromTargetOptions>(self) -> Result<TargetAuthorization<O>, WarpgateError> {
+        if !self.protocol.serves(TargetKind::from(&self.target.options)) {
             return Err(WarpgateError::InvalidTarget);
         }
         Ok(TargetAuthorization {
@@ -215,7 +236,7 @@ impl<O> TargetAuthorization<O> {
         &self.target
     }
 
-    pub fn specific_target(&self) -> &SpecificTarget<O> {
+    pub const fn specific_target(&self) -> &SpecificTarget<O> {
         &self.target
     }
 
@@ -237,7 +258,7 @@ impl<O> TargetAuthorization<O> {
 impl ApprovedTarget {
     /// Narrows the capability to one protocol's options variant. The admission
     /// is unchanged — only the type gets more precise.
-    pub fn narrow<O: TargetOptionsVariant>(self) -> Result<ApprovedTarget<O>, WarpgateError> {
+    pub fn narrow<O: FromTargetOptions>(self) -> Result<ApprovedTarget<O>, WarpgateError> {
         Ok(ApprovedTarget(self.0.narrow()?))
     }
 }
@@ -264,6 +285,17 @@ impl<O> ApprovedTarget<O> {
     }
 }
 
+impl<O: FromTargetOptions> ApprovedTarget<O> {
+    /// See [`TargetOptions::for_connection`]
+    pub(crate) fn for_connection(
+        mut self,
+        policy: &PostQuantumPolicy,
+    ) -> Result<Self, WarpgateError> {
+        self.0.target = self.0.target.for_connection(policy)?;
+        Ok(self)
+    }
+}
+
 impl<O> Deref for ApprovedTarget<O> {
     type Target = TargetAuthorization<O>;
 
@@ -285,11 +317,8 @@ pub async fn authorize_for_target<C: ConfigProvider + ?Sized>(
     Ok(config_provider
         .authorize_target_by_id(identity.user_info.id, target.id)
         .await?
-        .then(|| TargetAuthorization {
-            user_info: identity.user_info.clone(),
-            target: SpecificTarget::any(target),
-            protocol: identity.protocol,
-            ticket_id: None,
+        .then(|| {
+            TargetAuthorization::new(identity.user_info.clone(), target, identity.protocol, None)
         }))
 }
 
@@ -313,8 +342,9 @@ pub async fn authorize_and_spend_ticket(
     secret: &Secret<String>,
     remote_ip: Option<IpAddr>,
     protocol: Protocol,
+    policy: &PostQuantumPolicy,
 ) -> Result<Option<TargetAuthorization>, WarpgateError> {
-    match validate_ticket(db, login_protection, secret, remote_ip, protocol).await? {
+    match validate_ticket(db, login_protection, secret, remote_ip, protocol, policy).await? {
         Some(ticket) => ticket.spend(db).await,
         None => Ok(None),
     }
@@ -329,16 +359,22 @@ pub struct ValidatedTicket {
 }
 
 impl ValidatedTicket {
-    pub fn id(&self) -> Uuid {
+    pub const fn id(&self) -> Uuid {
         self.id
     }
 
-    pub fn user_info(&self) -> &AuthStateUserInfo {
+    pub const fn user_info(&self) -> &AuthStateUserInfo {
         self.authorization.user_info()
     }
 
     pub fn target(&self) -> &Target {
         self.authorization.target()
+    }
+
+    /// For joining a session this ticket already opened, so no use is spent.
+    /// `validate_ticket` has already re-checked expiry and revocation.
+    pub fn join(self) -> TargetAuthorization {
+        self.authorization
     }
 
     pub async fn spend(
@@ -362,6 +398,7 @@ pub async fn validate_ticket(
     secret: &Secret<String>,
     remote_ip: Option<IpAddr>,
     protocol: Protocol,
+    policy: &PostQuantumPolicy,
 ) -> Result<Option<ValidatedTicket>, WarpgateError> {
     // Spending a ticket is a login, so a blocked IP can't do it either. Checked ahead of the
     // lookup so a blocked caller can't use this as a ticket-existence oracle.
@@ -409,28 +446,37 @@ pub async fn validate_ticket(
             return Ok(None);
         };
 
-        let target = Target::try_from(ticket_target)?;
+        let target = connectable_target(ticket_target, policy)?;
 
-        if target.options.protocol() != protocol {
+        let kind = TargetKind::from(&target.options);
+        if !protocol.serves(kind) {
             warn!(
-                "Ticket {} is for a {:?} target, presented over {:?}",
+                "Ticket {} is for a {kind:?} target, presented over {protocol:?}",
                 &ticket.id,
-                target.options.protocol(),
-                protocol
             );
             return Ok(None);
         }
 
-        // A ticket binds user↔target directly, so it mints the proof without a
-        // role check — that's what makes it a ticket.
+        // A ticket binds user↔target directly and mints the proof without a
+        // role check, unless role access was the only reason it was issued.
+        if ticket.origin == e::Ticket::TicketOrigin::RoleAccess
+            && !db::has_role_access(db, user.id, target.id).await?
+        {
+            warn!(
+                "Ticket {} needs role access to its target, which its user no longer has",
+                &ticket.id
+            );
+            return Ok(None);
+        }
+
         Ok(Some(ValidatedTicket {
             id: ticket.id,
-            authorization: TargetAuthorization {
-                user_info: (&user).into(),
-                target: SpecificTarget::any(target),
+            authorization: TargetAuthorization::new(
+                (&user).into(),
+                target,
                 protocol,
-                ticket_id: Some(ticket.id),
-            },
+                Some(ticket.id),
+            ),
         }))
     } else {
         warn!("Ticket not found");
@@ -442,13 +488,15 @@ pub async fn validate_ticket(
 mod tests {
     use tokio::sync::broadcast;
     use warpgate_common::auth::CredentialPolicyResponse;
-    use warpgate_common::{TargetHTTPOptions, TargetSSHOptions, Tls, UserSessionId};
+    use warpgate_common::{
+        TargetHTTPOptions, TargetSSHOptions, TargetTcpOptions, Tls, UserSessionId,
+    };
 
     use super::*;
 
     fn http_target() -> Target {
         Target {
-            id: Uuid::new_v4(),
+            id: TargetId(Uuid::new_v4()),
             name: "web".into(),
             description: String::new(),
             allow_roles: vec![],
@@ -465,27 +513,59 @@ mod tests {
             ticket_require_approval: false,
             require_approval: false,
             ticket_max_uses: None,
+            provider: None,
         }
     }
 
     #[test]
     fn specific_narrows_only_matching_kind_and_protocol() {
         let user = AuthStateUserInfo {
-            id: Uuid::new_v4(),
+            id: UserId(Uuid::new_v4()),
             username: "alice".into(),
         };
 
-        let narrowed = TargetAuthorization::for_test(user.clone(), http_target(), Protocol::Http)
+        let narrowed = TargetAuthorization::new(user.clone(), http_target(), Protocol::Http, None)
             .narrow::<TargetHTTPOptions>();
         assert!(narrowed.is_ok_and(|a| a.options().url == "http://target"));
 
-        let wrong_kind = TargetAuthorization::for_test(user.clone(), http_target(), Protocol::Http)
-            .narrow::<TargetSSHOptions>();
+        let wrong_kind =
+            TargetAuthorization::new(user.clone(), http_target(), Protocol::Http, None)
+                .narrow::<TargetSSHOptions>();
         assert!(wrong_kind.is_err());
 
-        let wrong_protocol = TargetAuthorization::for_test(user, http_target(), Protocol::Ssh)
+        let wrong_protocol = TargetAuthorization::new(user, http_target(), Protocol::Ssh, None)
             .narrow::<TargetHTTPOptions>();
         assert!(wrong_protocol.is_err());
+    }
+
+    #[test]
+    fn a_tcp_target_narrows_over_ssh_and_socks_only() {
+        let user = AuthStateUserInfo {
+            id: UserId(Uuid::new_v4()),
+            username: "alice".into(),
+        };
+        let tcp_target = || Target {
+            options: TargetOptions::Tcp(TargetTcpOptions {
+                host: "db".into(),
+                port: 5432,
+                inactivity_timeout_seconds: None,
+            }),
+            ..http_target()
+        };
+
+        for protocol in Protocol::all() {
+            let narrowed = TargetAuthorization::new(user.clone(), tcp_target(), protocol, None)
+                .narrow::<TargetTcpOptions>();
+            assert_eq!(
+                narrowed.is_ok(),
+                matches!(protocol, Protocol::Ssh | Protocol::Socks),
+                "{protocol}"
+            );
+        }
+
+        let other_kind = TargetAuthorization::new(user, http_target(), Protocol::Socks, None)
+            .narrow::<TargetTcpOptions>();
+        assert!(other_kind.is_err());
     }
 
     /// A migrated database holding one user, one HTTP target and one ticket for
@@ -513,7 +593,7 @@ mod tests {
         let login_protection = LoginProtectionService::new(db.clone()).await.unwrap();
 
         let target = http_target();
-        let user_id = Uuid::new_v4();
+        let user_id = UserId(Uuid::new_v4());
         e::User::ActiveModel {
             id: Set(user_id),
             username: Set("alice".into()),
@@ -523,6 +603,7 @@ mod tests {
             ldap_server_id: Set(None),
             ldap_object_uuid: Set(None),
             allowed_ip_ranges: Set(serde_json::Value::Null),
+            ..Default::default()
         }
         .insert(&db)
         .await
@@ -540,6 +621,7 @@ mod tests {
             ticket_require_approval: Set(false),
             ticket_max_uses: Set(None),
             require_approval: Set(require_approval),
+            ..Default::default()
         }
         .insert(&db)
         .await
@@ -552,7 +634,7 @@ mod tests {
             description: Set(String::new()),
             target_id: Set(target.id),
             uses_left: Set(uses_left),
-            self_service: Set(false),
+            origin: Set(e::Ticket::TicketOrigin::AdminIssued),
             expiry: Set(None),
             created: Set(OffsetDateTime::now_utc()),
         }
@@ -579,19 +661,32 @@ mod tests {
         let (db, login_protection, _target, _ticket_id, secret) =
             ticket_fixture(true, Some(0)).await;
 
-        let authorization =
-            authorize_and_spend_ticket(&db, &login_protection, &secret, None, Protocol::Http)
-                .await
-                .unwrap();
+        let authorization = authorize_and_spend_ticket(
+            &db,
+            &login_protection,
+            &secret,
+            None,
+            Protocol::Http,
+            &PostQuantumPolicy::default(),
+        )
+        .await
+        .unwrap();
         assert!(authorization.is_none());
 
         let (db, login_protection, _target, ticket_id, secret) =
             ticket_fixture(true, Some(1)).await;
         assert!(
-            authorize_and_spend_ticket(&db, &login_protection, &secret, None, Protocol::Http)
-                .await
-                .unwrap()
-                .is_some()
+            authorize_and_spend_ticket(
+                &db,
+                &login_protection,
+                &secret,
+                None,
+                Protocol::Http,
+                &PostQuantumPolicy::default()
+            )
+            .await
+            .unwrap()
+            .is_some()
         );
         assert_eq!(
             e::Ticket::Entity::find_by_id(ticket_id)
@@ -612,14 +707,28 @@ mod tests {
         let (db, login_protection, target, ticket_id, secret) =
             ticket_fixture(false, Some(1)).await;
 
-        let first = validate_ticket(&db, &login_protection, &secret, None, Protocol::Http)
-            .await
-            .unwrap()
-            .unwrap();
-        let second = validate_ticket(&db, &login_protection, &secret, None, Protocol::Http)
-            .await
-            .unwrap()
-            .unwrap();
+        let first = validate_ticket(
+            &db,
+            &login_protection,
+            &secret,
+            None,
+            Protocol::Http,
+            &PostQuantumPolicy::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let second = validate_ticket(
+            &db,
+            &login_protection,
+            &secret,
+            None,
+            Protocol::Http,
+            &PostQuantumPolicy::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let (first, second) = tokio::join!(first.spend(&db), second.spend(&db));
         let authorizations: Vec<_> = [first.unwrap(), second.unwrap()]
             .into_iter()
@@ -635,10 +744,16 @@ mod tests {
                     && authorization.ticket_id() == Some(ticket_id))
         );
 
-        let second =
-            authorize_and_spend_ticket(&db, &login_protection, &secret, None, Protocol::Http)
-                .await
-                .unwrap();
+        let second = authorize_and_spend_ticket(
+            &db,
+            &login_protection,
+            &secret,
+            None,
+            Protocol::Http,
+            &PostQuantumPolicy::default(),
+        )
+        .await
+        .unwrap();
         assert!(second.is_none());
 
         assert_eq!(
@@ -650,6 +765,86 @@ mod tests {
                 .uses_left,
             Some(0)
         );
+    }
+
+    /// An auto-approved ticket works only while an active role assignment
+    /// grants its user the target.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_role_bound_ticket_is_refused_without_role_access() {
+        use sea_orm::ActiveValue::Set;
+        use sea_orm::sea_query::Expr;
+        use warpgate_common::RoleId;
+
+        let (db, login_protection, target, ticket_id, secret) = ticket_fixture(false, None).await;
+        let policy = PostQuantumPolicy::default();
+        let validate = || {
+            validate_ticket(
+                &db,
+                &login_protection,
+                &secret,
+                None,
+                Protocol::Http,
+                &policy,
+            )
+        };
+        let user_id = e::Ticket::Entity::find_by_id(ticket_id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .user_id;
+
+        e::Ticket::Entity::update_many()
+            .col_expr(
+                e::Ticket::Column::Origin,
+                Expr::value(e::Ticket::TicketOrigin::RoleAccess),
+            )
+            .exec(&db)
+            .await
+            .unwrap();
+        assert!(validate().await.unwrap().is_none());
+
+        let role_id = RoleId(Uuid::new_v4());
+        e::Role::Entity::insert(e::Role::ActiveModel {
+            id: Set(role_id),
+            name: Set("ops".into()),
+            description: Set(String::new()),
+            is_default: Set(false),
+            provider: Set(None),
+        })
+        .exec(&db)
+        .await
+        .unwrap();
+        e::TargetRoleAssignment::Entity::insert(e::TargetRoleAssignment::ActiveModel {
+            target_id: Set(target.id),
+            role_id: Set(role_id),
+        })
+        .exec(&db)
+        .await
+        .unwrap();
+        e::UserRoleAssignment::Entity::insert(e::UserRoleAssignment::ActiveModel {
+            user_id: Set(user_id),
+            role_id: Set(role_id),
+            granted_at: Set(None),
+            expires_at: Set(None),
+            revoked_at: Set(None),
+            sso_groups: Set(None),
+        })
+        .exec(&db)
+        .await
+        .unwrap();
+        assert!(validate().await.unwrap().is_some());
+
+        e::UserRoleAssignment::Entity::update_many()
+            .col_expr(
+                e::UserRoleAssignment::Column::RevokedAt,
+                Expr::value(Some(OffsetDateTime::now_utc())),
+            )
+            .exec(&db)
+            .await
+            .unwrap();
+        assert!(validate().await.unwrap().is_none());
     }
 
     struct FixedPolicy(bool);
@@ -673,13 +868,14 @@ mod tests {
             UserSessionId(Uuid::new_v4()),
             None,
             AuthStateUserInfo {
-                id: Uuid::nil(),
+                id: UserId(Uuid::nil()),
                 username: "alice".into(),
             },
             Protocol::Kubernetes,
             String::new(),
             Box::new(FixedPolicy(satisfied)),
             tx,
+            None,
         )
     }
 

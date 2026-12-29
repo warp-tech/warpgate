@@ -150,8 +150,8 @@ pub(crate) static SERVER_LICENSE_REQUEST: LazyLock<LicensePdu> = LazyLock::new(|
         server_random: Vec::from(SERVER_RANDOM_BUFFER.as_ref()),
         product_info: ProductInfo {
             version: 0x60000,
-            company_name: "Microsoft Corporation".to_owned(),
-            product_id: "A02".to_owned(),
+            company_name: "Microsoft Corporation".into(),
+            product_id: "A02".into(),
         },
         server_certificate: Some(ServerCertificate {
             issued_permanently: true,

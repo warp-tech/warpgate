@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.94"
 name = "ironrdp-connector"
-version = "0.10.0"
+version = "0.14.0"
 authors = [
     "Devolutions Inc. <infos@devolutions.net>",
     "Teleport <goteleport.com>",
@@ -40,9 +40,17 @@ repository = "https://github.com/Devolutions/IronRDP"
 resolver = "2"
 
 [features]
+__test = []
 default = []
 qoi = ["ironrdp-pdu/qoi"]
 qoiz = ["ironrdp-pdu/qoiz"]
+remote-guard = [
+    "dep:ironrdp-dvc",
+    "dep:ironrdp-rdpear",
+    "dep:secrecy",
+    "sspi/dns_resolver",
+    "dep:hickory-resolver",
+]
 
 [lib]
 name = "ironrdp_connector"
@@ -50,34 +58,60 @@ path = "src/lib.rs"
 test = false
 doctest = false
 
+[dependencies.hickory-resolver]
+version = "0.25.2"
+optional = true
+
 [dependencies.ironrdp-core]
-version = "0.2"
+version = "0.3.1"
+
+[dependencies.ironrdp-dvc]
+version = "0.11.0"
+optional = true
 
 [dependencies.ironrdp-error]
-version = "0.2"
+version = "0.2.1"
 
 [dependencies.ironrdp-pdu]
-version = "0.9"
+version = "0.12.0"
 features = ["std"]
 
+[dependencies.ironrdp-rdpear]
+version = "0.2.0"
+optional = true
+
+[dependencies.ironrdp-rdpsec]
+version = "0.1.0"
+
 [dependencies.ironrdp-svc]
-version = "0.8"
+version = "0.11.0"
+features = ["rdpsec"]
 
 [dependencies.picky]
-version = "=7.0.0-rc.25"
+version = "=7.0.0-rc.31"
 
 [dependencies.picky-asn1-der]
-version = "0.5"
+version = "0.5.7"
 
 [dependencies.picky-asn1-x509]
-version = "0.15"
+version = "0.16"
+
+[dependencies.picky-krb]
+version = "0.13"
 
 [dependencies.rand]
 version = "0.9"
 features = ["std"]
 
+[dependencies.secrecy]
+version = "0.10"
+optional = true
+
+[dependencies.serde_json]
+version = "1.0.50"
+
 [dependencies.sspi]
-version = "0.21"
+version = "0.24"
 features = ["scard"]
 
 [dependencies.tracing]
@@ -86,6 +120,12 @@ features = ["log"]
 
 [dependencies.url]
 version = "2.5"
+
+[dependencies.zeroize]
+version = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.time]
+version = "0.3.46"
 
 [lints.clippy]
 alloc_instead_of_core = "warn"
@@ -180,7 +220,6 @@ wildcard_dependencies = "warn"
 wildcard_imports = "warn"
 
 [lints.rust]
-# Vendored code: silence upstream lints so they do not surface in our builds.
 warnings = { level = "allow", priority = 1 }
 absolute_paths_not_starting_with_crate = "warn"
 ambiguous_negative_literals = "warn"

@@ -1,3 +1,4 @@
+use core::fmt;
 use std::io;
 
 use byteorder::{LittleEndian, WriteBytesExt as _};
@@ -14,7 +15,7 @@ use crate::rdp::server_license::client_platform_challenge_response::CLIENT_HARDW
 use crate::rdp::server_license::{
     BlobHeader, BlobType, KEY_EXCHANGE_ALGORITHM_RSA, LicenseEncryptionData, LicenseHeader, MAC_SIZE, PLATFORM_ID,
     PREAMBLE_SIZE, PreambleFlags, PreambleType, PreambleVersion, RANDOM_NUMBER_SIZE, ServerLicenseError,
-    ServerLicenseRequest, compute_mac_data,
+    ServerLicenseRequest, Withheld, compute_mac_data,
 };
 
 const LICENSE_INFO_STATIC_FIELDS_SIZE: usize = 20;
@@ -22,14 +23,19 @@ const LICENSE_INFO_STATIC_FIELDS_SIZE: usize = 20;
 /// [2.2.2.3] Client License Info (CLIENT_LICENSE_INFO)
 ///
 /// [2.2.2.3]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpele/9407b2eb-f180-4827-9488-cdbff4a5d4ea
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct ClientLicenseInfo {
     pub license_header: LicenseHeader,
+    /// INVARIANT: `Debug` output withholds this field.
     pub client_random: Vec<u8>,
+    /// INVARIANT: `Debug` output withholds this field.
     pub encrypted_premaster_secret: Vec<u8>,
+    /// INVARIANT: `Debug` output withholds this field.
     pub license_info: Vec<u8>,
+    /// INVARIANT: `Debug` output withholds this field.
     pub encrypted_hwid: Vec<u8>,
+    /// INVARIANT: `Debug` output withholds this field.
     pub mac_data: Vec<u8>,
 }
 
@@ -134,7 +140,8 @@ impl ClientLicenseInfo {
         BlobHeader::new(BlobType::DATA, self.license_info.len()).encode(dst)?;
         dst.write_slice(&self.license_info);
 
-        BlobHeader::new(BlobType::ENCRYPTED_DATA, self.encrypted_hwid.len()).encode(dst)?;
+        // The blob is encrypted, but MS-RDPBCGR 2.2.1.12.1.2 and the MS-RDPELE 4.3 sample give it BB_DATA_BLOB here.
+        BlobHeader::new(BlobType::DATA, self.encrypted_hwid.len()).encode(dst)?;
         dst.write_slice(&self.encrypted_hwid);
 
         dst.write_slice(&self.mac_data);
@@ -144,12 +151,12 @@ impl ClientLicenseInfo {
 
     pub fn decode(license_header: LicenseHeader, src: &mut ReadCursor<'_>) -> DecodeResult<Self> {
         if license_header.preamble_message_type != PreambleType::LicenseInfo {
-            return Err(invalid_field_err!("preambleMessageType", "unexpected preamble type"));
+            return Err(invalid_field_err!("preambleMessageType", "unexpected preamble type", in: src));
         }
 
         let key_exchange_algorithm = src.read_u32();
         if key_exchange_algorithm != KEY_EXCHANGE_ALGORITHM_RSA {
-            return Err(invalid_field_err!("keyExchangeAlgo", "invalid key exchange algorithm"));
+            return Err(invalid_field_err!("keyExchangeAlgo", "invalid key exchange algorithm", in: src));
         }
 
         // We can ignore platform ID
@@ -160,21 +167,21 @@ impl ClientLicenseInfo {
 
         let premaster_secret_blob_header = BlobHeader::decode(src)?;
         if premaster_secret_blob_header.blob_type != BlobType::RANDOM {
-            return Err(invalid_field_err!("blobType", "invalid blob type"));
+            return Err(invalid_field_err!("blobType", "invalid blob type", in: src));
         }
         ensure_size!(in: src, size: premaster_secret_blob_header.length);
         let encrypted_premaster_secret = src.read_slice(premaster_secret_blob_header.length).into();
 
         let license_info_blob_header = BlobHeader::decode(src)?;
         if license_info_blob_header.blob_type != BlobType::DATA {
-            return Err(invalid_field_err!("blobType", "invalid blob type"));
+            return Err(invalid_field_err!("blobType", "invalid blob type", in: src));
         }
         ensure_size!(in: src, size: license_info_blob_header.length);
         let license_info = src.read_slice(license_info_blob_header.length).into();
 
         let encrypted_hwid_blob_header = BlobHeader::decode(src)?;
         if encrypted_hwid_blob_header.blob_type != BlobType::DATA {
-            return Err(invalid_field_err!("blobType", "invalid blob type"));
+            return Err(invalid_field_err!("blobType", "invalid blob type", in: src));
         }
         ensure_size!(in: src, size: encrypted_hwid_blob_header.length);
         let encrypted_hwid = src.read_slice(encrypted_hwid_blob_header.length).into();
@@ -204,5 +211,21 @@ impl ClientLicenseInfo {
             + self.license_info.len()
             + self.encrypted_hwid.len()
             + MAC_SIZE
+    }
+}
+
+impl fmt::Debug for ClientLicenseInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientLicenseInfo")
+            .field("license_header", &self.license_header)
+            .field("client_random", &Withheld(&self.client_random))
+            .field(
+                "encrypted_premaster_secret",
+                &Withheld(&self.encrypted_premaster_secret),
+            )
+            .field("license_info", &Withheld(&self.license_info))
+            .field("encrypted_hwid", &Withheld(&self.encrypted_hwid))
+            .field("mac_data", &Withheld(&self.mac_data))
+            .finish()
     }
 }

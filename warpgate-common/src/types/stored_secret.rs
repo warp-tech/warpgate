@@ -28,6 +28,11 @@ impl StoredSecret {
         self.0.expose_secret()
     }
 
+    /// An API request sends a blank secret to keep the stored one
+    pub fn is_blank(&self) -> bool {
+        self.stored_value().is_empty()
+    }
+
     /// Decrypted credential value
     pub fn reveal(&self) -> Result<Secret<String>, EncryptionError> {
         idempotent_maybe_decrypt(self.0.expose_secret()).map(Secret::new)

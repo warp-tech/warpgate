@@ -1,14 +1,15 @@
+mod auth;
 mod channel_registry;
-mod channel_writer;
+mod client_link;
 mod event_intake;
+mod exec_recording;
 mod russh_handler;
 mod service_output;
 mod session;
-mod session_handle;
 mod target_menu;
+mod target_phase;
 use std::borrow::Cow;
 use std::net::SocketAddr;
-use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,14 +23,47 @@ pub use session::ServerSession;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::unbounded_channel;
+use tokio_util::task::AbortOnDropHandle;
 use tracing::*;
-use warpgate_common::ListenEndpoint;
-use warpgate_common::helpers::net::accept_loop;
-use warpgate_core::{Services, State, UserSessionStateInit};
+use warpgate_common::helpers::net::{PreAuth, accept_loop};
+use warpgate_common::{ListenEndpoint, Protocol};
+use warpgate_core::{AbortSessionHandle, Services, State, UserSessionStateInit};
 use warpgate_db_entities::Parameters;
 
 use crate::keys::load_host_keys;
-use crate::server::session_handle::SSHSessionHandle;
+use crate::post_quantum_only_algorithms;
+
+const CLASSICAL_HOST_KEY_ALGORITHMS: &[Algorithm] = &[
+    Algorithm::Ed25519,
+    Algorithm::Rsa {
+        hash: Some(HashAlg::Sha512),
+    },
+    Algorithm::Rsa {
+        hash: Some(HashAlg::Sha256),
+    },
+    Algorithm::Rsa { hash: None },
+];
+
+/// The host key algorithms offered to clients. The server holds a
+/// post-quantum host key either way; leaving its algorithm out keeps russh
+/// from serving it.
+fn host_key_algorithms(post_quantum: bool) -> Cow<'static, [Algorithm]> {
+    if post_quantum {
+        std::iter::once(Algorithm::MlDsa44Ed25519)
+            .chain(CLASSICAL_HOST_KEY_ALGORITHMS.iter().cloned())
+            .collect()
+    } else {
+        Cow::Borrowed(CLASSICAL_HOST_KEY_ALGORITHMS)
+    }
+}
+
+fn algorithms_for_clients(post_quantum_only: bool) -> Preferred {
+    if post_quantum_only {
+        post_quantum_only_algorithms()
+    } else {
+        Preferred::DEFAULT
+    }
+}
 
 #[derive(Clone)]
 struct RusshConfigInit {
@@ -54,11 +88,19 @@ pub async fn bind_server(
             "SSH connection",
             listener,
             proxy_protocol,
-            move |stream, remote_address| {
+            services.login_protection.clone(),
+            move |stream, remote_address, pre_auth| {
                 let russh_config_init = russh_config_init.clone();
                 let services = services.clone();
                 async move {
-                    _handle_connection(services, russh_config_init, stream, remote_address).await
+                    _handle_connection(
+                        services,
+                        russh_config_init,
+                        stream,
+                        remote_address,
+                        pre_auth,
+                    )
+                    .await
                 }
             },
         )
@@ -73,14 +115,9 @@ async fn _handle_connection(
     russh_config_init: Arc<RusshConfigInit>,
     stream: TcpStream,
     remote_address: SocketAddr,
+    pre_auth: PreAuth,
 ) -> Result<()> {
-    let (session_handle, session_handle_rx) = SSHSessionHandle::new();
-
-    // A second descriptor on the client socket. Everything else Warpgate can
-    // say to a client goes through russh, which cannot act on any of it while
-    // its loop is parked in a write the client never drains; `shutdown(2)`
-    // through this descriptor fails that write from underneath.
-    let client_socket = std::net::TcpStream::from(stream.as_fd().try_clone_to_owned()?);
+    let (session_handle, session_handle_rx) = AbortSessionHandle::new();
 
     let (server_handle, wrapped_stream) = State::register_user_session_with_stream(
         &services.state,
@@ -90,6 +127,7 @@ async fn _handle_connection(
             handle: Box::new(session_handle),
         },
         stream,
+        pre_auth.clone(),
     )
     .await
     .context("registering session")?;
@@ -98,16 +136,50 @@ async fn _handle_connection(
 
     let (event_tx, event_rx) = unbounded_channel();
 
-    let banner = {
-        let db = &services.db;
-        // Normalize line endings for terminal display.
-        Parameters::Entity::get(db)
-            .await?
-            .banner_text()
-            .map(|text| format!("{}\r\n", text.replace("\r\n", "\n").replace('\n', "\r\n")))
-    };
+    let parameters = Parameters::Entity::get(&services.db).await?;
+    // Normalize line endings for terminal display.
+    let banner = parameters
+        .banner_text()
+        .map(|text| format!("{}\r\n", text.replace("\r\n", "\n").replace('\n', "\r\n")));
 
     let handler = ServerHandler { event_tx, banner };
+
+    let mut russh_config = russh::server::Config::default();
+    russh_config.auth_rejection_time = Duration::from_secs(1);
+    russh_config.auth_rejection_time_initial = Some(Duration::from_secs(0));
+    russh_config.inactivity_timeout = Some(
+        parameters.ssh_inactivity_timeout()
+            // There is no traffic during admin approval hold that would
+            // reset the inactivity timer, so the timeout needs to be at least that long
+            + services.admin_approval_timeout().await?
+            // Extra time for the "closing due to inactivity" message to be sent
+            + Duration::from_secs(10),
+    );
+    russh_config.keepalive_interval = parameters.ssh_keepalive_interval();
+    russh_config.methods = get_allowed_auth_methods(&services).await?;
+    russh_config.keys = russh_config_init.keys.clone();
+    russh_config.event_buffer_size = 100;
+    russh_config.nodelay = true;
+    russh_config.preferred = Preferred {
+        key: host_key_algorithms(parameters.ssh_post_quantum_host_key_enabled),
+        ..algorithms_for_clients(
+            services
+                .post_quantum_policy()
+                .await?
+                .clients
+                .contains(Protocol::Ssh),
+        )
+    };
+
+    let russh_config = Arc::new(russh_config);
+
+    // The protocol task owns the client socket. The session ends the
+    // connection by dropping this handle
+    let protocol_task = AbortOnDropHandle::new(
+        tokio::task::Builder::new()
+            .name(&format!("SSH {id} protocol"))
+            .spawn(_run_stream(russh_config, wrapped_stream, handler))?,
+    );
 
     let session = match ServerSession::start(
         remote_address,
@@ -115,7 +187,9 @@ async fn _handle_connection(
         server_handle,
         session_handle_rx,
         event_rx,
-        client_socket,
+        protocol_task,
+        pre_auth,
+        parameters.ssh_inactivity_timeout(),
     )
     .await
     {
@@ -126,51 +200,15 @@ async fn _handle_connection(
         }
     };
 
-    let russh_config = {
-        let config = services.config.lock().await;
-
-        russh::server::Config {
-            auth_rejection_time: Duration::from_secs(1),
-            auth_rejection_time_initial: Some(Duration::from_secs(0)),
-            inactivity_timeout: Some(
-                config.store.ssh.inactivity_timeout
-                // There is no traffic during admin approval hold that would
-                // reset the inactivity timer, so the timeout needs to be at least that long
-                + services.admin_approval_timeout().await?
-                // Extra time for the "closing due to inactivity" message to be sent
-                + Duration::from_secs(10),
-            ),
-            keepalive_interval: config.store.ssh.keepalive_interval,
-            methods: get_allowed_auth_methods(&services).await?,
-            keys: russh_config_init.keys.clone(),
-            event_buffer_size: 100,
-            nodelay: true,
-            preferred: Preferred {
-                key: Cow::Borrowed(&[
-                    Algorithm::Ed25519,
-                    Algorithm::Rsa {
-                        hash: Some(HashAlg::Sha512),
-                    },
-                    Algorithm::Rsa {
-                        hash: Some(HashAlg::Sha256),
-                    },
-                    Algorithm::Rsa { hash: None },
-                ]),
-                ..<_>::default()
-            },
-            ..<_>::default()
-        }
-    };
-
-    let russh_config = Arc::new(russh_config);
-
-    tokio::task::Builder::new()
-        .name(&format!("SSH {id} session"))
-        .spawn(session)?;
-
-    tokio::task::Builder::new()
-        .name(&format!("SSH {id} protocol"))
-        .spawn(_run_stream(russh_config, wrapped_stream, handler))?;
+    // The listener drops this future to close a connection that didn't
+    // authenticate in time. That aborts the session task, which drops the
+    // protocol task's handle
+    let session = AbortOnDropHandle::new(
+        tokio::task::Builder::new()
+            .name(&format!("SSH {id} session"))
+            .spawn(session)?,
+    );
+    let _ = session.await;
 
     Ok(())
 }
@@ -184,7 +222,7 @@ where
     R: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let ret = async move {
-        let session = russh::server::run_stream(config, socket, handler).await?;
+        let (_, session) = russh::server::start_stream(config, socket, handler).await?;
         session.await?;
         Ok(())
     }
@@ -230,38 +268,114 @@ pub async fn get_allowed_auth_methods(services: &Services) -> Result<MethodSet> 
 
 #[cfg(test)]
 mod tests {
-    use std::net::Shutdown;
-    use std::os::fd::AsFd;
+    use std::borrow::Cow;
+    use std::sync::{Arc, Mutex};
 
-    use tokio::io::AsyncWriteExt;
-    use tokio::net::{TcpListener, TcpStream};
+    use russh::Preferred;
+    use russh::keys::{Algorithm, PublicKeyOrCertificate, decode_secret_key};
+    use warpgate_common::SshHostKeyKind;
 
-    /// A write parked on a peer that never reads must fail once the duplicate
-    /// descriptor is shut down; that wake-up is what ends a stalled client.
-    #[tokio::test]
-    async fn shutdown_through_duplicate_fd_releases_parked_write() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let _client = TcpStream::connect(listener.local_addr().unwrap())
-            .await
-            .unwrap();
-        let (mut server, _) = listener.accept().await.unwrap();
-        let dup = std::net::TcpStream::from(server.as_fd().try_clone_to_owned().unwrap());
+    use super::{algorithms_for_clients, host_key_algorithms};
 
-        let writer = tokio::spawn(async move {
-            let chunk = vec![0u8; 65536];
-            loop {
-                if let Err(e) = server.write_all(&chunk).await {
-                    return e;
-                }
+    struct NoAuthServer;
+
+    impl russh::server::Handler for NoAuthServer {
+        type Error = russh::Error;
+    }
+
+    struct RecordingClient(Arc<Mutex<Option<Algorithm>>>);
+
+    impl russh::client::Handler for RecordingClient {
+        type Error = russh::Error;
+
+        async fn check_server_key(
+            &mut self,
+            server_public_key: &PublicKeyOrCertificate,
+        ) -> Result<bool, Self::Error> {
+            *self.0.lock().unwrap() = Some(server_public_key.public_key().algorithm());
+            Ok(true)
+        }
+    }
+
+    /// The host key algorithm that a client ends up with, or the error that
+    /// ended its handshake
+    async fn handshake(server: Preferred, client: Preferred) -> Result<Algorithm, russh::Error> {
+        let keys = [SshHostKeyKind::Ed25519, SshHostKeyKind::MlDsa44Ed25519]
+            .map(|kind| decode_secret_key(&kind.generate_openssh().unwrap(), None).unwrap());
+        let mut server_config = russh::server::Config::default();
+        server_config.keys = keys.into();
+        server_config.preferred = server;
+        let server = Arc::new(server_config);
+        let mut client_config = russh::client::Config::default();
+        client_config.preferred = client;
+        let client = Arc::new(client_config);
+
+        let (client_stream, server_stream) = tokio::io::duplex(65536);
+        tokio::spawn(async move {
+            if let Ok(session) =
+                russh::server::run_stream(server, server_stream, NoAuthServer).await
+            {
+                let _ = session.await;
             }
         });
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        assert!(!writer.is_finished(), "write never parked");
+        let seen = Arc::new(Mutex::new(None));
+        russh::client::connect_stream(client, client_stream, RecordingClient(seen.clone())).await?;
+        let algorithm = seen.lock().unwrap().take();
+        Ok(algorithm.unwrap())
+    }
 
-        dup.shutdown(Shutdown::Both).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), writer)
-            .await
-            .expect("write still parked after shutdown")
-            .unwrap();
+    async fn negotiated_host_key(
+        post_quantum_enabled: bool,
+        client_asks_for: &'static [Algorithm],
+    ) -> Algorithm {
+        handshake(
+            Preferred {
+                key: host_key_algorithms(post_quantum_enabled),
+                ..<_>::default()
+            },
+            Preferred {
+                key: Cow::Borrowed(client_asks_for),
+                ..<_>::default()
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_client_without_a_post_quantum_key_exchange_is_refused_when_required() {
+        let server = algorithms_for_clients;
+        let classical_client = || Preferred {
+            kex: Cow::Borrowed(&[russh::kex::CURVE25519]),
+            ..<_>::default()
+        };
+        let aes_128_client = || Preferred {
+            cipher: Cow::Borrowed(&[russh::cipher::AES_128_CTR]),
+            ..<_>::default()
+        };
+
+        assert!(handshake(server(false), classical_client()).await.is_ok());
+        assert!(handshake(server(true), classical_client()).await.is_err());
+        assert!(handshake(server(true), aes_128_client()).await.is_err());
+        assert!(handshake(server(true), Preferred::default()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_post_quantum_host_key_is_served_only_when_enabled_and_preferred() {
+        const POST_QUANTUM_FIRST: &[Algorithm] = &[Algorithm::MlDsa44Ed25519, Algorithm::Ed25519];
+        const CLASSICAL_FIRST: &[Algorithm] = &[Algorithm::Ed25519, Algorithm::MlDsa44Ed25519];
+
+        assert_eq!(
+            negotiated_host_key(true, POST_QUANTUM_FIRST).await,
+            Algorithm::MlDsa44Ed25519
+        );
+        assert_eq!(
+            negotiated_host_key(true, CLASSICAL_FIRST).await,
+            Algorithm::Ed25519
+        );
+        assert_eq!(
+            negotiated_host_key(false, POST_QUANTUM_FIRST).await,
+            Algorithm::Ed25519
+        );
     }
 }

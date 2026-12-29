@@ -81,9 +81,9 @@ impl Api {
         operation_id = "get_session_approvals"
     )]
     async fn api_list(&self, admin: AdminContext) -> poem::Result<ListResponse> {
-        admin.require(AdminPermission::ApproveSessions)?;
-
         use SessionApprovalRequest as SAR;
+
+        admin.require(AdminPermission::ApproveSessions)?;
 
         let requests = SAR::Entity::find()
             .filter(SAR::Column::Kind.eq(ApprovalKind::Admin))

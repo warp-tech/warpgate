@@ -4,18 +4,15 @@ use std::sync::Arc;
 
 use bytes::{Buf, Bytes, BytesMut};
 use rand::RngExt;
-use rustls::ServerConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 use tracing::{error, info, info_span, trace, warn};
-use url::Url;
 use warpgate_common::auth::{AuthSelector, redacted_selector};
 use warpgate_common::helpers::rng::get_crypto_rng;
-use warpgate_common::{Protocol, Secret, TargetMySqlOptions, UserSessionId};
-use warpgate_common_http::ext::construct_external_url;
+use warpgate_common::{PostQuantumService, Protocol, Secret, TargetMySqlOptions, UserSessionId};
 use warpgate_core::{
-    AdmittedTarget, ApprovedTarget, AuthOkPermit, DbAuthTransport, Services, WarpgateServerHandle,
-    run_db_authorization,
+    AdmittedTarget, ApprovedTarget, AuthOkPermit, HandshakeLoginTransport, Services,
+    WarpgateServerHandle, run_handshake_login,
 };
 use warpgate_database_protocols::io::{BufExt, Decode};
 use warpgate_database_protocols::mysql::protocol::Capabilities;
@@ -25,7 +22,7 @@ use warpgate_database_protocols::mysql::protocol::connect::{
 };
 use warpgate_database_protocols::mysql::protocol::response::{ErrPacket, OkPacket, Status};
 use warpgate_database_protocols::mysql::protocol::text::Query;
-use warpgate_tls::ServerTlsStream;
+use warpgate_tls::{PostQuantumPreferringServerConfig, ServerTlsStream};
 
 use crate::client::{ConnectionOptions, MySqlClient};
 use crate::error::MySqlError;
@@ -38,7 +35,7 @@ pub struct MySqlSession<S: AsyncRead + AsyncWrite + Send + Unpin> {
     challenge: [u8; 20],
     username: Option<String>,
     database: Option<String>,
-    tls_config: Arc<ServerConfig>,
+    tls_config: PostQuantumPreferringServerConfig,
     server_handle: Arc<Mutex<WarpgateServerHandle>>,
     id: UserSessionId,
     services: Services,
@@ -48,10 +45,11 @@ pub struct MySqlSession<S: AsyncRead + AsyncWrite + Send + Unpin> {
     handshake_password: Option<Secret<String>>,
 }
 
-impl<S: AsyncRead + AsyncWrite + Send + Unpin> DbAuthTransport for MySqlSession<S> {
+impl<S: AsyncRead + AsyncWrite + Send + Unpin> HandshakeLoginTransport for MySqlSession<S> {
     type Error = MySqlError;
 
     const PROTOCOL: Protocol = crate::common::PROTOCOL_NAME;
+    /// The MySQL connection phase has no packet for showing the user a link
     const SUPPORTS_WEB_APPROVAL: bool = false;
 
     /// The password arrived in the handshake. There is no second prompt in the
@@ -74,23 +72,12 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> DbAuthTransport for MySqlSession<
         Ok(())
     }
 
-    async fn external_url(&mut self) -> Result<Url, MySqlError> {
-        Ok(construct_external_url(None, &*self.services.config.lock().await, None).await?)
-    }
-
-    /// The MySQL connection phase has no packet for showing the user a link, so
-    /// a policy requiring web approval can't be satisfied over MySQL.
-    async fn send_web_approval_prompt(
-        &mut self,
-        _url: &Url,
-        _identification_string: &str,
-    ) -> Result<bool, MySqlError> {
-        warn!("Web user approval is not supported over MySQL");
-        Ok(false)
-    }
-
     async fn send_denied(&mut self) -> Result<(), MySqlError> {
         self.send_access_denied().await
+    }
+
+    async fn client_closed(&mut self) -> MySqlError {
+        self.stream.closed().await.into()
     }
 }
 
@@ -99,7 +86,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MySqlSession<S> {
         server_handle: Arc<Mutex<WarpgateServerHandle>>,
         services: Services,
         stream: S,
-        tls_config: ServerConfig,
+        tls_config: PostQuantumPreferringServerConfig,
         remote_address: SocketAddr,
     ) -> Self {
         let id = server_handle.lock().await.user_session_id();
@@ -124,7 +111,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MySqlSession<S> {
                 | Capabilities::SECURE_CONNECTION
                 | Capabilities::SSL,
             challenge: get_crypto_rng().random(),
-            tls_config: Arc::new(tls_config),
+            tls_config,
             username: None,
             database: None,
             server_handle,
@@ -173,7 +160,10 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MySqlSession<S> {
             let resp = HandshakeResponse::decode_with(payload, &mut self.capabilities)
                 .map_err(MySqlError::decode)?;
 
-            trace!(?resp, "Handshake response");
+            // `resp` carries the raw username (possibly a ticket secret) and the
+            // auth response (cleartext under mysql_clear_password), so only the
+            // harmless fields are traced.
+            trace!(database=?resp.database, auth_plugin=?resp.auth_plugin, "Handshake response");
             info!(capabilities=?self.capabilities, username=%redacted_selector(&resp.username), "User handshake");
 
             if self.capabilities.contains(Capabilities::SSL) {
@@ -240,7 +230,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MySqlSession<S> {
 
         let services = self.services.clone();
         let Some(approved) =
-            run_db_authorization(&mut self, &services, session_id, selector, remote_ip).await?
+            run_handshake_login(&mut self, &services, session_id, selector, remote_ip).await?
         else {
             return Ok(());
         };
@@ -297,6 +287,9 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MySqlSession<S> {
                 capabilities: self.capabilities,
             },
             &*self.services.secret_backends,
+            self.services
+                .service_crypto_level(PostQuantumService::Aws)
+                .await?,
         )
         .await
         {

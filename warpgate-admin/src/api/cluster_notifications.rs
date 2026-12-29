@@ -15,10 +15,10 @@ fn require_cluster_peer(ctx: &AuthenticatedRequestContext) -> poem::Result<()> {
 /// receiving endpoint for intra-cluster notifications
 #[handler]
 pub fn api_post_cluster_notification(
-    ctx: Data<&AuthenticatedRequestContext>,
+    Data(ctx): Data<&AuthenticatedRequestContext>,
     Json(msg): Json<ClusterNotification>,
 ) -> poem::Result<()> {
-    require_cluster_peer(&ctx)?;
+    require_cluster_peer(ctx)?;
     ctx.services().cluster.deliver_local(msg);
     Ok(())
 }

@@ -26,17 +26,17 @@ impl MigrationTrait for Migration {
             .await?;
 
         let db = manager.get_connection();
-        let backend = db.get_database_backend();
         let stmt = Query::update()
             .table(parameters::Entity)
             .value(
                 Alias::new("ssh_host_key_verification"),
                 get_config_migration_values()
                     .ssh_host_key_verification
+                    .unwrap_or_default()
                     .to_value(),
             )
             .to_owned();
-        db.execute(backend.build(&stmt)).await?;
+        db.execute(&stmt).await?;
 
         Ok(())
     }

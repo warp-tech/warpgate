@@ -3,21 +3,19 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use poem::session::Session;
-use poem::web::RemoteAddr;
 use poem::{FromRequest, Request};
 use sea_orm::{DatabaseConnection, EntityTrait};
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tracing::{error, info};
-use uuid::Uuid;
-use warpgate_common::{UserSessionId, WarpgateError};
+use warpgate_common::{UserId, UserSessionId, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
+use warpgate_common_http::logging::get_client_socket_addr;
 use warpgate_common_http::{SessionAuthorization, SessionKeepalive};
-use warpgate_core::{State, UserSessionStateInit, WarpgateServerHandle};
-use warpgate_db_entities::{HttpSession, UserSession};
+use warpgate_core::{AbortSessionHandle, State, UserSessionStateInit, WarpgateServerHandle};
+use warpgate_db_entities::HttpSession;
 
 use crate::common::{PROTOCOL_NAME, SessionExt};
 use crate::middleware::ticket::{TicketSessionKey, ticket_session_key};
-use crate::session_handle::{HttpSessionHandle, SessionHandleCommand};
 
 /// The node's view of one user session. Removing the entry fires its
 /// `close_sender`, aborting the requests and websockets served through it, and
@@ -67,10 +65,12 @@ impl std::ops::Deref for UserBoundHandle {
 }
 
 /// The user the request's browser session is authorized as, if any.
-fn request_auth_user_id(session: &Session) -> Option<Uuid> {
+fn request_auth_user_id(session: &Session) -> Option<UserId> {
     match session.get_auth() {
-        Some(SessionAuthorization::User { user_id, .. })
-        | Some(SessionAuthorization::Ticket { user_id, .. }) => Some(user_id),
+        Some(
+            SessionAuthorization::User { user_id, .. }
+            | SessionAuthorization::Ticket { user_id, .. },
+        ) => Some(user_id),
         None => None,
     }
 }
@@ -185,8 +185,8 @@ impl SessionStore {
     ) -> poem::Result<Arc<Mutex<WarpgateServerHandle>>> {
         let session = <&Session>::from_request_without_body(req).await?;
 
-        let (session_handle, session_handle_rx) = HttpSessionHandle::new();
-        let init = Self::state_init_for(req, session_handle).await?;
+        let (session_handle, session_handle_rx) = AbortSessionHandle::new();
+        let init = Self::state_init_for(req, ctx, session_handle).await;
         // A header-ticket session is held open by this node's entry alone: it
         // has no stored browser session, so the orphan sweep would end it
         // while it is still serving. Its lifetime is this node's, and it
@@ -242,12 +242,12 @@ impl SessionStore {
             ));
         }
 
-        let (session_handle, session_handle_rx) = HttpSessionHandle::new();
+        let (session_handle, session_handle_rx) = AbortSessionHandle::new();
         let server_handle = State::adopt_user_session(
             &ctx.services().state,
             id,
             PROTOCOL_NAME,
-            Self::state_init_for(req, session_handle).await?,
+            Self::state_init_for(req, ctx, session_handle).await,
         )
         .await;
         self.install_entry(req, ctx, id, server_handle.clone(), session_handle_rx)?;
@@ -256,13 +256,13 @@ impl SessionStore {
 
     async fn state_init_for(
         req: &Request,
-        session_handle: HttpSessionHandle,
-    ) -> poem::Result<UserSessionStateInit> {
-        let remote_address = <&RemoteAddr>::from_request_without_body(req).await?;
-        Ok(UserSessionStateInit {
-            remote_address: remote_address.0.as_socket_addr().copied(),
+        ctx: &UnauthenticatedRequestContext,
+        session_handle: AbortSessionHandle,
+    ) -> UserSessionStateInit {
+        UserSessionStateInit {
+            remote_address: get_client_socket_addr(req, ctx.services()).await,
             handle: Box::new(session_handle),
-        })
+        }
     }
 
     fn install_entry(
@@ -271,7 +271,7 @@ impl SessionStore {
         ctx: &UnauthenticatedRequestContext,
         id: UserSessionId,
         server_handle: Arc<Mutex<WarpgateServerHandle>>,
-        session_handle_rx: mpsc::UnboundedReceiver<SessionHandleCommand>,
+        session_handle_rx: mpsc::UnboundedReceiver<()>,
     ) -> poem::Result<()> {
         let ticket_key = req
             .extensions()
@@ -296,31 +296,26 @@ impl SessionStore {
         let Some(this) = self.this.upgrade() else {
             return Err(anyhow::anyhow!("Invalid session state").into());
         };
-        self.spawn_close_listener(this, ctx.services().db.clone(), id, session_handle_rx);
+        Self::spawn_close_listener(this, ctx.services().db.clone(), id, session_handle_rx);
         Ok(())
     }
 
     fn spawn_close_listener(
-        &self,
         this: Arc<Mutex<Self>>,
         db: DatabaseConnection,
         id: UserSessionId,
-        mut session_handle_rx: mpsc::UnboundedReceiver<SessionHandleCommand>,
+        mut session_handle_rx: mpsc::UnboundedReceiver<()>,
     ) {
         tokio::spawn(async move {
-            while let Some(command) = session_handle_rx.recv().await {
-                match command {
-                    SessionHandleCommand::Close => {
-                        // A cluster-wide logout, not just a local detach: the
-                        // stored browser sessions are what keep the login
-                        // valid on every node.
-                        if let Err(error) = UserSession::revoke(&db, id).await {
-                            error!(%id, %error, "Could not revoke the closed HTTP session");
-                        }
-                        info!(%id, "Removed HTTP session");
-                        this.lock().await.remove_session_by_id(id);
-                    }
+            while session_handle_rx.recv().await.is_some() {
+                // A cluster-wide logout, not just a local detach: the
+                // stored browser sessions are what keep the login
+                // valid on every node.
+                if let Err(error) = warpgate_core::user_sessions::revoke(&db, id).await {
+                    error!(%id, %error, "Could not revoke the closed HTTP session");
                 }
+                info!(%id, "Removed HTTP session");
+                this.lock().await.remove_session_by_id(id);
             }
         });
     }

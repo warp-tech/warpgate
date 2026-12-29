@@ -167,7 +167,7 @@ impl Keyring {
             match key.decrypt(value) {
                 // A fingerprint is only 32 bits, so another key can collide on it;
                 // the GCM tag is what actually identifies the right key.
-                Err(EncryptionError::Corrupt) => continue,
+                Err(EncryptionError::Corrupt) => {}
                 result => return result,
             }
         }
@@ -334,20 +334,9 @@ mod tests {
     }
 
     #[test]
-    fn round_trips() {
-        let k = key(1);
-        let encrypted = {
-            let key: &MasterKey = &k;
-            key.encrypt("hunter2")
-        }
-        .unwrap();
-        assert_eq!(k.decrypt(&encrypted).unwrap(), "hunter2");
-    }
-
-    #[test]
     fn round_trips_empty_and_unicode() {
         let k = key(1);
-        for plaintext in ["", "пароль", "a\0b"] {
+        for plaintext in ["hunter2", "", "пароль", "a\0b"] {
             let encrypted = {
                 let key: &MasterKey = &k;
                 key.encrypt(plaintext)

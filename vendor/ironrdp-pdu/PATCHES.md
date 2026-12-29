@@ -1,17 +1,18 @@
-Fork of `ironrdp-pdu` 0.9.0.
+Fork of `ironrdp-pdu` 0.12.0.
 
-## Permissive Client Core Data `keyboardType`
+## xrdp license key
 
-Backport of upstream [PR #1689][1] (merged as `c74e7c5c`, unreleased as of 0.9.0), with
-the path of `src/rdp/capability_sets/input.rs` adjusted to 0.9.0's layout. 0.9.0 decodes
-`keyboardType` as a closed enum of 1–7, so a client sending 8 (Korean) or Windows' `0x51`
-(generic HID keyboard) fails the whole Client Core Data parse and is dropped before the
-connection starts (warpgate#2757). `KeyboardType` is now a `u32` newtype with named
-constants, so `KeyboardType::IbmEnhanced` becomes `KeyboardType::IBM_ENHANCED`.
+xrdp sends a fixed license request whose certificate declares a 512-bit RSA key with a
+511-bit modulus. Upstream refuses a modulus with fewer than 512 significant bits, so every
+connection to such a target fails with "RSA public key modulus is shorter than 512 bits".
+`warpgate.patch` is the `src/crypto/rsa.rs` change of Devolutions/IronRDP#2910: the minimum
+applies to the width of the modulus (64 bytes), and the modulus has to be larger than the
+message it encrypts.
 
-`Cargo.toml` is the published one plus the vendored-code lint override. `warpgate.patch`
-is the full source difference from 0.9.0.
+Covered by `tests/test_rdp_web.py`, whose target is xrdp. Drop the fork once a release
+carries the fix.
 
-Drop this fork once an `ironrdp-pdu` release (0.10+) carries #1689.
-
-[1]: https://github.com/Devolutions/IronRDP/pull/1689
+`Cargo.toml` is the published one plus `warnings = { level = "allow", priority = 1 }`
+under `[lints.rust]`, so this vendored path dependency's warnings don't surface in
+Warpgate's builds. That is not in `warpgate.patch` (which is source-only); re-apply it by
+hand on re-vendor.

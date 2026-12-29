@@ -1,52 +1,21 @@
-from pathlib import Path
 import subprocess
 from uuid import uuid4
 
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager, WarpgateProcess
-from .util import wait_port
 
 
 class Test:
     def test_bad_target(
         self,
         processes: ProcessManager,
-        wg_c_ed25519_pubkey: Path,
+        timeout,
         shared_wg: WarpgateProcess,
     ):
-        ssh_port = processes.start_ssh_server(
-            trusted_keys=[wg_c_ed25519_pubkey.read_text()]
-        )
-
-        wait_port(ssh_port)
-
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            role = api.create_role(
-                sdk.RoleDataRequest(name=f"role-{uuid4()}"),
-            )
             user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
             api.create_password_credential(user.id, sdk.NewPasswordCredential(password="123"))
-            api.add_user_role(user.id, role.id)
-            ssh_target = api.create_target(sdk.TargetDataRequest(
-                name=f"ssh-{uuid4()}",
-                require_approval=False,
-                ticket_requests_disabled=False,
-                ticket_require_approval=False,
-                options=sdk.TargetOptions(
-                    sdk.TargetOptionsTargetSSHOptions(
-                        kind="Ssh",
-                        allow_insecure_algos=False,
-                        host="localhost",
-                        port=ssh_port,
-                        username="root",
-                        auth=sdk.SSHTargetAuth(
-                            sdk.SSHTargetAuthSshTargetPublicKeyAuth(kind="PublicKey")
-                        ),
-                    )
-                ),
-            ))
-            api.add_target_role(ssh_target.id, role.id)
 
         ssh_client = processes.start_ssh_client(
             "-t",
@@ -62,5 +31,6 @@ class Test:
             stderr=subprocess.PIPE,
             password="123",
         )
-        assert ssh_client.returncode != 0
-        assert b"Permission denied" in ssh_client.stderr.read()
+        stderr = ssh_client.communicate(timeout=timeout)[1]
+        assert ssh_client.returncode == 255, stderr
+        assert b"Permission denied" in stderr

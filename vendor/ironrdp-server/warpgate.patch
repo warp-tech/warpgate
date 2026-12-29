@@ -1,35 +1,159 @@
-diff -ru ironrdp-server-0.13.0/src/encoder/mod.rs base/src/encoder/mod.rs
---- ironrdp-server-0.13.0/src/encoder/mod.rs	2026-09-18 20:36:51.130844525 +0200
-+++ base/src/encoder/mod.rs	2026-09-18 20:37:30.867676648 +0200
-@@ -569,12 +569,12 @@
-         let len = loop {
-             match self
-                 .remotefx
--                .encode(bitmap, buffer.as_mut_slice(), self.desktop_size.take())
-+                .encode(bitmap, buffer.as_mut_slice(), self.desktop_size)
-             {
-                 Err(e) => match e.kind() {
-                     ironrdp_core::EncodeErrorKind::NotEnoughBytes { .. } => {
-                         buffer.resize(buffer.len() * 2, 0);
--                        debug!("encoder buffer resized to: {}", buffer.len() * 2);
-+                        debug!("encoder buffer resized to: {}", buffer.len());
-                     }
-                     _ => Err(e).context("RemoteFX encode error")?,
-                 },
-@@ -582,7 +582,15 @@
-             }
-         };
+diff -ru a/src/builder.rs b/src/builder.rs
+--- a/src/builder.rs	2026-12-28 12:11:02.912610256 +0100
++++ b/src/builder.rs	2026-12-28 12:11:02.921264453 +0100
+@@ -15,7 +15,7 @@
+ use super::handler::{KeyboardEvent, MouseEvent, RdpServerInputHandler};
+ use super::server::{
+     ConnectionBinder, ConnectionHandler, ConnectionPolicy, CredentialValidator, DynamicChannelFactory, RdpServer,
+-    RdpServerOptions, RdpServerSecurity, StaticChannelFactory,
++    RdpServerOptions, RdpServerSecurity, StaticChannelFactory, TlsConfigSelector,
+ };
+ use crate::error::ServerResult;
+ #[cfg(feature = "usb")]
+@@ -117,6 +117,15 @@
+             },
+         }
+     }
++
++    pub fn with_tls_config_per_client(self, select: TlsConfigSelector) -> RdpServerBuilder<WantsHandler> {
++        RdpServerBuilder {
++            state: WantsHandler {
++                addr: self.state.addr,
++                security: RdpServerSecurity::TlsPerClient(select),
++            },
++        }
++    }
  
--        set_surface(bitmap, self.codec_id, &buffer[..len])
-+        let fragmenter = set_surface(bitmap, self.codec_id, &buffer[..len])?;
-+        // The RFX header blocks ride the first message only, and `desktop_size` being `Some`
-+        // is what emits them. It may only be cleared once a message carrying them is built:
-+        // an encode that overruns `buffer` (any tile-padded rect that compresses larger than
-+        // its raw size) is retried, and a retry that no longer sees them leaves the stream
-+        // without a header it can never send again — every later frame is then rejected by
-+        // the client for the life of the connection.
-+        self.desktop_size = None;
-+        Ok(fragmenter)
+     pub fn with_hybrid(self, acceptor: impl Into<TlsAcceptor>, pub_key: Vec<u8>) -> RdpServerBuilder<WantsHandler> {
+         RdpServerBuilder {
+diff -ru a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs	2026-12-28 12:11:02.908946136 +0100
++++ b/src/lib.rs	2026-12-28 12:11:02.918474582 +0100
+@@ -72,7 +72,7 @@
+     CredentialValidator, Credentials, DEFAULT_REDRAW_INTERVAL, DynamicChannelFactory, ErrorInfoDisconnectHandle,
+     ExactMatchCredentialValidator, IncomingConnection, NextConnection, PendingSession, PostConnectionAction, RdpServer,
+     RdpServerHandle, RdpServerOptions, RdpServerSecurity, ServerEvent, ServerEventSender, ServerRedirectionHandle,
+-    SessionOutcome, StaticChannelFactory, TransportTls, WindowingOrders, WindowingOrdersStatus,
++    SessionOutcome, StaticChannelFactory, TlsConfigSelector, TransportTls, WindowingOrders, WindowingOrdersStatus,
+     pick_remotefx_entropy_coder,
+ };
+ #[cfg(feature = "__test")]
+diff -ru a/src/server.rs b/src/server.rs
+--- a/src/server.rs	2026-12-28 12:11:02.909823926 +0100
++++ b/src/server.rs	2026-12-28 12:11:02.919289331 +0100
+@@ -60,7 +60,7 @@
+ use tokio::net::{TcpSocket, TcpStream};
+ use tokio::sync::{Mutex, mpsc, oneshot};
+ use tokio::task;
+-use tokio_rustls::TlsAcceptor;
++use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
+ use tracing::{debug, error, info, trace, warn};
+ 
+ use crate::autodetect::AutoDetectHandles;
+@@ -1190,10 +1190,22 @@
+     .find_map(|(codec, _)| pick(codec))
+ }
+ 
++/// Picks the TLS config for a client from its ClientHello. An error refuses the client.
++pub type TlsConfigSelector = Arc<
++    dyn for<'a> Fn(&tokio_rustls::rustls::server::ClientHello<'a>) -> std::pin::Pin<
++            Box<dyn Future<Output = std::io::Result<Arc<tokio_rustls::rustls::ServerConfig>>> + Send>,
++        >
++        + Send
++        + Sync,
++>;
++
+ #[derive(Clone)]
+ pub enum RdpServerSecurity {
+     None,
+     Tls(TlsAcceptor),
++    /// [`Tls`](Self::Tls) with the config picked per client. Has no single
++    /// certificate to reuse, so UDP multitransport is not offered.
++    TlsPerClient(TlsConfigSelector),
+     /// Used for both hybrid + hybrid-ex.
+     Hybrid((TlsAcceptor, Vec<u8>)),
+ }
+@@ -1202,7 +1214,7 @@
+     pub fn flag(&self) -> nego::SecurityProtocol {
+         match self {
+             RdpServerSecurity::None => nego::SecurityProtocol::empty(),
+-            RdpServerSecurity::Tls(_) => nego::SecurityProtocol::SSL,
++            RdpServerSecurity::Tls(_) | RdpServerSecurity::TlsPerClient(_) => nego::SecurityProtocol::SSL,
+             RdpServerSecurity::Hybrid(_) => nego::SecurityProtocol::HYBRID | nego::SecurityProtocol::HYBRID_EX,
+         }
+     }
+@@ -1216,7 +1228,7 @@
+     /// anyway (Enhanced Security only).
+     fn tls_acceptor(&self) -> Option<&TlsAcceptor> {
+         match self {
+-            RdpServerSecurity::None => None,
++            RdpServerSecurity::None | RdpServerSecurity::TlsPerClient(_) => None,
+             RdpServerSecurity::Tls(acceptor) | RdpServerSecurity::Hybrid((acceptor, _)) => Some(acceptor),
+         }
+     }
+@@ -2414,12 +2426,24 @@
+                     // which is empty only for `None`, and `accept_begin` yields
+                     // `ShouldUpgrade` only when the negotiated flags are non-empty
+                     // -- `None` always yields `Continue` instead (the arm below).
+-                    let tls_acceptor = match security {
+-                        RdpServerSecurity::Tls(acceptor) => acceptor,
+-                        RdpServerSecurity::Hybrid((acceptor, _)) => acceptor,
++                    let accept = match security {
++                        RdpServerSecurity::Tls(acceptor) | RdpServerSecurity::Hybrid((acceptor, _)) => {
++                            acceptor.accept(stream).await
++                        }
++                        RdpServerSecurity::TlsPerClient(select) => {
++                            match LazyConfigAcceptor::new(tokio_rustls::rustls::server::Acceptor::default(), stream)
++                                .await
++                            {
++                                Ok(start) => {
++                                    let config = select(&start.client_hello());
++                                    match config.await { Ok(config) => start.into_stream(config).await, Err(e) => Err(e) }
++                                }
++                                Err(e) => Err(e),
++                            }
++                        }
+                         RdpServerSecurity::None => unreachable!(),
+                     };
+-                    let accept = match tls_acceptor.accept(stream).await {
++                    let accept = match accept {
+                         Ok(accept) => accept,
+                         Err(e) => {
+                             warn!("Failed to TLS accept: {}", e);
+@@ -2729,6 +2753,18 @@
      }
  }
+ 
++/// CredSSP is accepted without a Kerberos config, so no KDC request is made
++struct NoNetworkClient;
++
++impl ironrdp_async::NetworkClient for NoNetworkClient {
++    async fn send(
++        &mut self,
++        _request: &ironrdp_connector::sspi::generator::NetworkRequest,
++    ) -> ironrdp_connector::ConnectorResult<Vec<u8>> {
++        Err(ironrdp_connector::general_err!("no KDC is configured"))
++    }
++}
++
+ /// Advance a stream that is now past the security upgrade: mark the acceptor
+ /// accordingly and, under [`RdpServerSecurity::Hybrid`], run the CredSSP
+ /// exchange.
+@@ -2762,7 +2798,7 @@
+         let result = ironrdp_acceptor::accept_credssp_with(
+             framed,
+             acceptor,
+-            &mut ironrdp_tokio::reqwest::ReqwestNetworkClient::new(),
++            &mut NoNetworkClient,
+             client_name.into(),
+             pub_key.clone(),
+             None,
+@@ -3352,7 +3388,7 @@
+         self.connection_binder.is_none()
+             && matches!(
+                 &self.opts.security,
+-                RdpServerSecurity::Tls(_) | RdpServerSecurity::Hybrid(_)
++                RdpServerSecurity::Tls(_) | RdpServerSecurity::TlsPerClient(_) | RdpServerSecurity::Hybrid(_)
+             )
+     }
  

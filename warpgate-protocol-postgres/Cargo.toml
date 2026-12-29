@@ -1,6 +1,6 @@
 [package]
 name = "warpgate-protocol-postgres"
-version = "0.30.0"
+version = "0.32.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -19,12 +19,10 @@ rsasl = { version = "2.3", default-features = false, features = [
     "config_builder",
     "scram-sha-2",
     "std",
-    "plain",
     "provider",
 ] }
 rustls.workspace = true
 rustls-native-certs = { version = "0.8", default-features = false }
-socket2 = { version = "0.6", features = ["all"], default-features = false }
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true

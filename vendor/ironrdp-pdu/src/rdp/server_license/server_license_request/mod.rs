@@ -3,22 +3,23 @@ pub mod cert;
 #[cfg(test)]
 mod tests;
 
+use core::fmt;
+
 use cert::{CertificateType, ProprietaryCertificate, X509CertificateChain};
 use ironrdp_core::{
-    Decode, DecodeResult, Encode, EncodeResult, ReadCursor, WriteCursor, cast_length, ensure_fixed_part_size,
-    ensure_size, invalid_field_err,
+    Decode, DecodeOwned as _, DecodeResult, Encode, EncodeResult, ReadCursor, WriteCursor, cast_length,
+    ensure_fixed_part_size, ensure_size, invalid_field_err,
 };
+use ironrdp_str::prefixed::CbU32StringNullIncluded;
 
 use super::{
     BLOB_LENGTH_SIZE, BLOB_TYPE_SIZE, BlobHeader, BlobType, KEY_EXCHANGE_ALGORITHM_RSA, LicenseHeader, PreambleType,
-    RANDOM_NUMBER_SIZE, ServerLicenseError, UTF8_NULL_TERMINATOR_SIZE, UTF16_NULL_TERMINATOR_SIZE,
+    RANDOM_NUMBER_SIZE, ServerLicenseError, UTF8_NULL_TERMINATOR_SIZE, Withheld,
 };
-use crate::utils;
 
 const CERT_VERSION_FIELD_SIZE: usize = 4;
 const KEY_EXCHANGE_FIELD_SIZE: usize = 4;
 const SCOPE_ARRAY_SIZE_FIELD_SIZE: usize = 4;
-const PRODUCT_INFO_STATIC_FIELDS_SIZE: usize = 12;
 const CERT_CHAIN_VERSION_MASK: u32 = 0x7FFF_FFFF;
 const CERT_CHAIN_ISSUED_MASK: u32 = 0x8000_0000;
 const MAX_SCOPE_COUNT: u32 = 256;
@@ -30,10 +31,11 @@ const RSA_EXCHANGE_ALGORITHM: u32 = 1;
 /// [2.2.2.1] Server License Request (SERVER_LICENSE_REQUEST)
 ///
 /// [2.2.2.1]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpele/e17772e9-9642-4bb6-a2bc-82875dd6da7c
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct ServerLicenseRequest {
     pub license_header: LicenseHeader,
+    /// INVARIANT: `Debug` output withholds this field.
     pub server_random: Vec<u8>,
     pub product_info: ProductInfo,
     pub server_certificate: Option<ServerCertificate>,
@@ -61,7 +63,7 @@ impl ServerLicenseRequest {
             cert.encode(dst)?;
         }
 
-        dst.write_u32(cast_length!("listLen", self.scope_list.len())?);
+        dst.write_u32(cast_length!("listLen", self.scope_list.len(), in: dst)?);
 
         for scope in self.scope_list.iter() {
             scope.encode(dst)?;
@@ -72,7 +74,7 @@ impl ServerLicenseRequest {
 
     pub fn decode(license_header: LicenseHeader, src: &mut ReadCursor<'_>) -> DecodeResult<Self> {
         if license_header.preamble_message_type != PreambleType::LicenseRequest {
-            return Err(invalid_field_err!("preambleMessageType", "unexpected preamble type"));
+            return Err(invalid_field_err!("preambleMessageType", "unexpected preamble type", in: src));
         }
 
         ensure_size!(in: src, size: RANDOM_NUMBER_SIZE);
@@ -82,18 +84,18 @@ impl ServerLicenseRequest {
 
         let key_exchange_algorithm_blob = BlobHeader::decode(src)?;
         if key_exchange_algorithm_blob.blob_type != BlobType::KEY_EXCHANGE_ALGORITHM {
-            return Err(invalid_field_err!("blobType", "invalid blob type"));
+            return Err(invalid_field_err!("blobType", "invalid blob type", in: src));
         }
 
         ensure_size!(in: src, size: 4);
         let key_exchange_algorithm = src.read_u32();
         if key_exchange_algorithm != RSA_EXCHANGE_ALGORITHM {
-            return Err(invalid_field_err!("keyAlgo", "invalid key exchange algorithm"));
+            return Err(invalid_field_err!("keyAlgo", "invalid key exchange algorithm", in: src));
         }
 
         let cert_blob = BlobHeader::decode(src)?;
         if cert_blob.blob_type != BlobType::CERTIFICATE {
-            return Err(invalid_field_err!("blobType", "invalid blob type"));
+            return Err(invalid_field_err!("blobType", "invalid blob type", in: src));
         }
 
         // The terminal server can choose not to send the certificate by setting the wblobLen field in the Licensing Binary BLOB structure to 0
@@ -106,7 +108,7 @@ impl ServerLicenseRequest {
         ensure_size!(in: src, size: 4);
         let scope_count = src.read_u32();
         if scope_count > MAX_SCOPE_COUNT {
-            return Err(invalid_field_err!("scopeCount", "invalid scope count"));
+            return Err(invalid_field_err!("scopeCount", "invalid scope count", in: src));
         }
 
         let mut scope_list = Vec::with_capacity(
@@ -183,10 +185,10 @@ impl<'de> Decode<'de> for Scope {
     fn decode(src: &mut ReadCursor<'de>) -> DecodeResult<Self> {
         let blob_header = BlobHeader::decode(src)?;
         if blob_header.blob_type != BlobType::SCOPE {
-            return Err(invalid_field_err!("blobType", "invalid blob type"));
+            return Err(invalid_field_err!("blobType", "invalid blob type", in: src));
         }
         if blob_header.length < UTF8_NULL_TERMINATOR_SIZE {
-            return Err(invalid_field_err!("blobLen", "blob too small"));
+            return Err(invalid_field_err!("blobLen", "blob too small", in: src));
         }
         ensure_size!(in: src, size: blob_header.length);
         let mut blob_data = src.read_slice(blob_header.length).to_vec();
@@ -195,7 +197,7 @@ impl<'de> Decode<'de> for Scope {
         if let Ok(data) = core::str::from_utf8(&blob_data) {
             Ok(Self(String::from(data)))
         } else {
-            Err(invalid_field_err!("scope", "scope is not utf8"))
+            Err(invalid_field_err!("scope", "scope is not utf8", in: src))
         }
     }
 }
@@ -216,18 +218,22 @@ impl ServerCertificate {
     const FIXED_PART_SIZE: usize = CERT_VERSION_FIELD_SIZE;
 
     pub fn get_public_key(&self) -> Result<Vec<u8>, ServerLicenseError> {
+        use pkcs1::der::Encode as _;
         use x509_cert::der::Decode as _;
 
         match &self.certificate {
             CertificateType::Proprietary(certificate) => {
-                let public_exponent = certificate.public_key.public_exponent.to_le_bytes();
+                // RDP pads the little-endian modulus with eight zeros; DER integers are big-endian.
+                let key = &certificate.public_key;
+                let modulus: Vec<_> = key.unpadded_modulus()?.iter().rev().copied().collect();
+                let public_exponent = key.public_exponent.to_be_bytes();
 
                 let rsa_public_key = pkcs1::RsaPublicKey {
-                    modulus: pkcs1::UintRef::new(&certificate.public_key.modulus)?,
+                    modulus: pkcs1::UintRef::new(&modulus)?,
                     public_exponent: pkcs1::UintRef::new(&public_exponent)?,
                 };
 
-                let public_key = pkcs1::der::Encode::to_der(&rsa_public_key)?;
+                let public_key = rsa_public_key.to_der()?;
 
                 Ok(public_key)
             }
@@ -245,8 +251,8 @@ impl ServerCertificate {
                 })?;
 
                 let public_key = cert
-                    .tbs_certificate
-                    .subject_public_key_info
+                    .tbs_certificate()
+                    .subject_public_key_info()
                     .subject_public_key
                     .raw_bytes()
                     .to_owned();
@@ -306,7 +312,7 @@ impl<'de> Decode<'de> for ServerCertificate {
         let certificate = match cert_version & CERT_CHAIN_VERSION_MASK {
             1 => CertificateType::Proprietary(ProprietaryCertificate::decode(src)?),
             2 => CertificateType::X509(X509CertificateChain::decode(src)?),
-            _ => return Err(invalid_field_err!("certVersion", "invalid certificate version")),
+            _ => return Err(invalid_field_err!("certVersion", "invalid certificate version", in: src)),
         };
 
         Ok(Self {
@@ -320,14 +326,14 @@ impl<'de> Decode<'de> for ServerCertificate {
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct ProductInfo {
     pub version: u32,
-    pub company_name: String,
-    pub product_id: String,
+    pub company_name: CbU32StringNullIncluded,
+    pub product_id: CbU32StringNullIncluded,
 }
 
 impl ProductInfo {
     const NAME: &'static str = "ProductInfo";
 
-    const FIXED_PART_SIZE: usize = PRODUCT_INFO_STATIC_FIELDS_SIZE;
+    const FIXED_PART_SIZE: usize = 4 /* dwVersion */;
 }
 
 impl Encode for ProductInfo {
@@ -336,17 +342,8 @@ impl Encode for ProductInfo {
 
         dst.write_u32(self.version);
 
-        let mut company_name = utils::to_utf16_bytes(&self.company_name);
-        company_name.resize(company_name.len() + 2, 0);
-
-        dst.write_u32(cast_length!("companyLen", company_name.len())?);
-        dst.write_slice(&company_name);
-
-        let mut product_id = utils::to_utf16_bytes(&self.product_id);
-        product_id.resize(product_id.len() + 2, 0);
-
-        dst.write_u32(cast_length!("produceLen", product_id.len())?);
-        dst.write_slice(&product_id);
+        self.company_name.encode(dst)?;
+        self.product_id.encode(dst)?;
 
         Ok(())
     }
@@ -356,14 +353,7 @@ impl Encode for ProductInfo {
     }
 
     fn size(&self) -> usize {
-        let company_name_utf_16 = utils::to_utf16_bytes(&self.company_name);
-        let product_id_utf_16 = utils::to_utf16_bytes(&self.product_id);
-
-        Self::FIXED_PART_SIZE
-            + company_name_utf_16.len()
-            + UTF16_NULL_TERMINATOR_SIZE
-            + product_id_utf_16.len()
-            + UTF16_NULL_TERMINATOR_SIZE
+        Self::FIXED_PART_SIZE + self.company_name.size() + self.product_id.size()
     }
 }
 
@@ -373,31 +363,38 @@ impl<'de> Decode<'de> for ProductInfo {
 
         let version = src.read_u32();
 
-        let company_name_len = cast_length!("companyLen", src.read_u32())?;
+        ensure_size!(in: src, size: 4);
+        let company_name_len = cast_length!("companyLen", src.peek_u32(), in: src)?;
         if !(2..=MAX_COMPANY_NAME_LEN).contains(&company_name_len) {
-            return Err(invalid_field_err!("companyLen", "invalid company name length"));
+            return Err(invalid_field_err!("companyLen", "invalid company name length", in: src));
         }
 
-        ensure_size!(in: src, size: company_name_len);
-        let mut company_name = src.read_slice(company_name_len).to_vec();
-        company_name.resize(company_name_len - 2, 0);
-        let company_name = utils::from_utf16_bytes(company_name.as_slice());
+        let company_name = CbU32StringNullIncluded::decode_owned(src)?;
 
         ensure_size!(in: src, size: 4);
-        let product_id_len = cast_length!("productIdLen", src.read_u32())?;
+        let product_id_len = cast_length!("productIdLen", src.peek_u32(), in: src)?;
         if !(2..=MAX_PRODUCT_ID_LEN).contains(&product_id_len) {
-            return Err(invalid_field_err!("productIdLen", "invalid produce ID length"));
+            return Err(invalid_field_err!("productIdLen", "invalid product ID length", in: src));
         }
 
-        ensure_size!(in: src, size: product_id_len);
-        let mut product_id = src.read_slice(product_id_len).to_vec();
-        product_id.resize(product_id_len - 2, 0);
-        let product_id = utils::from_utf16_bytes(product_id.as_slice());
+        let product_id = CbU32StringNullIncluded::decode_owned(src)?;
 
         Ok(Self {
             version,
             company_name,
             product_id,
         })
+    }
+}
+
+impl fmt::Debug for ServerLicenseRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerLicenseRequest")
+            .field("license_header", &self.license_header)
+            .field("server_random", &Withheld(&self.server_random))
+            .field("product_info", &self.product_info)
+            .field("server_certificate", &self.server_certificate)
+            .field("scope_list", &self.scope_list)
+            .finish()
     }
 }

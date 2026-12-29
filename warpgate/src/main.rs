@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 mod commands;
 mod config;
 mod listener_supervisor;
@@ -95,6 +96,10 @@ pub(crate) struct UnattendedSetupArgs {
     #[clap(long)]
     pub(crate) rdp_port: Option<u16>,
 
+    /// Enable SOCKS and set port
+    #[clap(long)]
+    pub(crate) socks_port: Option<u16>,
+
     /// Enable session recording
     #[clap(long)]
     pub(crate) record_sessions: bool,
@@ -152,6 +157,11 @@ pub(crate) enum Commands {
     },
     /// Perform basic config checks
     Check,
+    /// Validate, plan and apply resource files, or print their schema
+    Config {
+        #[clap(subcommand)]
+        command: crate::commands::config::ConfigCommand,
+    },
     /// Create a new user
     CreateUser {
         #[clap(action=ArgAction::Set)]
@@ -197,7 +207,12 @@ async fn _main() -> Result<()> {
     #[cfg(debug_assertions)]
     let _ = dotenv::dotenv();
 
-    init_logging(load_config(&params, false).ok().as_ref(), &cli).await?;
+    // Resource files are checked on their own, without any Warpgate config
+    let config = match cli.command {
+        Commands::Config { .. } => None,
+        _ => load_config(&params, false).ok(),
+    };
+    init_logging(config.as_ref(), &cli).await?;
 
     #[allow(clippy::unwrap_used)]
     rustls::crypto::aws_lc_rs::default_provider()
@@ -213,6 +228,7 @@ async fn _main() -> Result<()> {
             crate::commands::run::command(&params, *enable_admin_token).await
         }
         Commands::Check => crate::commands::check::command(&params).await,
+        Commands::Config { command } => crate::commands::config::command(command, &params).await,
         Commands::CreateUser {
             username,
             password: explicit_password,
@@ -240,9 +256,16 @@ async fn _main() -> Result<()> {
             .await
             .map(|_| ())
         }
-        Commands::Setup(args) => crate::commands::setup::command(&params, args, None).await,
+        Commands::Setup(args) => {
+            Box::pin(crate::commands::setup::command(&params, args, None)).await
+        }
         Commands::UnattendedSetup(args) => {
-            crate::commands::setup::command(&params, &args.common, Some(args)).await
+            Box::pin(crate::commands::setup::command(
+                &params,
+                &args.common,
+                Some(args),
+            ))
+            .await
         }
         Commands::InternalInstallFiles {
             substitute_env,

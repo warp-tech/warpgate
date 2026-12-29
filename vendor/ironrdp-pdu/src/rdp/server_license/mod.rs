@@ -9,6 +9,7 @@ use ironrdp_core::{
 use md5::Digest as _;
 use num_derive::FromPrimitive;
 use num_traits::FromPrimitive as _;
+use sha1::Digest as _;
 
 use crate::PduError;
 use crate::rdp::headers::{BASIC_SECURITY_HEADER_SIZE, BasicSecurityHeader, BasicSecurityHeaderFlags};
@@ -24,6 +25,21 @@ mod licensing_error_message;
 mod server_license_request;
 mod server_platform_challenge;
 mod server_upgrade_license;
+
+/// Bytes that stay out of `Debug` output, shown as their length only.
+///
+/// Keying material, encrypted blobs, the license itself and the user and machine names stay out so that a log at any
+/// level can be handed over.
+/// The server certificate's chain, modulus and signature are public, but a derived `Debug` would print their
+/// kilobytes as a decimal list and bury the rest of the exchange; their lengths, which tell the key size and the
+/// chain's shape, stay.
+pub(crate) struct Withheld<'a>(pub(crate) &'a [u8]);
+
+impl fmt::Debug for Withheld<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes withheld>", self.0.len())
+    }
+}
 
 pub use self::client_new_license_request::{ClientNewLicenseRequest, PLATFORM_ID};
 pub use self::client_platform_challenge_response::{
@@ -44,17 +60,19 @@ const BLOB_TYPE_SIZE: usize = 2;
 const BLOB_LENGTH_SIZE: usize = 2;
 
 const UTF8_NULL_TERMINATOR_SIZE: usize = 1;
-const UTF16_NULL_TERMINATOR_SIZE: usize = 2;
 
 const KEY_EXCHANGE_ALGORITHM_RSA: u32 = 1;
 
 const MAC_SIZE: usize = 16;
 
-#[derive(Debug, PartialEq, Eq, Clone, Default)]
+#[derive(PartialEq, Eq, Clone, Default)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct LicenseEncryptionData {
+    /// INVARIANT: `Debug` output withholds this field.
     pub premaster_secret: Vec<u8>,
+    /// INVARIANT: `Debug` output withholds this field.
     pub mac_salt_key: Vec<u8>,
+    /// INVARIANT: `Debug` output withholds this field.
     pub license_key: Vec<u8>,
 }
 
@@ -105,23 +123,21 @@ impl<'de> Decode<'de> for LicenseHeader {
         let security_header = BasicSecurityHeader::decode(src)?;
 
         if !security_header.flags.contains(BasicSecurityHeaderFlags::LICENSE_PKT) {
-            return Err(invalid_field_err!(
-                "securityHeaderFlags",
-                "invalid security header flags"
-            ));
+            return Err(invalid_field_err!( "securityHeaderFlags",
+                "invalid security header flags", in: src));
         }
 
         let preamble_message_type = PreambleType::from_u8(src.read_u8())
-            .ok_or_else(|| invalid_field_err!("preambleType", "invalid license type"))?;
+            .ok_or_else(|| invalid_field_err!("preambleType", "invalid license type", in: src))?;
 
         let flags_with_version = src.read_u8();
         let preamble_message_size = src.read_u16();
 
         let preamble_flags = PreambleFlags::from_bits(flags_with_version & !PROTOCOL_VERSION_MASK)
-            .ok_or_else(|| invalid_field_err!("preambleFlags", "Got invalid flags field"))?;
+            .ok_or_else(|| invalid_field_err!("preambleFlags", "Got invalid flags field", in: src))?;
 
         let preamble_version = PreambleVersion::from_u8(flags_with_version & PROTOCOL_VERSION_MASK)
-            .ok_or_else(|| invalid_field_err!("preambleVersion", "Got invalid version in the flags filed"))?;
+            .ok_or_else(|| invalid_field_err!("preambleVersion", "Got invalid version in the flags filed", in: src))?;
 
         Ok(Self {
             security_header,
@@ -408,7 +424,7 @@ impl Encode for BlobHeader {
         ensure_fixed_part_size!(in: dst);
 
         dst.write_u16(self.blob_type.0);
-        dst.write_u16(cast_length!("len", self.length)?);
+        dst.write_u16(cast_length!("len", self.length, in: dst)?);
 
         Ok(())
     }
@@ -427,7 +443,7 @@ impl<'de> Decode<'de> for BlobHeader {
         ensure_fixed_part_size!(in: src);
 
         let blob_type = BlobType(src.read_u16());
-        let length = cast_length!("len", src.read_u16())?;
+        let length = cast_length!("len", src.read_u16(), in: src)?;
 
         Ok(Self { blob_type, length })
     }
@@ -482,10 +498,8 @@ impl<'de> Decode<'de> for LicensePdu {
             PreambleType::NewLicense | PreambleType::UpgradeLicense => {
                 Ok(ServerUpgradeLicense::decode(license_header, src)?.into())
             }
-            PreambleType::LicenseInfo => Err(unsupported_value_err!(
-                "LicensePdu::LicenseInfo",
-                "LicenseInfo is not supported".to_owned()
-            )),
+            PreambleType::LicenseInfo => Err(unsupported_value_err!( "LicensePdu::LicenseInfo",
+                "LicenseInfo is not supported".to_owned(), in: src)),
             PreambleType::NewLicenseRequest => Ok(ClientNewLicenseRequest::decode(license_header, src)?.into()),
             PreambleType::PlatformChallengeResponse => {
                 Ok(ClientPlatformChallengeResponse::decode(license_header, src)?.into())
@@ -572,5 +586,15 @@ impl From<ServerUpgradeLicense> for LicensePdu {
 impl From<LicensingErrorMessage> for LicensePdu {
     fn from(pdu: LicensingErrorMessage) -> Self {
         Self::LicensingErrorMessage(pdu)
+    }
+}
+
+impl fmt::Debug for LicenseEncryptionData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LicenseEncryptionData")
+            .field("premaster_secret", &Withheld(&self.premaster_secret))
+            .field("mac_salt_key", &Withheld(&self.mac_salt_key))
+            .field("license_key", &Withheld(&self.license_key))
+            .finish()
     }
 }

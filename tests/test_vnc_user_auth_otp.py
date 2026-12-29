@@ -114,7 +114,11 @@ class Test:
             # Three incorrect codes must trip the attempt cap and drop the connection.
             for _ in range(3):
                 client.type_text(wrong)
-            with pytest.raises((VncError, OSError)):
+            # Only the peer dropping the connection counts, not a timeout or a
+            # missing resize.
+            with pytest.raises((VncError, ConnectionError)) as dropped:
                 client.wait_for_resize()
+            if isinstance(dropped.value, VncError):
+                assert str(dropped.value) == "connection closed by peer"
         finally:
             client.close()
