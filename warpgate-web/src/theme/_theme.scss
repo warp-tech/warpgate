@@ -367,6 +367,7 @@ code {
 .page-link,
 .dropdown-item,
 .form-check-input {
+    /* biome-ignore lint/style/noDescendingSpecificity: . */
     &:focus-visible {
         @include focus-ring;
         box-shadow: none;
