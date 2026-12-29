@@ -1,11 +1,8 @@
 <script lang="ts">
-    import 'core-js/actual/map/group-by'
-
     import { faArrowRight } from '@fortawesome/free-solid-svg-icons'
     import { Badge, type Color } from '@sveltestrap/sveltestrap'
     import { PlanAction, type PlannedChange } from 'admin/lib/api'
     import { link } from 'common/link'
-    import { naturalCompare } from 'common/sort'
     import Fa from 'svelte-fa'
 
     interface Props {
@@ -15,11 +12,6 @@
     }
 
     let { changes, applied = false }: Props = $props()
-    const sortedChanges = $derived(
-        [...Map.groupBy(changes, change => change.kind).values()].flatMap(
-            group => group.sort((a, b) => naturalCompare(a.name, b.name)),
-        ),
-    )
 
     const ACTIONS: Record<PlanAction, { label: string; color: Color }> = {
         [PlanAction.Create]: { label: 'Create', color: 'success' },
@@ -59,7 +51,7 @@
 </script>
 
 <div class="plan">
-    {#each sortedChanges as change, i (i)}
+    {#each changes as change, i (i)}
         {const action = $derived(ACTIONS[change.action])}
         {const url = $derived(href(change))}
         <div class="change-row">

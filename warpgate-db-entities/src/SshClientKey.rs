@@ -29,7 +29,7 @@ impl ActiveModelBehavior for ActiveModel {}
 
 impl Entity {
     /// All keys for display, with defaults first and labels in natural order.
-    pub async fn list_for_display(db: &DatabaseConnection) -> Result<Vec<Model>, DbErr> {
+    pub async fn list_for_display(db: &impl ConnectionTrait) -> Result<Vec<Model>, DbErr> {
         let mut keys = Self::find().all(db).await?;
         keys.sort_by(|a, b| {
             b.is_default
@@ -39,18 +39,14 @@ impl Entity {
         Ok(keys)
     }
 
-    /// Key offer order for targets when there are no default keys.
+    /// Every key in the order it is offered to a target.
     pub fn find_ordered() -> Select<Self> {
-        Self::find()
-            .order_by_desc(Column::IsDefault)
-            .order_by_asc(Column::Label)
+        Self::find().order_by_asc(Column::Label)
     }
 
-    /// The default-flagged keys, ordered by label — offered to a target that
+    /// The default-flagged keys in offer order — offered to a target that
     /// authenticates without a specific key selected.
     pub fn find_default() -> Select<Self> {
-        Self::find()
-            .filter(Column::IsDefault.eq(true))
-            .order_by_asc(Column::Label)
+        Self::find_ordered().filter(Column::IsDefault.eq(true))
     }
 }

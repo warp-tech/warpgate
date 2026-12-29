@@ -334,7 +334,7 @@ pub fn plan(provider: ProviderId, desired: &[Resource], current: &Current, prune
     changes.sort_by(|a, b| {
         apply_order(a.kind())
             .cmp(&apply_order(b.kind()))
-            .then_with(|| a.name().cmp(b.name()))
+            .then_with(|| natural_cmp(a.name(), b.name()))
     });
     Plan { changes, prune }
 }
@@ -603,17 +603,10 @@ fn collision_reason(owner: Option<ProviderId>) -> String {
 }
 
 pub fn format_plan(plan: &Plan) -> String {
-    let mut changes: Vec<_> = plan.changes.iter().collect();
-    changes.sort_by(|a, b| {
-        apply_order(a.kind())
-            .cmp(&apply_order(b.kind()))
-            .then_with(|| natural_cmp(a.name(), b.name()))
-    });
-
     let mut out = String::new();
     let mut pruned = Vec::new();
     // writing to a String cannot fail
-    for change in changes {
+    for change in &plan.changes {
         let (kind, name) = (change.kind(), change.name());
         match change {
             Change::Create(_) => {
@@ -871,6 +864,20 @@ mod tests {
         );
         assert!(plan.has_pending());
         assert!(!plan.has_errors());
+    }
+
+    #[test]
+    fn orders_names_naturally_within_a_kind() {
+        let desired = [role("role10"), role("Role2"), role("role1")];
+        let plan = plan(GITOPS, &desired, &Current::default(), Prune::Off);
+        assert_eq!(
+            summary(&plan),
+            [
+                "create Role role1",
+                "create Role Role2",
+                "create Role role10"
+            ]
+        );
     }
 
     #[test]
