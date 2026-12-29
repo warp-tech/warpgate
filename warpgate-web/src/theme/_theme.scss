@@ -1,56 +1,70 @@
 @use "sass:map";
 
-@mixin button-variant($background,
+@mixin button-variant(
+    $background,
     $border,
     $color: color-contrast($background),
-    $hover-background: if($color ==$color-contrast-dark,
+    $hover-background: if(
+        $color == $color-contrast-dark,
         shade-color($background, $btn-hover-bg-shade-amount),
-        tint-color($background, $btn-hover-bg-tint-amount)),
-    $hover-border: if($color ==$color-contrast-dark,
+        tint-color($background, $btn-hover-bg-tint-amount)
+    ),
+    $hover-border: if(
+        $color == $color-contrast-dark,
         shade-color($border, $btn-hover-border-shade-amount),
-        tint-color($border, $btn-hover-border-tint-amount)),
+        tint-color($border, $btn-hover-border-tint-amount)
+    ),
     $hover-color: color-contrast($hover-background),
-    $active-background: if($color ==$color-contrast-dark,
+    $active-background: if(
+        $color == $color-contrast-dark,
         shade-color($background, $btn-active-bg-shade-amount),
-        tint-color($background, $btn-active-bg-tint-amount)),
-    $active-border: if($color ==$color-contrast-dark,
+        tint-color($background, $btn-active-bg-tint-amount)
+    ),
+    $active-border: if(
+        $color == $color-contrast-dark,
         shade-color($border, $btn-active-border-shade-amount),
-        tint-color($border, $btn-active-border-tint-amount)),
+        tint-color($border, $btn-active-border-tint-amount)
+    ),
     $active-color: color-contrast($active-background),
     $disabled-background: $background,
     $disabled-border: $border,
     $disabled-color: $btn-disabled-color,
-    $text-color: if($color ==$color-contrast-light,
+    $text-color: if(
+        $color == $color-contrast-light,
         shade-color($background, $btn-color-shade-amount),
-        tint-color($background, $btn-color-tint-amount))) {
-    $real-background: if($color ==$color-contrast-dark,
-            shade-color($background, $btn-bg-shade-amount),
-            tint-color($background, $btn-bg-tint-amount));
-    $real-color: if($color ==$color-contrast-light,
-            shade-color($background, $btn-color-shade-amount),
-            tint-color($background, $btn-color-tint-amount));
+        tint-color($background, $btn-color-tint-amount)
+    )
+) {
+    $real-background: if(
+        $color == $color-contrast-dark,
+        shade-color($background, $btn-bg-shade-amount),
+        tint-color($background, $btn-bg-tint-amount)
+    );
+    $real-color: if(
+        $color == $color-contrast-light,
+        shade-color($background, $btn-color-shade-amount),
+        tint-color($background, $btn-color-tint-amount)
+    );
     --color-rgb: #{to-rgb($real-color)};
     --#{$prefix}btn-color: #{$real-color};
     --#{$prefix}btn-bg: #{$real-background};
     --#{$prefix}btn-border-color: #{if(
- $color ==$color-contrast-dark,
-    shade-color($background, $btn-border-shade-amount),
-    tint-color($background, $btn-border-tint-amount))
-}
-
-;
---#{$prefix}btn-hover-color: #{$hover-color};
---#{$prefix}btn-hover-bg: #{$hover-background};
---#{$prefix}btn-hover-border-color: #{$hover-border};
---#{$prefix}btn-focus-shadow-rgb: #{to-rgb(mix($color, $border, 15%))};
---#{$prefix}btn-active-color: #{$active-color};
---#{$prefix}btn-active-bg: #{$active-background};
---#{$prefix}btn-active-border-color: #{$active-border};
---#{$prefix}btn-active-shadow: #{$btn-active-box-shadow};
---#{$prefix}btn-disabled-color: #{$disabled-color};
---#{$prefix}btn-disabled-bg: #{$real-background};
-text-decoration-line: underline;
-text-decoration-color: rgba(var(--color-rgb), 0.5);
+        $color == $color-contrast-dark,
+        shade-color($background, $btn-border-shade-amount),
+        tint-color($background, $btn-border-tint-amount)
+    )};
+    --#{$prefix}btn-hover-color: #{$hover-color};
+    --#{$prefix}btn-hover-bg: #{$hover-background};
+    --#{$prefix}btn-hover-border-color: #{$hover-border};
+    --#{$prefix}btn-focus-shadow-rgb: #{to-rgb(mix($color, $border, 15%))};
+    --#{$prefix}btn-active-color: #{$active-color};
+    --#{$prefix}btn-active-bg: #{$active-background};
+    --#{$prefix}btn-active-border-color: #{$active-border};
+    --#{$prefix}btn-active-shadow: #{$btn-active-box-shadow};
+    --#{$prefix}btn-disabled-color: #{$disabled-color};
+    --#{$prefix}btn-disabled-bg: #{$real-background};
+    text-decoration-line: underline;
+    text-decoration-color: rgba(var(--color-rgb), 0.5);
 }
 
 // Layout & components
@@ -95,7 +109,8 @@ $form-validation-states: map.remove($form-validation-states, "valid");
 // Utilities
 @import "bootstrap/scss/utilities/api";
 
-$font-family-os: system-ui,
+$font-family-os:
+    system-ui,
     -apple-system,
     "Segoe UI",
     Roboto,
@@ -180,11 +195,11 @@ input:-webkit-autofill:focus {
 }
 
 // Fix placeholder text with floating FormGroup labels
-.form-floating>.form-control::placeholder {
+.form-floating > .form-control::placeholder {
     color: revert;
 }
 
-.form-floating>.form-control:not(:focus)::placeholder {
+.form-floating > .form-control:not(:focus)::placeholder {
     color: transparent;
 }
 
@@ -231,15 +246,20 @@ body {
 @each $theme-color, $value in $theme-colors {
     .text-bg-#{$theme-color} {
         $color: color-contrast($value);
-        $real-background: if($color ==$color-contrast-dark,
-                shade-color($value, $btn-bg-shade-amount),
-                tint-color($value, $btn-bg-tint-amount));
-        $real-color: if($color ==$color-contrast-light,
-                shade-color($value, $btn-color-shade-amount),
-                tint-color($value, $btn-color-tint-amount));
+        $real-background: if(
+            $color == $color-contrast-dark,
+            shade-color($value, $btn-bg-shade-amount),
+            tint-color($value, $btn-bg-tint-amount)
+        );
+        $real-color: if(
+            $color == $color-contrast-light,
+            shade-color($value, $btn-color-shade-amount),
+            tint-color($value, $btn-color-tint-amount)
+        );
 
         color: $real-color if($enable-important-utilities, !important, null);
-        background-color: $real-background if($enable-important-utilities, !important, null);
+        background-color: $real-background
+            if($enable-important-utilities, !important, null);
     }
 }
 
@@ -294,7 +314,6 @@ ul.pagination {
 }
 
 @media (prefers-reduced-motion: reduce) {
-
     // #1271: sveltestrap modals are broken when `prefers-reduced-motion` is on
     .modal.fade {
         opacity: 1 !important;
@@ -386,6 +405,6 @@ code {
     }
 }
 
-.input-group .form-floating+.form-select {
+.input-group .form-floating + .form-select {
     border-width: 1px;
 }
