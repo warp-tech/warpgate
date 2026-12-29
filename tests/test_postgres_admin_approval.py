@@ -52,14 +52,14 @@ class Test:
             entries = [
                 entry.values or {}
                 for entry in api.get_logs(sdk.GetLogsRequest(limit=500))
-                if (entry.values or {}).get("target") == target.name
+                if (entry.values or {}).get("target_name") == target.name
             ]
         events = {e.get("_type") for e in entries}
-        assert "SessionApprovalRequested1" in events
-        assert "SessionApprovalResolved1" in events
+        assert "SessionApprovalRequested2" in events
+        assert "SessionApprovalResolved2" in events
 
         # The resolution records who decided and what they decided.
-        resolved = next(e for e in entries if e.get("_type") == "SessionApprovalResolved1")
+        resolved = next(e for e in entries if e.get("_type") == "SessionApprovalResolved2")
         assert resolved["approved"] == "true"
         assert resolved["resolved_by"]
 
