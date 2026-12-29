@@ -8,9 +8,16 @@
         label: string
         placeholder: string
         addLabel: string
+        pattern?: string
     }
 
-    let { values = $bindable(), label, placeholder, addLabel }: Props = $props()
+    let {
+        values = $bindable(),
+        label,
+        placeholder,
+        addLabel,
+        pattern,
+    }: Props = $props()
 </script>
 
 <div class="mt-3">
@@ -20,6 +27,8 @@
         <div class="d-flex align-items-center mb-2 gap-2">
             <Input
                 {placeholder}
+                {pattern}
+                maxlength={1024}
                 {value}
                 on:input={e => {
                     values[index] = e.target.value
@@ -42,6 +51,7 @@
         class="d-flex align-items-center gap-2"
         color="secondary"
         size="sm"
+        disabled={values.length >= 256}
         on:click={() => (values = [...values, ''])}
     >
         <Fa icon={faPlus} class="me-1" />

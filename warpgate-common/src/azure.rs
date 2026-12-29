@@ -9,8 +9,7 @@ use crate::StoredSecret;
 /// 1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key
 /// credential, so a storage-account key cannot be used to authenticate here.
 /// `ServicePrincipal` is the way to hand Warpgate explicit credentials.
-// Defined here rather than in `warpgate-azure` so that secret backend
-// settings, which live in this crate, can carry it.
+// Defined in this crate because the secret backend settings use it
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Union)]
 #[serde(tag = "mode")]
 #[oai(discriminator_name = "mode", one_of)]
@@ -58,10 +57,8 @@ pub struct ServicePrincipalCredentials {
 pub struct DeveloperToolsCredentials {}
 
 impl AzureCredentials {
-    /// Whether this mode carries a secret Warpgate has to store.
-    ///
-    /// The other three resolve their credential from the environment, so there
-    /// is nothing to redact on the way out or refill on the way back in.
+    /// The secret that Warpgate stores for this mode. The other modes get their
+    /// credentials from the environment
     pub const fn stored_secret(&self) -> Option<&StoredSecret> {
         match self {
             Self::ServicePrincipal(sp) => Some(&sp.client_secret),
@@ -83,9 +80,6 @@ impl AzureCredentials {
 mod tests {
     use super::*;
 
-    /// Only the service principal carries something Warpgate stores. The other
-    /// three resolve from the environment, so there is nothing to encrypt,
-    /// redact or refill.
     #[test]
     fn only_the_service_principal_carries_a_stored_secret() {
         assert!(

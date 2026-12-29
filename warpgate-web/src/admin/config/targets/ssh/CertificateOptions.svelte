@@ -24,28 +24,29 @@
     auth.backend ??= ''
     auth.mount ??= 'ssh'
 
-    // A Key Vault signs with one of its keys; there is no engine or role.
+    // Key Vault signs with a key and has no engine or role
     let keyVault = $derived(
         backends.find(b => b.name === auth.backend)?.backendType ===
             'azurekeyvault',
     )
 
-    // What the chosen backend would sign with: refreshed when the backend
-    // changes, and empty (plain text fields) if it can't be listed.
+    // Every listing is audited and may take many requests. It only starts once a
+    // field has focus
+    let browsing = $state(false)
     let items = $state<BackendItem[]>([])
-    let listError = $state<string>()
+    let listNote = $state<string>()
     $effect(() => {
         const id = backends.find(b => b.name === auth.backend)?.id
         items = []
-        listError = undefined
-        if (!id) {
+        listNote = undefined
+        if (!browsing || !id) {
             return
         }
         let wanted = true
         listUsableItems(id).then(r => {
             if (wanted) {
                 items = r.items
-                listError = r.error
+                listNote = r.note
             }
         })
         return () => {
@@ -53,7 +54,7 @@
         }
     })
 
-    // A role is listed as `mount/sign/role`
+    // Roles are listed as `mount/sign/role`
     let signingRoles = $derived(
         items
             .filter(i => i.kind === 'ssh_role')
@@ -84,6 +85,7 @@
                 <input
                     class="form-control"
                     list="signing-keys"
+                    onfocus={() => (browsing = true)}
                     bind:value={auth.role}
                     required
                 >
@@ -100,6 +102,7 @@
                 <input
                     class="form-control"
                     list="signing-mounts"
+                    onfocus={() => (browsing = true)}
                     bind:value={auth.mount}
                     required
                 >
@@ -115,6 +118,7 @@
                 <input
                     class="form-control"
                     list="signing-roles"
+                    onfocus={() => (browsing = true)}
                     bind:value={auth.role}
                     required
                 >
@@ -127,8 +131,6 @@
         </div>
     {/if}
 </div>
-{#if listError}
-    <div class="form-text text-warning mb-3">
-        Couldn't list keys: {listError}
-    </div>
+{#if listNote}
+    <div class="form-text text-warning mb-3">{listNote}</div>
 {/if}

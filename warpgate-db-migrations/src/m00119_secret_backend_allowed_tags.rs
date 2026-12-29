@@ -1,6 +1,6 @@
-use sea_orm::DbBackend;
 use sea_orm_migration::prelude::*;
 
+use crate::helpers::string_default_value;
 use crate::m00089_secret_backends::secret_backend;
 
 #[derive(DeriveMigrationName)]
@@ -11,17 +11,17 @@ const COLUMN: &str = "allowed_tags";
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        let mut column = ColumnDef::new(Alias::new(COLUMN));
-        column.text().not_null();
-        // MySQL refuses a default on TEXT and fills existing rows with '' anyway.
-        if manager.get_database_backend() != DbBackend::MySql {
-            column.default("");
-        }
+        let backend = manager.get_database_backend();
         manager
             .alter_table(
                 Table::alter()
                     .table(secret_backend::Entity)
-                    .add_column(column)
+                    .add_column(
+                        ColumnDef::new(Alias::new(COLUMN))
+                            .text()
+                            .not_null()
+                            .default(string_default_value(backend, "")),
+                    )
                     .to_owned(),
             )
             .await

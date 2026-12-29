@@ -13,9 +13,9 @@ use serde::Serialize;
 use uuid::Uuid;
 use warpgate_common::secrets::{validate_backend_name, validate_tag_filter};
 use warpgate_common::{
-    AdminPermission, BackendItem, BackendType, Health, ItemVersion, Listing, MaybeSecretRef,
-    SSHTargetAuth, SecretBackendConfig, SecretError, SecretRef, SecretResolver as _, StoredSecret,
-    StoredSecrets, TargetOptions, VaultAuthConfig, WarpgateError,
+    AdminPermission, BackendItem, BackendType, Health, ItemVersion, Listing, SSHTargetAuth,
+    SecretBackendAuth, SecretError, SecretRef, SecretResolver as _, StoredSecret, StoredSecrets,
+    TargetOptions, WarpgateError,
 };
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
 use warpgate_db_entities::{SecretBackend, SshClientKey, SsoProvider, Target};
@@ -31,7 +31,7 @@ pub struct SecretBackendModel {
     pub backend_type: BackendType,
     pub address: String,
     pub namespace: Option<String>,
-    pub auth: VaultAuthConfig,
+    pub auth: SecretBackendAuth,
     pub tls_skip_verify: bool,
     pub allowed_paths: Vec<String>,
     pub allowed_tags: Vec<String>,
@@ -106,17 +106,17 @@ pub struct SecretBackendRequest {
     pub address: String,
     #[oai(validator(min_length = 1, max_length = 255))]
     pub namespace: Option<String>,
-    pub auth: VaultAuthConfig,
+    pub auth: SecretBackendAuth,
     #[oai(default)]
     pub tls_skip_verify: bool,
     /// Path prefixes the backend may be used for, matched on whole segments:
     /// `mount/path` for KV secrets, `mount/sign/role` for SSH certificate
-    /// signing, a secret name for Azure Key Vault. Empty allows any.
+    /// signing, an exact name for Azure Key Vault. Empty allows any.
     #[oai(default, validator(max_items = 256, max_length = 1024))]
     pub allowed_paths: Vec<String>,
-    /// Tags that also admit a secret or key, whatever its name: `key=value`
-    /// for an exact tag, a bare `key` for any value. Azure Key Vault tags, or
-    /// custom metadata of a Vault / OpenBao KV v2 entry. Empty adds none.
+    /// Tags that also allow a secret or key, whatever its name: `key=value` for
+    /// an exact tag, `key` for any value. These are Azure Key Vault tags or the
+    /// custom metadata of a Vault / OpenBao KV v2 entry
     #[oai(default, validator(max_items = 256, max_length = 1024))]
     pub allowed_tags: Vec<String>,
 }
@@ -127,23 +127,17 @@ const NOT_AUTHORISED: &str =
 #[derive(Object)]
 pub struct CheckHealthResponse {
     pub error: Option<String>,
-    /// Set when the server is reachable and accepts the credentials, but they
-    /// may not list its contents
+    /// The server accepts the credentials, but does not let them list its contents
     pub warning: Option<String>,
 }
 
+/// An unsaved backend configuration to preview
 #[derive(Object)]
 pub struct PreviewRequest {
-    /// The saved backend being edited. A login secret the draft leaves blank is
-    /// taken from it, under the same rules as saving
+    /// The saved backend that is being edited. Its login secret is used if the
+    /// draft has none and the address is unchanged
     pub id: Option<Uuid>,
-    /// The configuration as drafted. Omit it to preview the saved backend
-    pub backend: Option<SecretBackendRequest>,
-    /// Filters to try on the saved backend; only used when `backend` is omitted
-    #[oai(validator(max_items = 256, max_length = 1024))]
-    pub allowed_paths: Option<Vec<String>>,
-    #[oai(validator(max_items = 256, max_length = 1024))]
-    pub allowed_tags: Option<Vec<String>>,
+    pub backend: SecretBackendRequest,
 }
 
 #[derive(Object)]
@@ -151,6 +145,8 @@ pub struct ListingResponse {
     pub items: Vec<BackendItem>,
     /// More items exist than are listed
     pub truncated: bool,
+    /// Parts of the backend that Warpgate may not list
+    pub skipped: Vec<String>,
     /// Why the backend could not be listed
     pub error: Option<String>,
 }
@@ -161,11 +157,13 @@ impl From<Result<Listing, SecretError>> for ListingResponse {
             Ok(listing) => Self {
                 items: listing.items,
                 truncated: listing.truncated,
+                skipped: listing.skipped,
                 error: None,
             },
             Err(e) => Self {
                 items: vec![],
                 truncated: false,
+                skipped: vec![],
                 error: Some(e.to_string()),
             },
         }
@@ -374,7 +372,7 @@ fn update_active_model(
     for entry in &body.allowed_tags {
         validate_tag_filter(entry).map_err(WarpgateError::InvalidRequest)?;
     }
-    if !body.auth.fits(body.backend_type) {
+    if body.auth.connection(body.backend_type).is_none() {
         return Err(WarpgateError::InvalidRequest(
             "This authentication method does not apply to this backend type".into(),
         ));
@@ -422,120 +420,110 @@ fn update_active_model(
     Ok(())
 }
 
-/// The configuration a preview runs on: the draft, with a blank login secret
-/// taken from the saved backend like saving does, or the saved backend itself
-/// with the filters being tried
-fn draft_config(
-    body: &PreviewRequest,
+/// Builds the backend for a preview. A blank login secret is taken from the
+/// saved backend
+fn draft_backend(
+    draft: &SecretBackendRequest,
     existing: Option<&SecretBackend::Model>,
-) -> Result<(BackendType, SecretBackendConfig), WarpgateError> {
-    if let Some(draft) = &body.backend {
-        // An identity Warpgate holds itself (its service account token, a
-        // managed identity) is not typed into the form, so a draft must not be
-        // able to send it somewhere a saved backend has not been pointed at
-        if draft.auth.secret().is_none() && !existing.is_some_and(|e| same_destination(e, draft)) {
-            return Err(WarpgateError::InvalidRequest(
-                "Save this backend before previewing it: it signs in with an identity of Warpgate's own, which is only sent to the saved address"
-                    .into(),
-            ));
-        }
-        let mut model = SecretBackend::ActiveModel {
-            id: Set(Uuid::nil()),
-            ..Default::default()
-        };
-        update_active_model(&mut model, draft, existing)?;
-        let model = model.try_into_model()?;
-        return Ok((model.backend_type, model.config()));
-    }
-    let Some(existing) = existing else {
+) -> Result<SecretBackend::Model, WarpgateError> {
+    // A managed identity or service account token is not typed into the form.
+    // Without this check, a draft could send it to any address
+    if draft.auth.secret().is_none() && !existing.is_some_and(|e| same_destination(e, draft)) {
         return Err(WarpgateError::InvalidRequest(
-            "Give a draft backend, or the id of a saved one".into(),
+            "Save this backend before previewing it: it signs in with an identity of Warpgate's own, which is only sent to the saved address"
+                .into(),
         ));
+    }
+    let mut model = SecretBackend::ActiveModel {
+        id: Set(Uuid::nil()),
+        ..Default::default()
     };
-    let mut config = existing.config();
-    if let Some(paths) = &body.allowed_paths {
-        config.allowed_paths = paths.clone();
-    }
-    if let Some(tags) = &body.allowed_tags {
-        for entry in tags {
-            validate_tag_filter(entry).map_err(WarpgateError::InvalidRequest)?;
-        }
-        config.allowed_tags = tags.clone();
-    }
-    Ok((existing.backend_type, config))
+    update_active_model(&mut model, draft, existing)?;
+    Ok(model.try_into_model()?)
 }
 
-/// Names of the SSH targets that sign their certificates with `backend_name`
-async fn certificate_targets_of(
-    db: &DatabaseConnection,
-    backend_name: &str,
-) -> Result<Vec<String>, WarpgateError> {
-    Ok(Target::Entity::find()
-        .all(db)
-        .await?
-        .into_iter()
-        .filter_map(|target| warpgate_common::Target::try_from(target).ok())
-        .filter(|target| {
-            matches!(
-                &target.options,
-                TargetOptions::Ssh(ssh) if matches!(
-                    &ssh.auth,
-                    SSHTargetAuth::Certificate(auth) if auth.backend == backend_name
-                )
-            )
-        })
-        .map(|target| target.name)
-        .collect())
-}
-
-/// A Vault SSH signing role has no tags, so only a path prefix admits one.
-/// A Vault or OpenBao backend that lists tags but no prefix would refuse every
-/// signing request it is used for.
 fn check_signing_still_possible(
-    body: &SecretBackendRequest,
-    certificate_targets: &[String],
+    updated: &SecretBackend::Model,
+    certificate_targets: &[SecretReferenceUsageInstance],
 ) -> Result<(), WarpgateError> {
-    if body.backend_type != BackendType::AzureKeyVault
-        && body.allowed_paths.is_empty()
-        && !body.allowed_tags.is_empty()
-        && !certificate_targets.is_empty()
-    {
+    if updated.refuses_signing() && !certificate_targets.is_empty() {
         return Err(WarpgateError::InvalidRequest(format!(
-            "SSH roles have no tags, so with only tags allowed this backend could not sign for {}. Add a mount/sign/role prefix",
-            certificate_targets.join(", ")
+            "SSH signing roles have no tags, so an allowed path is needed (such as ssh/sign/role) for: {}",
+            join(certificate_targets)
         )));
     }
     Ok(())
 }
 
-async fn existing_references_to_backend(
+fn join<'a>(users: impl IntoIterator<Item = &'a SecretReferenceUsageInstance>) -> String {
+    users
+        .into_iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Resources that use a backend
+#[derive(Default)]
+struct BackendUsage {
+    references: HashMap<SecretRef, Vec<SecretReferenceUsageInstance>>,
+    /// SSH targets it signs certificates for
+    certificate_targets: Vec<SecretReferenceUsageInstance>,
+}
+
+impl BackendUsage {
+    fn is_empty(&self) -> bool {
+        self.references.is_empty() && self.certificate_targets.is_empty()
+    }
+
+    fn in_use_message(&self) -> String {
+        format!(
+            "This secret backend is used by {}",
+            join(
+                self.references
+                    .values()
+                    .flatten()
+                    .chain(&self.certificate_targets)
+            )
+        )
+    }
+}
+
+async fn usage_of_backend(
     db: &DatabaseConnection,
     backend_name: &str,
-) -> Result<HashMap<SecretRef, Vec<SecretReferenceUsageInstance>>, WarpgateError> {
-    let mut found: HashMap<SecretRef, Vec<SecretReferenceUsageInstance>> = HashMap::new();
+) -> Result<BackendUsage, WarpgateError> {
+    let mut usage = BackendUsage::default();
+    let mut add = |reference: SecretRef, user: SecretReferenceUsageInstance| {
+        if reference.backend == backend_name {
+            usage.references.entry(reference).or_default().push(user);
+        }
+    };
 
     for target in Target::Entity::find().all(db).await? {
-        if let Ok(target) = warpgate_common::Target::try_from(target) {
-            for secret in target.options.secret_references() {
-                if secret.backend == backend_name {
-                    found
-                        .entry(secret)
-                        .or_default()
-                        .push(SecretReferenceUsageInstance::Target(
-                            SecretReferenceUsageTarget {
-                                id: target.id,
-                                name: target.name.clone(),
-                            },
-                        ));
-                }
-            }
+        let Ok(target) = warpgate_common::Target::try_from(target) else {
+            continue;
+        };
+        let user = || {
+            SecretReferenceUsageInstance::Target(SecretReferenceUsageTarget {
+                id: target.id,
+                name: target.name.clone(),
+            })
+        };
+        for reference in target.options.secret_references() {
+            add(reference, user());
+        }
+        if let TargetOptions::Ssh(ssh) = &target.options
+            && let SSHTargetAuth::Certificate(auth) = &ssh.auth
+            && auth.backend == backend_name
+        {
+            usage.certificate_targets.push(user());
         }
     }
     for key in SshClientKey::Entity::find().all(db).await? {
-        if let Some(reference) = key.secret_key.as_reference()
-            && reference.backend == backend_name
-        {
-            found.entry(reference.clone()).or_default().push(
+        if let Some(reference) = key.secret_key.as_reference() {
+            add(
+                reference.clone(),
                 SecretReferenceUsageInstance::SshClientKey(SecretReferenceUsageSshClientKey {
                     id: key.id,
                     label: key.label,
@@ -544,36 +532,17 @@ async fn existing_references_to_backend(
         }
     }
     for provider in SsoProvider::Entity::find().all(db).await? {
-        let provider_config = &provider.config.provider;
-        for secret in [
-            Some(provider_config.client_secret()),
-            provider_config.service_account_key(),
-        ] {
-            if let Some(reference) = secret.and_then(MaybeSecretRef::as_reference)
-                && reference.backend == backend_name
-            {
-                found.entry(reference.clone()).or_default().push(
-                    SecretReferenceUsageInstance::SsoProvider(SecretReferenceUsageSsoProvider {
-                        id: provider.id,
-                        name: provider.name.clone(),
-                    }),
-                );
-            }
+        for reference in provider.config.provider.secret_references() {
+            add(
+                reference,
+                SecretReferenceUsageInstance::SsoProvider(SecretReferenceUsageSsoProvider {
+                    id: provider.id,
+                    name: provider.name.clone(),
+                }),
+            );
         }
     }
-    Ok(found)
-}
-
-fn in_use_err_msg(found: &HashMap<SecretRef, Vec<SecretReferenceUsageInstance>>) -> String {
-    format!(
-        "This secret backend is used by {}",
-        found
-            .values()
-            .flatten()
-            .map(|x| format!("{x}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
+    Ok(usage)
 }
 
 pub struct Api;
@@ -688,18 +657,19 @@ impl Api {
         let Some(existing) = SecretBackend::Entity::find_by_id(id).one(db).await? else {
             return Ok(UpdateSecretBackendResponse::NotFound);
         };
-        if existing.name != body.name {
-            let found = existing_references_to_backend(db, &existing.name).await?;
-            if !found.is_empty() {
-                return Ok(UpdateSecretBackendResponse::Conflict(Json(in_use_err_msg(
-                    &found,
-                ))));
-            }
+        let usage = usage_of_backend(db, &existing.name).await?;
+        // Vault and Key Vault references have different formats
+        let becomes_or_was_azure = existing.backend_type != body.backend_type
+            && [existing.backend_type, body.backend_type].contains(&BackendType::AzureKeyVault);
+        if (existing.name != body.name || becomes_or_was_azure) && !usage.is_empty() {
+            return Ok(UpdateSecretBackendResponse::Conflict(Json(
+                usage.in_use_message(),
+            )));
         }
 
-        check_signing_still_possible(&body, &certificate_targets_of(db, &existing.name).await?)?;
         let mut model: SecretBackend::ActiveModel = existing.clone().into();
         update_active_model(&mut model, &body, Some(&existing))?;
+        check_signing_still_possible(&model.clone().try_into_model()?, &usage.certificate_targets)?;
         match model.update(db).await {
             Ok(model) => {
                 audit::updated(db, admin.changed_by(), &Audit(&existing), &Audit(&model)).await;
@@ -728,11 +698,11 @@ impl Api {
         let Some(model) = SecretBackend::Entity::find_by_id(id).one(db).await? else {
             return Ok(DeleteSecretBackendResponse::NotFound);
         };
-        let found = existing_references_to_backend(db, &model.name).await?;
-        if !found.is_empty() {
-            return Ok(DeleteSecretBackendResponse::Conflict(Json(in_use_err_msg(
-                &found,
-            ))));
+        let usage = usage_of_backend(db, &model.name).await?;
+        if !usage.is_empty() {
+            return Ok(DeleteSecretBackendResponse::Conflict(Json(
+                usage.in_use_message(),
+            )));
         }
         model.clone().delete(db).await?;
         audit::deleted(admin.changed_by(), &Audit(&model));
@@ -770,8 +740,8 @@ impl Api {
         })))
     }
 
-    /// What a backend would serve with this configuration, before it is saved.
-    /// Never returns a value.
+    /// Lists the items that an unsaved configuration gives access to. Secret
+    /// values are never returned
     #[oai(
         path = "/secret-backends/preview",
         method = "post",
@@ -797,18 +767,13 @@ impl Api {
             }
             None => None,
         };
-        let (backend_type, config) = draft_config(&body, existing.as_ref())?;
+        let draft = draft_backend(&body.backend, existing.as_ref())?;
         Ok(ListingApiResponse::Ok(Json(
-            services
-                .secret_backends
-                .preview(backend_type, &config)
-                .await
-                .into(),
+            services.secret_backends.preview(&draft).await.into(),
         )))
     }
 
-    /// The items of a saved backend that a reference or a signing target can
-    /// use: enabled, and admitted by its filters
+    /// Lists the enabled items of a saved backend that its filters allow
     #[oai(
         path = "/secret-backends/:id/items",
         method = "get",
@@ -828,14 +793,13 @@ impl Api {
         else {
             return Ok(ListingApiResponse::NotFound);
         };
-        let mut response: ListingResponse =
-            services.secret_backends.list_of(&model.name).await.into();
-        response.items.retain(|item| item.allowed && item.enabled);
-        Ok(ListingApiResponse::Ok(Json(response)))
+        Ok(ListingApiResponse::Ok(Json(
+            services.secret_backends.list_of(&model.name).await.into(),
+        )))
     }
 
-    /// The versions of one secret, and with `fields` the names of the keys of
-    /// its JSON value. Never the value.
+    /// Lists the versions of a secret and, with `fields`, the names of the keys
+    /// of its JSON value. Secret values are never returned
     #[oai(
         path = "/secret-backends/:id/item-details",
         method = "get",
@@ -845,7 +809,11 @@ impl Api {
         &self,
         admin: AdminContext,
         Path(id): Path<Uuid>,
-        Query(name): Query<String>,
+        #[oai(validator(min_length = 1, max_length = 1024))] Query(name): Query<String>,
+        /// The version to read `fields` from, the current one by default. Azure Key
+        /// Vault only
+        #[oai(validator(max_length = 64, pattern = r"^[A-Za-z0-9]+$"))]
+        Query(version): Query<Option<String>>,
         Query(fields): Query<Option<bool>>,
     ) -> Result<ItemDetailsApiResponse, WarpgateError> {
         admin.require(AdminPermission::TargetsEdit)?;
@@ -859,7 +827,12 @@ impl Api {
         };
         let details = services
             .secret_backends
-            .details_of(&model.name, &name, fields.unwrap_or(false))
+            .details_of(
+                &model.name,
+                &name,
+                version.as_deref(),
+                fields.unwrap_or(false),
+            )
             .await;
         Ok(ItemDetailsApiResponse::Ok(Json(match details {
             Ok(details) => ItemDetailsResponse {
@@ -921,16 +894,16 @@ impl Api {
             return Ok(GetSecretReferenceUsageResponse::NotFound);
         };
 
-        let mut usage: Vec<SecretReferenceUsage> =
-            existing_references_to_backend(&services.db, &model.name)
-                .await?
-                .into_iter()
-                .map(|(reference, usages)| SecretReferenceUsage {
-                    backend: model.name.clone(),
-                    reference: reference.to_string(),
-                    usages,
-                })
-                .collect();
+        let mut usage: Vec<SecretReferenceUsage> = usage_of_backend(&services.db, &model.name)
+            .await?
+            .references
+            .into_iter()
+            .map(|(reference, usages)| SecretReferenceUsage {
+                backend: model.name.clone(),
+                reference: reference.to_string(),
+                usages,
+            })
+            .collect();
 
         usage.sort_by(|a, b| a.reference.cmp(&b.reference));
         Ok(GetSecretReferenceUsageResponse::Ok(Json(usage)))
@@ -942,7 +915,7 @@ mod tests {
     use sea_orm::ActiveValue;
     use uuid::Uuid;
     use warpgate_common::secrets::{
-        BackendType, VaultAppRoleAuth, VaultAuthConfig, VaultTokenAuth,
+        BackendType, SecretBackendAuth, VaultAppRoleAuth, VaultTokenAuth,
     };
     use warpgate_common::{
         AzureCredentials, AzureKeyVaultAuth, VaultKubernetesAuth, WarpgateError,
@@ -950,8 +923,8 @@ mod tests {
     use warpgate_db_entities::SecretBackend;
 
     use super::{
-        PreviewRequest, SecretBackendRequest, check_signing_still_possible, draft_config,
-        update_active_model,
+        SecretBackendRequest, SecretReferenceUsageInstance, SecretReferenceUsageTarget,
+        check_signing_still_possible, draft_backend, update_active_model,
     };
 
     fn stored() -> SecretBackend::Model {
@@ -968,8 +941,8 @@ mod tests {
         }
     }
 
-    fn token(token: &str) -> VaultAuthConfig {
-        VaultAuthConfig::Token(VaultTokenAuth {
+    fn token(token: &str) -> SecretBackendAuth {
+        SecretBackendAuth::Token(VaultTokenAuth {
             token: token.to_owned().into(),
         })
     }
@@ -1037,7 +1010,7 @@ mod tests {
     #[test]
     fn a_stored_login_secret_does_not_follow_a_change_of_auth_settings() {
         let approle = |mount: Option<&str>, secret_id: &str| {
-            VaultAuthConfig::AppRole(VaultAppRoleAuth {
+            SecretBackendAuth::AppRole(VaultAppRoleAuth {
                 role_id: "role".into(),
                 secret_id: secret_id.to_owned().into(),
                 mount: mount.map(Into::into),
@@ -1058,7 +1031,7 @@ mod tests {
         assert_eq!(update(&stored, |_| {}), None);
     }
 
-    fn request(backend_type: BackendType, auth: VaultAuthConfig) -> SecretBackendRequest {
+    fn request(backend_type: BackendType, auth: SecretBackendAuth) -> SecretBackendRequest {
         SecretBackendRequest {
             name: "b".into(),
             backend_type,
@@ -1071,14 +1044,14 @@ mod tests {
         }
     }
 
-    fn azure() -> VaultAuthConfig {
-        VaultAuthConfig::Azure(AzureKeyVaultAuth {
+    fn azure() -> SecretBackendAuth {
+        SecretBackendAuth::Azure(AzureKeyVaultAuth {
             credentials: AzureCredentials::ManagedIdentity(Default::default()),
         })
     }
 
-    fn kubernetes() -> VaultAuthConfig {
-        VaultAuthConfig::Kubernetes(VaultKubernetesAuth {
+    fn kubernetes() -> SecretBackendAuth {
+        SecretBackendAuth::Kubernetes(VaultKubernetesAuth {
             role: "r".into(),
             mount: None,
         })
@@ -1123,20 +1096,25 @@ mod tests {
 
     #[test]
     fn tags_alone_cannot_sign_with_vault() {
-        let used = ["deploy".to_owned()];
-        let mut body = request(BackendType::Vault, token(""));
-        body.allowed_tags = vec!["team=a".into()];
-        assert!(check_signing_still_possible(&body, &used).is_err());
-        // Nothing signs with it, or a prefix admits the role, or it is Key Vault
-        assert!(check_signing_still_possible(&body, &[]).is_ok());
-        body.allowed_paths = vec!["ssh/sign/deploy".into()];
-        assert!(check_signing_still_possible(&body, &used).is_ok());
-        body.allowed_paths = vec![];
-        body.backend_type = BackendType::AzureKeyVault;
-        assert!(check_signing_still_possible(&body, &used).is_ok());
+        let used = [SecretReferenceUsageInstance::Target(
+            SecretReferenceUsageTarget {
+                id: Default::default(),
+                name: "deploy".into(),
+            },
+        )];
+        let mut updated = stored();
+        updated.allowed_tags = "team=a".into();
+        assert!(check_signing_still_possible(&updated, &used).is_err());
+        // Allowed: no signing use, a prefix for the role, or a Key Vault backend
+        assert!(check_signing_still_possible(&updated, &[]).is_ok());
+        updated.allowed_paths = "ssh/sign/deploy".into();
+        assert!(check_signing_still_possible(&updated, &used).is_ok());
+        updated.allowed_paths = String::new();
+        updated.backend_type = BackendType::AzureKeyVault;
+        assert!(check_signing_still_possible(&updated, &used).is_ok());
     }
 
-    fn draft(auth: VaultAuthConfig, address: &str) -> SecretBackendRequest {
+    fn draft(auth: SecretBackendAuth, address: &str) -> SecretBackendRequest {
         SecretBackendRequest {
             name: "vault".into(),
             backend_type: BackendType::Vault,
@@ -1149,21 +1127,12 @@ mod tests {
         }
     }
 
-    fn preview(backend: Option<SecretBackendRequest>) -> PreviewRequest {
-        PreviewRequest {
-            id: None,
-            backend,
-            allowed_paths: None,
-            allowed_tags: None,
-        }
-    }
-
     fn preview_token(
-        request: &PreviewRequest,
+        draft: &SecretBackendRequest,
         existing: Option<&SecretBackend::Model>,
     ) -> Option<String> {
-        match draft_config(request, existing).ok()?.1.auth {
-            VaultAuthConfig::Token(t) => Some(t.token.stored_value().to_owned()),
+        match draft_backend(draft, existing).ok()?.auth {
+            SecretBackendAuth::Token(t) => Some(t.token.stored_value().to_owned()),
             _ => None,
         }
     }
@@ -1171,17 +1140,16 @@ mod tests {
     #[test]
     fn a_preview_reuses_the_stored_secret_like_saving_does() {
         let saved = stored();
-        let same = preview(Some(draft(token(""), &saved.address)));
+        let same = draft(token(""), &saved.address);
         assert_eq!(
             preview_token(&same, Some(&saved)),
             Some("stored-token".into())
         );
-        // A blank secret never travels to another address, or without a saved backend
-        let moved = preview(Some(draft(token(""), "https://elsewhere.example")));
+        // A stored secret is only sent to the saved address
+        let moved = draft(token(""), "https://elsewhere.example");
         assert_eq!(preview_token(&moved, Some(&saved)), None);
         assert_eq!(preview_token(&same, None), None);
-        // A secret typed in the draft is the one used
-        let typed = preview(Some(draft(token("typed"), "https://elsewhere.example")));
+        let typed = draft(token("typed"), "https://elsewhere.example");
         assert!(preview_token(&typed, Some(&saved)).is_some_and(|t| t != "stored-token"));
     }
 
@@ -1192,29 +1160,16 @@ mod tests {
             ..stored()
         };
         let preview_of = |address: &str, existing: Option<&SecretBackend::Model>| {
-            draft_config(&preview(Some(draft(kubernetes(), address))), existing).is_ok()
+            draft_backend(&draft(kubernetes(), address), existing).is_ok()
         };
         assert!(preview_of(&saved.address, Some(&saved)));
         assert!(!preview_of("https://elsewhere.example", Some(&saved)));
         assert!(!preview_of(&saved.address, None));
-        // The same holds for a managed identity of Key Vault
+        // A managed identity has the same restriction
         let azure_draft = SecretBackendRequest {
             backend_type: BackendType::AzureKeyVault,
             ..draft(azure(), "https://kv.vault.azure.net")
         };
-        assert!(draft_config(&preview(Some(azure_draft)), None).is_err());
-    }
-
-    #[test]
-    fn a_preview_of_a_saved_backend_tries_the_filters_given() {
-        let saved = stored();
-        let mut request = preview(None);
-        assert!(draft_config(&request, None).is_err());
-        request.allowed_tags = Some(vec!["team=a".into()]);
-        let (_, config) = draft_config(&request, Some(&saved)).unwrap();
-        assert_eq!(config.allowed_tags, ["team=a"]);
-        assert!(config.allowed_paths.is_empty());
-        request.allowed_tags = Some(vec!["=a".into()]);
-        assert!(draft_config(&request, Some(&saved)).is_err());
+        assert!(draft_backend(&azure_draft, None).is_err());
     }
 }

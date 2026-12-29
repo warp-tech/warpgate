@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.32.0-23-gfe899c892-modified"
+    "version": "v0.32.0-54-gd5831cd05-modified"
   },
   "servers": [
     {
@@ -5228,7 +5228,7 @@
     },
     "/secret-backends/preview": {
       "post": {
-        "summary": "What a backend would serve with this configuration, before it is saved.\nNever returns a value.",
+        "summary": "Lists the items that an unsaved configuration gives access to. Secret\nvalues are never returned",
         "requestBody": {
           "content": {
             "application/json; charset=utf-8": {
@@ -5267,7 +5267,7 @@
     },
     "/secret-backends/{id}/items": {
       "get": {
-        "summary": "The items of a saved backend that a reference or a signing target can\nuse: enabled, and admitted by its filters",
+        "summary": "Lists the enabled items of a saved backend that its filters allow",
         "parameters": [
           {
             "name": "id",
@@ -5309,7 +5309,7 @@
     },
     "/secret-backends/{id}/item-details": {
       "get": {
-        "summary": "The versions of one secret, and with `fields` the names of the keys of\nits JSON value. Never the value.",
+        "summary": "Lists the versions of a secret and, with `fields`, the names of the keys\nof its JSON value. Secret values are never returned",
         "parameters": [
           {
             "name": "id",
@@ -5325,10 +5325,25 @@
           {
             "name": "name",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 1024,
+              "minLength": 1
             },
             "in": "query",
             "required": true,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "version",
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9]+$"
+            },
+            "in": "query",
+            "description": "The version to read `fields` from, the current one by default. Azure Key\nVault only",
+            "required": false,
             "deprecated": false,
             "explode": true
           },
@@ -6564,6 +6579,19 @@
           }
         ]
       },
+      "AzureKeyVaultAuth": {
+        "type": "object",
+        "title": "AzureKeyVaultAuth",
+        "description": "Entra ID sign-in for an Azure Key Vault backend",
+        "required": [
+          "credentials"
+        ],
+        "properties": {
+          "credentials": {
+            "$ref": "#/components/schemas/AzureCredentials"
+          }
+        }
+      },
       "AzureProviderConfig": {
         "type": "object",
         "title": "AzureProviderConfig",
@@ -6603,7 +6631,7 @@
       "BackendItem": {
         "type": "object",
         "title": "BackendItem",
-        "description": "An item of a backend, as listed for a preview or a picker. Never carries a\nvalue.",
+        "description": "A listed item of a backend, without its value",
         "required": [
           "name",
           "kind",
@@ -6620,7 +6648,7 @@
           },
           "tags": {
             "type": "object",
-            "description": "Empty where listing them would cost a request per item and no filter\nneeds them",
+            "description": "Also empty if the backend did not have to read the tags",
             "additionalProperties": {
               "type": "string"
             }
@@ -6631,7 +6659,7 @@
           },
           "allowed": {
             "type": "boolean",
-            "description": "Whether the backend's filters admit it"
+            "description": "The backend's filters allow it"
           }
         }
       },
@@ -6696,7 +6724,7 @@
           },
           "warning": {
             "type": "string",
-            "description": "Set when the server is reachable and accepts the credentials, but they\nmay not list its contents"
+            "description": "The server accepts the credentials, but does not let them list its contents"
           }
         }
       },
@@ -7566,7 +7594,7 @@
       },
       "ItemKind": {
         "type": "string",
-        "description": "What a backend holds that a reference or a signing target can name",
+        "description": "The kinds of items in a backend",
         "enum": [
           "secret",
           "key",
@@ -7868,7 +7896,8 @@
         "title": "ListingResponse",
         "required": [
           "items",
-          "truncated"
+          "truncated",
+          "skipped"
         ],
         "properties": {
           "items": {
@@ -7880,6 +7909,13 @@
           "truncated": {
             "type": "boolean",
             "description": "More items exist than are listed"
+          },
+          "skipped": {
+            "type": "array",
+            "description": "Parts of the backend that Warpgate may not list",
+            "items": {
+              "type": "string"
+            }
           },
           "error": {
             "type": "string",
@@ -8893,39 +8929,18 @@
       "PreviewRequest": {
         "type": "object",
         "title": "PreviewRequest",
+        "description": "An unsaved backend configuration to preview",
+        "required": [
+          "backend"
+        ],
         "properties": {
           "id": {
             "type": "string",
             "format": "uuid",
-            "description": "The saved backend being edited. A login secret the draft leaves blank is\ntaken from it, under the same rules as saving"
+            "description": "The saved backend that is being edited. Its login secret is used if the\ndraft has none and the address is unchanged"
           },
           "backend": {
-            "description": "The configuration as drafted. Omit it to preview the saved backend",
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SecretBackendRequest"
-              },
-              {
-                "description": "The configuration as drafted. Omit it to preview the saved backend"
-              }
-            ]
-          },
-          "allowed_paths": {
-            "type": "array",
-            "description": "Filters to try on the saved backend; only used when `backend` is omitted",
-            "items": {
-              "type": "string",
-              "maxLength": 1024
-            },
-            "maxItems": 256
-          },
-          "allowed_tags": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "maxLength": 1024
-            },
-            "maxItems": 256
+            "$ref": "#/components/schemas/SecretBackendRequest"
           }
         }
       },
@@ -9639,7 +9654,7 @@
       },
       "SecretBackendAuth": {
         "type": "object",
-        "description": "How a backend signs in. `Azure` is for Azure Key Vault backends, the\nothers for Vault / OpenBao.",
+        "description": "Sign-in settings of a backend. `Azure` is for Azure Key Vault, the others are\nfor Vault / OpenBao",
         "oneOf": [
           {
             "$ref": "#/components/schemas/SecretBackendAuth_VaultTokenAuth"
@@ -9664,8 +9679,31 @@
           }
         }
       },
+      "SecretBackendAuth_AzureKeyVaultAuth": {
+        "description": "Sign-in settings of a backend. `Azure` is for Azure Key Vault, the others are\nfor Vault / OpenBao",
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "method"
+            ],
+            "properties": {
+              "method": {
+                "type": "string",
+                "enum": [
+                  "Azure"
+                ],
+                "example": "Azure"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/AzureKeyVaultAuth"
+          }
+        ]
+      },
       "SecretBackendAuth_VaultAppRoleAuth": {
-        "description": "How a backend signs in. `Azure` is for Azure Key Vault backends, the\nothers for Vault / OpenBao.",
+        "description": "Sign-in settings of a backend. `Azure` is for Azure Key Vault, the others are\nfor Vault / OpenBao",
         "allOf": [
           {
             "type": "object",
@@ -9688,7 +9726,7 @@
         ]
       },
       "SecretBackendAuth_VaultKubernetesAuth": {
-        "description": "How a backend signs in. `Azure` is for Azure Key Vault backends, the\nothers for Vault / OpenBao.",
+        "description": "Sign-in settings of a backend. `Azure` is for Azure Key Vault, the others are\nfor Vault / OpenBao",
         "allOf": [
           {
             "type": "object",
@@ -9711,7 +9749,7 @@
         ]
       },
       "SecretBackendAuth_VaultTokenAuth": {
-        "description": "How a backend signs in. `Azure` is for Azure Key Vault backends, the\nothers for Vault / OpenBao.",
+        "description": "Sign-in settings of a backend. `Azure` is for Azure Key Vault, the others are\nfor Vault / OpenBao",
         "allOf": [
           {
             "type": "object",
@@ -9771,7 +9809,7 @@
           },
           "allowed_paths": {
             "type": "array",
-            "description": "Path prefixes the backend may be used for, matched on whole segments:\n`mount/path` for KV secrets, `mount/sign/role` for SSH certificate\nsigning, a secret name for Azure Key Vault. Empty allows any.",
+            "description": "Path prefixes the backend may be used for, matched on whole segments:\n`mount/path` for KV secrets, `mount/sign/role` for SSH certificate\nsigning, an exact name for Azure Key Vault. Empty allows any.",
             "default": [],
             "items": {
               "type": "string",
@@ -9781,7 +9819,7 @@
           },
           "allowed_tags": {
             "type": "array",
-            "description": "Tags that also admit a secret or key, whatever its name: `key=value`\nfor an exact tag, a bare `key` for any value. Azure Key Vault tags, or\ncustom metadata of a Vault / OpenBao KV v2 entry. Empty adds none.",
+            "description": "Tags that also allow a secret or key, whatever its name: `key=value` for\nan exact tag, `key` for any value. These are Azure Key Vault tags or the\ncustom metadata of a Vault / OpenBao KV v2 entry",
             "default": [],
             "items": {
               "type": "string",
@@ -12256,42 +12294,6 @@
       "WorkloadIdentityCredentials": {
         "type": "object",
         "title": "WorkloadIdentityCredentials"
-      },
-      "AzureKeyVaultAuth": {
-        "type": "object",
-        "title": "AzureKeyVaultAuth",
-        "description": "Entra ID sign-in for an Azure Key Vault backend",
-        "required": [
-          "credentials"
-        ],
-        "properties": {
-          "credentials": {
-            "$ref": "#/components/schemas/AzureCredentials"
-          }
-        }
-      },
-      "SecretBackendAuth_AzureKeyVaultAuth": {
-        "description": "How a backend signs in. `Azure` is for Azure Key Vault backends, the\nothers for Vault / OpenBao.",
-        "allOf": [
-          {
-            "type": "object",
-            "required": [
-              "method"
-            ],
-            "properties": {
-              "method": {
-                "type": "string",
-                "enum": [
-                  "Azure"
-                ],
-                "example": "Azure"
-              }
-            }
-          },
-          {
-            "$ref": "#/components/schemas/AzureKeyVaultAuth"
-          }
-        ]
       }
     },
     "securitySchemes": {

@@ -26,20 +26,24 @@
 
     loadSecretBackends()
 
-    // What a backend can offer: only items its filters allow and that are
-    // usable. A failed listing is reported, not thrown, so a picker degrades to
-    // a plain text field.
+    // Returns a failed listing as a note. The picker then works as a plain text
+    // field
     export async function listUsableItems(
         id: string,
-    ): Promise<{ items: BackendItem[]; error?: string }> {
+    ): Promise<{ items: BackendItem[]; note?: string }> {
         try {
             const r = await api.listSecretBackendItems({ id })
-            return {
-                items: r.items.filter(i => i.allowed && i.enabled),
-                error: r.error,
+            let note: string | undefined
+            if (r.error) {
+                note = `Couldn't list this backend: ${r.error}`
+            } else if (r.skipped.length) {
+                note = `No permission to list: ${r.skipped.join(', ')}`
+            } else if (r.truncated) {
+                note = 'Only some of the items are suggested'
             }
+            return { items: r.items, note }
         } catch (e) {
-            return { items: [], error: await stringifyError(e) }
+            return { items: [], note: await stringifyError(e) }
         }
     }
 
@@ -159,14 +163,14 @@
     let draftKey = $state('')
 
     let items = $state<BackendItem[]>([])
-    let listError = $state<string>()
+    let listNote = $state<string>()
     let versions = $state<string[]>([])
     let fields = $state<string[]>([])
     let fieldsError = $state<string>()
     let loadingFields = $state(false)
 
-    // A Key Vault path is `name[/version]`, and the field is optional: it
-    // picks a member of a secret whose value is JSON.
+    // Key Vault paths are `name[/version]`. The field is optional and selects a key
+    // of a JSON value
     let keyVault = $derived(
         backends.find(b => b.name === draftBackend)?.backendType ===
             'azurekeyvault',
@@ -180,7 +184,6 @@
     let secretNames = $derived(
         items.filter(i => i.kind === 'secret').map(i => i.name),
     )
-    // Fields and versions belong to the secret named, so a new name drops them.
     let itemName = $derived(keyVault ? kvName : draftPath)
     let draft = $derived(
         composeSecretRef({
@@ -198,11 +201,10 @@
         ),
     )
 
-    // Items are listed per backend, when the dialog opens or the backend changes
     $effect(() => {
         const id = backendId
         items = []
-        listError = undefined
+        listNote = undefined
         if (!modalOpen || !id) {
             return
         }
@@ -210,7 +212,7 @@
         listUsableItems(id).then(r => {
             if (wanted) {
                 items = r.items
-                listError = r.error
+                listNote = r.note
             }
         })
         return () => {
@@ -219,59 +221,62 @@
     })
 
     $effect(() => {
-        const id = backendId
-        const name = itemName
+        void [backendId, itemName]
         versions = []
-        fields = []
-        fieldsError = undefined
-        if (!modalOpen || !id || !keyVault || !name) {
-            return
-        }
-        let wanted = true
-        const timer = setTimeout(() => {
-            api.getSecretBackendItemDetails({ id, name })
-                .then(r => {
-                    if (wanted) {
-                        versions = r.versions
-                            .filter(v => v.enabled)
-                            .map(v => v.version)
-                    }
-                })
-                .catch(() => {})
-        }, 300)
-        return () => {
-            wanted = false
-            clearTimeout(timer)
-        }
     })
 
-    // Reading a secret's field names means reading the secret, so it only
-    // happens on request; the values are dropped on the server.
+    $effect(() => {
+        void [backendId, draftPath]
+        fields = []
+        fieldsError = undefined
+        loadingFields = false
+    })
+
+    async function loadVersions() {
+        const id = backendId
+        const name = itemName
+        if (!id || !name || versions.length) {
+            return
+        }
+        const r = await api
+            .getSecretBackendItemDetails({ id, name })
+            .catch(() => undefined)
+        if (r && id === backendId && name === itemName) {
+            versions = r.versions.filter(v => v.enabled).map(v => v.version)
+        }
+    }
+
+    // The server has to read the secret to get its field names. This only happens on
+    // request
     async function loadFields() {
         const id = backendId
+        const path = draftPath
         if (!id || !itemName) {
             return
         }
         loadingFields = true
         fieldsError = undefined
+        let result: { fields: string[]; error?: string }
         try {
-            const r = await api.getSecretBackendItemDetails({
+            result = await api.getSecretBackendItemDetails({
                 id,
                 name: itemName,
+                version: (keyVault && kvVersion) || undefined,
                 fields: true,
             })
-            fields = r.fields
-            fieldsError = r.error
         } catch (e) {
-            fieldsError = await stringifyError(e)
-        } finally {
+            result = { fields: [], error: await stringifyError(e) }
+        }
+        if (id === backendId && path === draftPath) {
+            fields = result.fields
+            fieldsError = result.error
             loadingFields = false
         }
     }
 
     // Usage is per backend; a reply for a backend no longer selected is dropped.
     $effect(() => {
-        const id = backends.find(b => b.name === draftBackend)?.id
+        const id = backendId
         usage = []
         if (!modalOpen || !id) {
             return
@@ -419,7 +424,23 @@
     {/if}
 </div>
 
-{#snippet fieldLoader()}
+{#snippet fieldInput()}
+    <FormGroup
+        floating
+        label={keyVault ? 'Field (optional, for a JSON secret)' : 'Field'}
+    >
+        <input
+            class="form-control font-monospace"
+            placeholder="password"
+            list="{id}-fields"
+            bind:value={draftKey}
+        >
+        <datalist id="{id}-fields">
+            {#each fields as f (f)}
+                <option value={f}></option>
+            {/each}
+        </datalist>
+    </FormGroup>
     <div class="mb-3 small">
         <Button
             type="button"
@@ -442,7 +463,15 @@
     <ModalHeader>Secret reference</ModalHeader>
     <ModalBody>
         <FormGroup floating label="Backend">
-            <select class="form-select" bind:value={draftBackend}>
+            <select
+                class="form-select"
+                bind:value={draftBackend}
+                onchange={() => {
+                    // Paths are not valid in another backend
+                    draftPath = ''
+                    draftKey = ''
+                }}
+            >
                 {#each backends as b (b.name)}
                     <option value={b.name}>{b.name} ({b.backendType})</option>
                 {/each}
@@ -476,6 +505,7 @@
                 <input
                     class="form-control font-monospace"
                     list="{id}-versions"
+                    onfocus={loadVersions}
                     value={kvVersion}
                     oninput={e => setKv(kvName, e.currentTarget.value)}
                 >
@@ -485,20 +515,6 @@
                     {/each}
                 </datalist>
             </FormGroup>
-            <FormGroup floating label="Field (optional, for a JSON secret)">
-                <input
-                    class="form-control font-monospace"
-                    placeholder="password"
-                    list="{id}-fields"
-                    bind:value={draftKey}
-                >
-                <datalist id="{id}-fields">
-                    {#each fields as f (f)}
-                        <option value={f}></option>
-                    {/each}
-                </datalist>
-            </FormGroup>
-            {@render fieldLoader()}
         {:else}
             <FormGroup
                 floating
@@ -516,25 +532,10 @@
                     {/each}
                 </datalist>
             </FormGroup>
-            <FormGroup floating label="Field">
-                <input
-                    class="form-control font-monospace"
-                    placeholder="password"
-                    list="{id}-fields"
-                    bind:value={draftKey}
-                >
-                <datalist id="{id}-fields">
-                    {#each fields as f (f)}
-                        <option value={f}></option>
-                    {/each}
-                </datalist>
-            </FormGroup>
-            {@render fieldLoader()}
         {/if}
-        {#if listError}
-            <div class="form-text text-warning">
-                Couldn't list keys: {listError}
-            </div>
+        {@render fieldInput()}
+        {#if listNote}
+            <div class="form-text text-warning">{listNote}</div>
         {/if}
         {#if sharedWith.length}
             <div class="form-text">

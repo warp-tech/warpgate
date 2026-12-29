@@ -11240,6 +11240,7 @@ name = "warpgate-secrets-vault"
 version = "0.32.0"
 dependencies = [
  "async-trait",
+ "futures",
  "rustls",
  "serde",
  "serde_json",

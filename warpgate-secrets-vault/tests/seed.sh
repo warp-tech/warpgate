@@ -1,6 +1,6 @@
 #!/bin/sh
-# Starts a throwaway dev-mode Vault or OpenBao server, seeds what server.rs
-# expects and prints the variables to export. Stop it with the printed kill.
+# Starts a temporary dev-mode Vault or OpenBao server with the data that
+# server.rs expects, and prints the variables to export
 #
 #     tests/seed.sh bao|vault [port]
 set -eu
@@ -24,7 +24,7 @@ until "$cli" status >/dev/null 2>&1; do
     sleep 0.2
 done
 
-# secret/ is the dev server's own KV v2 mount
+# The dev server creates the KV v2 mount secret/ on startup
 "$cli" kv put -mount=secret wgtest/tagged password=hunter2 user=alice >/dev/null
 "$cli" kv metadata put -mount=secret -custom-metadata=warpgate=true -custom-metadata=team=a wgtest/tagged >/dev/null
 "$cli" kv put -mount=secret wgtest/flag password=flagval >/dev/null
@@ -41,6 +41,13 @@ for role in wgtest-role wgtest-other; do
     "$cli" write "ssh/roles/$role" key_type=ca allow_user_certificates=true \
         allow_user_key_ids=true allowed_users='*' default_user=root ttl=5m >/dev/null
 done
+
+# May list the mounts and secret/, but not the folder inside it or the roles
+"$cli" policy write wgtest-limited - >/dev/null <<EOF
+path "sys/mounts" { capabilities = ["read"] }
+path "secret/metadata/" { capabilities = ["list"] }
+EOF
+"$cli" token create -id=wgtest-limited -policy=wgtest-limited >/dev/null
 
 echo "export WARPGATE_VAULT_TEST_ADDR=$VAULT_ADDR WARPGATE_VAULT_TEST_TOKEN=$token"
 echo "kill $pid  # logs in $dir/server.log"

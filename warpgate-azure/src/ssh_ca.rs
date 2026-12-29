@@ -1,10 +1,11 @@
-//! SSH user certificates signed by a Key Vault key. The key never leaves the
-//! vault: Warpgate builds the certificate and Key Vault signs its digest.
+//! SSH user certificates signed by a Key Vault key. Warpgate builds the
+//! certificate and Key Vault signs its digest
 
 use std::cell::RefCell;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use azure_security_keyvault_keys::models::{CurveName, JsonWebKey, KeyType, SignatureAlgorithm};
+use rand::RngExt;
 use russh::keys::signature::{self, Signer};
 use russh::keys::ssh_key::certificate::{Builder, CertType};
 use russh::keys::ssh_key::encoding::Encode;
@@ -12,13 +13,14 @@ use russh::keys::ssh_key::public::{EcdsaPublicKey, KeyData, RsaPublicKey};
 use russh::keys::ssh_key::sha2::{Digest, Sha256, Sha384, Sha512};
 use russh::keys::ssh_key::{Error, Mpint, Signature};
 use russh::keys::{Algorithm, Certificate, EcdsaCurve, HashAlg};
+use warpgate_common::helpers::rng::get_crypto_rng;
 
-/// How far back a certificate's validity starts, for targets whose clock lags.
+/// Validity starts this long in the past, for targets whose clock is behind
 const CLOCK_SKEW: Duration = Duration::from_secs(5 * 60);
-/// A certificate is only needed for the handshake it was issued for.
+/// A certificate is only needed for one handshake
 const LIFETIME: Duration = Duration::from_secs(10 * 60);
 
-/// A Key Vault key as an SSH certificate authority.
+/// A Key Vault key as an SSH certificate authority
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CaKey {
     pub public: KeyData,
@@ -77,7 +79,7 @@ impl CaKey {
         }
     }
 
-    /// Key Vault signs a digest, hashed as SSH hashes for the same algorithm.
+    /// The digest for Key Vault to sign, using the hash that SSH uses with this algorithm
     pub fn digest(&self, message: &[u8]) -> Vec<u8> {
         match self.curve {
             Some(EcdsaCurve::NistP256) => Sha256::digest(message).to_vec(),
@@ -86,8 +88,8 @@ impl CaKey {
         }
     }
 
-    /// Key Vault's signature in SSH form. ECDSA comes back as `r || s`, where
-    /// SSH wants each as an mpint.
+    /// Converts Key Vault's signature to SSH format. Key Vault returns ECDSA
+    /// signatures as `r || s`, SSH encodes each number as an mpint
     pub fn signature(&self, raw: &[u8]) -> Result<Signature, String> {
         let bad = |e: Error| format!("Key Vault returned an unusable signature: {e}");
         let Some(curve) = self.curve else {
@@ -136,8 +138,8 @@ fn left_pad(bytes: &[u8], size: usize) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// A user certificate for one principal, built twice with the same nonce and
-/// fields: once to learn the bytes Key Vault must sign, once with its signature.
+/// An unsigned user certificate for one principal. It is built twice with the same
+/// nonce and fields: first to get the bytes to sign, then with the signature
 pub(crate) struct Unsigned {
     nonce: [u8; 32],
     serial: u64,
@@ -150,10 +152,11 @@ pub(crate) struct Unsigned {
 
 impl Unsigned {
     pub fn new(subject: &KeyData, principal: &str, key_id: &str, now: SystemTime) -> Self {
+        let mut rng = get_crypto_rng();
         let now = now.duration_since(UNIX_EPOCH).unwrap_or_default();
         Self {
-            nonce: rand::random(),
-            serial: rand::random(),
+            nonce: rng.random(),
+            serial: rng.random(),
             subject: subject.clone(),
             principal: principal.to_owned(),
             key_id: key_id.to_owned(),
@@ -173,9 +176,11 @@ impl Unsigned {
         builder.cert_type(CertType::User)?;
         builder.key_id(&self.key_id)?;
         builder.valid_principal(&self.principal)?;
-        // What an interactive session and Warpgate's port forwarding need.
+        // sshd refuses each feature without its extension, and Warpgate offers them all
         builder.extension("permit-pty", "")?;
         builder.extension("permit-port-forwarding", "")?;
+        builder.extension("permit-X11-forwarding", "")?;
+        builder.extension("permit-agent-forwarding", "")?;
         builder.sign(signer)
     }
 
@@ -185,7 +190,7 @@ impl Unsigned {
             signature: None,
             message: RefCell::default(),
         };
-        // Fails at the signature, after the signed bytes were handed over.
+        // This always fails for lack of a signature, but `signer` has the message by then
         let _ = self.build(&signer);
         let message = signer.message.take();
         if message.is_empty() {
@@ -194,7 +199,7 @@ impl Unsigned {
         Ok(message)
     }
 
-    /// The certificate, refused unless the signature verifies with the CA key.
+    /// Fails unless the signature verifies with the CA key
     pub fn sign(&self, ca: &CaKey, signature: Signature) -> Result<Certificate, String> {
         let signer = Fixed {
             ca: &ca.public,
@@ -211,8 +216,7 @@ impl Unsigned {
     }
 }
 
-/// A signer that records what it was asked to sign and answers with a
-/// signature obtained elsewhere.
+/// Records the message to sign and returns a signature made elsewhere
 #[derive(Debug)]
 struct Fixed<'a> {
     ca: &'a KeyData,
@@ -238,7 +242,6 @@ mod tests {
     use russh::keys::PrivateKey;
     use russh::keys::ssh_key::encoding::{Decode, Decoder};
     use russh::keys::ssh_key::private::RsaKeypair;
-    use warpgate_common::helpers::rng::get_crypto_rng;
 
     use super::*;
 
@@ -275,8 +278,8 @@ mod tests {
         jwk
     }
 
-    /// What Key Vault returns for a signature the local key made: RSA as is,
-    /// ECDSA as fixed-width `r || s`.
+    /// Converts a local signature to Key Vault's format: ECDSA as fixed-width
+    /// `r || s`, RSA unchanged
     fn as_key_vault_would(signature: &Signature, size: Option<usize>) -> Vec<u8> {
         let Some(size) = size else {
             return signature.as_bytes().to_vec();
@@ -310,6 +313,18 @@ mod tests {
         assert_eq!(certificate.key_id(), "warpgate:alice:1");
         assert_eq!(certificate.valid_principals(), ["wgadmin"]);
         assert_eq!(certificate.cert_type(), CertType::User);
+        for feature in [
+            "pty",
+            "port-forwarding",
+            "X11-forwarding",
+            "agent-forwarding",
+        ] {
+            assert!(
+                certificate
+                    .extensions()
+                    .contains_key(&format!("permit-{feature}"))
+            );
+        }
         assert!(certificate.valid_before() - certificate.valid_after() <= 15 * 60);
         let line = certificate.to_openssh().unwrap();
         assert_eq!(Certificate::from_openssh(&line).unwrap(), certificate);
@@ -317,7 +332,7 @@ mod tests {
 
     #[test]
     fn rsa_keys_sign_certificates() {
-        // Key Vault's RS512 is OpenSSH's rsa-sha2-512.
+        // Key Vault's RS512 is OpenSSH's rsa-sha2-512
         let local = PrivateKey::from(RsaKeypair::random(&mut get_crypto_rng(), 2048).unwrap());
         round_trip(&local, None, SignatureAlgorithm::Rs512);
     }

@@ -1,7 +1,7 @@
-//! Exercises the Vault backend against a real Vault or OpenBao server.
+//! Tests the Vault backend against a real Vault or OpenBao server.
 //!
-//! These are `#[ignore]`d, so an ordinary `cargo test` reports them as
-//! ignored. Start a seeded dev server, export what it prints and run
+//! These tests are `#[ignore]`d. Start a seeded dev server, export the variables
+//! that it prints and run
 //!
 //!     tests/seed.sh bao        # or: vault
 //!     cargo test -p warpgate-secrets-vault --test server -- --ignored
@@ -11,8 +11,9 @@
 //!     WARPGATE_VAULT_TEST_TOKEN   a root token
 
 use warpgate_common::{
-    BackendItem, ItemKind, Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver,
-    StoredSecret, VaultAuthConfig, VaultTokenAuth,
+    BackendItem, ItemKind, ListScope, Secret, SecretBackendConfig, SecretBackendConnection,
+    SecretError, SecretRef, SecretResolver, SshCertificateRequest, StoredSecret, VaultAuthConfig,
+    VaultTokenAuth,
 };
 use warpgate_secrets_vault::VaultBackend;
 use warpgate_tls::TlsCryptoLevel;
@@ -25,19 +26,29 @@ fn env(name: &str) -> String {
 }
 
 async fn backend(allowed_paths: &[&str], allowed_tags: &[&str]) -> VaultBackend {
+    let token = env("WARPGATE_VAULT_TEST_TOKEN");
+    backend_with(token, allowed_paths, allowed_tags).await
+}
+
+async fn backend_with(
+    token: String,
+    allowed_paths: &[&str],
+    allowed_tags: &[&str],
+) -> VaultBackend {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let auth = VaultAuthConfig::Token(VaultTokenAuth {
+        token: StoredSecret::new(Secret::new(token)),
+    });
     let config = SecretBackendConfig {
         name: "v".into(),
         address: env("WARPGATE_VAULT_TEST_ADDR"),
         namespace: None,
-        auth: VaultAuthConfig::Token(VaultTokenAuth {
-            token: StoredSecret::new(Secret::new(env("WARPGATE_VAULT_TEST_TOKEN"))),
-        }),
+        connection: SecretBackendConnection::Vault(auth.clone()),
         tls_skip_verify: false,
         allowed_paths: allowed_paths.iter().map(|s| (*s).to_owned()).collect(),
         allowed_tags: allowed_tags.iter().map(|s| (*s).to_owned()).collect(),
     };
-    VaultBackend::new(&config, TlsCryptoLevel::Normal)
+    VaultBackend::new(&config, &auth, TlsCryptoLevel::Normal)
         .await
         .unwrap()
 }
@@ -67,7 +78,7 @@ async fn an_exact_tag_admits_an_entry() {
     let b = backend(&[], &["warpgate=true"]).await;
     assert_eq!(read(&b, "secret/wgtest/tagged").await.unwrap(), "hunter2");
     assert!(not_allowed(read(&b, "secret/wgtest/untagged").await));
-    // The tag exists on this one, with another value
+    // This one has the tag with another value
     assert!(not_allowed(read(&b, "secret/wgtest/flag").await));
 }
 
@@ -96,21 +107,18 @@ async fn a_prefix_or_a_tag_admits_an_entry() {
 #[ignore = "needs a Vault or OpenBao server, see the module docs"]
 async fn a_missing_entry_is_a_refusal_when_only_tags_admit() {
     let b = backend(&[], &["warpgate"]).await;
-    assert!(
-        read(&b, "secret/wgtest/nothing").await.is_err(),
-        "a missing entry must not read as a value"
-    );
+    assert!(not_allowed(read(&b, "secret/wgtest/nothing").await));
 }
 
 #[tokio::test]
 #[ignore = "needs a Vault or OpenBao server, see the module docs"]
 async fn a_listing_walks_every_mount_and_marks_what_the_filters_admit() {
     let b = backend(&["ssh/sign/wgtest-role"], &["warpgate"]).await;
-    let listing = b.list().await.unwrap();
+    let listing = b.list(ListScope::All).await.unwrap();
     assert!(!listing.truncated);
     let items = &listing.items;
 
-    // A folder is followed down to its entries, on every KV v2 mount
+    // Entries in subfolders are listed, on every KV v2 mount
     for name in [
         "secret/wgtest/deep/er/entry",
         "team/app/db",
@@ -124,17 +132,26 @@ async fn a_listing_walks_every_mount_and_marks_what_the_filters_admit() {
     assert!(!item(items, "secret/wgtest/deep/er/entry").allowed);
     assert!(!item(items, "team/app/db").allowed);
 
-    // A role has no tags, so only a prefix admits it
+    // Roles have no tags and can only be allowed by a prefix
     let role = item(items, "ssh/sign/wgtest-role");
     assert_eq!(role.kind, ItemKind::SshRole);
     assert!(role.allowed && role.enabled);
     assert!(!item(items, "ssh/sign/wgtest-other").allowed);
 
-    // Tags are shown where they decided admission
+    // Tags are only returned if a filter needs them
     assert_eq!(
         item(items, "secret/wgtest/tagged").tags.get("team"),
         Some(&"a".to_owned())
     );
+}
+
+#[tokio::test]
+#[ignore = "needs a Vault or OpenBao server, see the module docs"]
+async fn a_listing_skips_what_the_token_may_not_list() {
+    let b = backend_with("wgtest-limited".into(), &[], &[]).await;
+    let listing = b.list(ListScope::All).await.unwrap();
+    assert!(listing.items.is_empty());
+    assert_eq!(listing.skipped, ["ssh/roles", "secret/wgtest/", "team/"]);
 }
 
 #[tokio::test]
@@ -159,8 +176,8 @@ async fn field_names_are_listed_without_their_values() {
 #[ignore = "needs a Vault or OpenBao server, see the module docs"]
 async fn signing_needs_a_prefix_since_roles_have_no_tags() {
     async fn sign(b: &VaultBackend, role: &str) -> Result<String, SecretError> {
-        b.sign_ssh_key("ssh", role, PUBLIC_KEY, "root", "test")
-            .await
+        let request = SshCertificateRequest::new(PUBLIC_KEY, "root", "test")?;
+        b.sign_ssh_key("ssh", role, request).await
     }
 
     let by_prefix = backend(&["ssh/sign/wgtest-role"], &[]).await;

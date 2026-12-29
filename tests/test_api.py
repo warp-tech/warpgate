@@ -406,7 +406,17 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         id="preview_secret_backend",
         permission="config_edit",
         call=lambda api, r: api.preview_secret_backend_with_http_info(
-            sdk.PreviewRequest(id=str(uuid4()))
+            sdk.PreviewRequest(
+                id=str(uuid4()),
+                backend=sdk.SecretBackendRequest(
+                    name="preview",
+                    backend_type=sdk.BackendType.VAULT,
+                    address="https://vault.invalid",
+                    auth=sdk.SecretBackendAuth(
+                        sdk.SecretBackendAuthVaultTokenAuth(method="Token", token="t")
+                    ),
+                ),
+            )
         ),
         expected_statuses={404},
     ),

@@ -1,38 +1,28 @@
 #!/usr/bin/env bash
 #
-# Provision a throwaway Azure key vault, run the Key Vault secret backend tests
-# against it, and remove everything again.
+# Creates a temporary Azure key vault, runs the Key Vault secret backend tests
+# against it and deletes everything again. There is no Key Vault emulator.
 #
-# There is no Key Vault emulator, so a real vault is the only way to exercise
-# the backend. Everything is named with one random suffix and lives in one
-# resource group. The vault's firewall only admits the public IP this script
-# runs from, and access is Entra ID RBAC only. The trap tears down on success,
-# failure and interrupt alike, and purges the vault so its name is not held by
-# soft-delete.
+# All resources share one random suffix and one resource group. The vault's
+# firewall only allows the public IP of this machine. Teardown also purges the
+# vault, because a soft-deleted vault keeps its name reserved.
 #
-# It also covers the tag filters and SSH certificate signing: a P-256 key is
-# created, the service principal is granted Crypto User, and a certificate is
-# signed with it and read back with ssh-keygen -L.
-#
-# SSH_E2E=1 goes one step further: a small Linux VM is created in the same
-# resource group, trusts the vault's signing key as a user CA, and a Warpgate
-# SSH target signs its login certificate with that key. The VM's sshd log must
-# then show a login accepted on the strength of the CA. The VM is removed with
-# the resource group.
+# SSH_E2E=1 also creates a small Linux VM that trusts the vault's signing key as
+# a user CA, and logs in to it through a Warpgate SSH target.
 #
 # Usage:   SUBSCRIPTION=<name or id> tests/azure-keyvault-e2e.sh [pytest args...]
-#          KEEP=1 ... tests/azure-keyvault-e2e.sh   # leave the resources up
-#          SSH_E2E=1 ... tests/azure-keyvault-e2e.sh # add the VM and SSH step   # leave the resources up
+#          KEEP=1 ... tests/azure-keyvault-e2e.sh    # leave the resources up
+#          SSH_E2E=1 ... tests/azure-keyvault-e2e.sh # add the VM and SSH step
 #
 set -euo pipefail
 
-# Required and never defaulted: the account's default subscription is whatever
-# was last selected, and throwaway resources should not land there by accident.
+# No default: the account's current subscription may be the wrong place for
+# temporary resources
 SUBSCRIPTION="${SUBSCRIPTION:?set SUBSCRIPTION to the subscription name or id to provision in}"
 LOCATION="${LOCATION:-westeurope}"
 SUFFIX="$(python3 -c 'import secrets, string; print("".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(8)))')"
 RG="wg-kv-e2e-${SUFFIX}"
-# Vault names are 3-24 chars: letters, digits and dashes.
+# Vault names are 3-24 characters: letters, digits and dashes
 VAULT="wgkv${SUFFIX}"
 SP_NAME="wg-kv-e2e-${SUFFIX}"
 SECRET_NAME="wg-ssh-password"
@@ -65,7 +55,7 @@ cleanup() {
         rm -f "${SSH_TMP:?}"/*
         rmdir "$SSH_TMP"
     fi
-    # Best-effort: a failure here must not mask the test's own exit status.
+    # A failed cleanup must not mask the exit status of the tests
     if [ -n "$SP_APP_ID" ]; then
         az ad sp delete --id "$SP_APP_ID" 2>/dev/null \
             && echo "    service principal deleted" \
@@ -84,8 +74,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Built before anything is provisioned: the tests run whatever binary is in
-# target/, so skipping this would test a stale build, or nothing at all.
+# The tests run the binary in target/, which may be stale
 echo "==> Building warpgate"
 (cd "$(dirname "$0")/.." && cargo build -p warpgate --all-features)
 
@@ -102,10 +91,8 @@ az group create --name "$RG" --location "$LOCATION" \
     --tags purpose=warpgate-kv-e2e ephemeral=true -o none
 
 echo "==> Creating key vault $VAULT"
-# RBAC rather than access policies, so roles are scoped like any other Azure
-# resource. Purge protection is left off (Azure refuses an explicit false) so
-# the vault can be purged on teardown. The
-# firewall denies everything except this machine.
+# Purge protection stays unset because teardown purges the vault. Azure rejects
+# an explicit false
 az keyvault create \
     --name "$VAULT" \
     --resource-group "$RG" \
@@ -121,8 +108,8 @@ VAULT_SCOPE="$(az keyvault show --name "$VAULT" --query id -o tsv)"
 VAULT_URL="$(az keyvault show --name "$VAULT" --query properties.vaultUri -o tsv)"
 
 echo "==> Granting the signed-in user secret and key access"
-# Writing the test secrets and keys and running the DeveloperTools mode all act
-# as the signed-in user; owning the vault does not grant data-plane access.
+# The seeding below and the DeveloperTools tests run as the signed-in user.
+# Owning the vault does not grant access to its contents
 CURRENT_USER_ID="$(az ad signed-in-user show --query id -o tsv)"
 for role in "Key Vault Secrets Officer" "Key Vault Crypto Officer"; do
     az role assignment create \
@@ -133,7 +120,7 @@ for role in "Key Vault Secrets Officer" "Key Vault Crypto Officer"; do
 done
 
 echo "==> Creating service principal $SP_NAME"
-# Reads secrets and signs with keys, which is all the backend needs.
+# The minimum that the backend needs: read secrets, sign with keys
 SP_JSON="$(az ad sp create-for-rbac \
     --name "$SP_NAME" \
     --role "Key Vault Secrets User" \
@@ -147,8 +134,7 @@ az role assignment create \
     --scope "$VAULT_SCOPE" -o none
 
 echo "==> Waiting for the role assignments to propagate"
-# Entra role assignments are eventually consistent; without this the first
-# request fails with a 403 that looks like a bug in the backend.
+# Entra role assignments take a while to apply. Until then requests fail with 403
 sleep 45
 
 echo "==> Writing the test secrets"
@@ -159,8 +145,7 @@ az keyvault secret set --vault-name "$VAULT" --name "$JSON_SECRET" \
     --value '{"password": "hunter2"}' -o none
 
 echo "==> Writing the tagged secrets and the signing keys"
-# The names and values the real-vault tests in warpgate-azure/tests/keyvault.rs
-# expect.
+# warpgate-azure/tests/keyvault.rs expects these names and values
 az keyvault secret set --vault-name "$VAULT" --name wgtest-tagged --value hunter2 \
     --tags warpgate=true team=a -o none
 az keyvault secret set --vault-name "$VAULT" --name wgtest-flag --value flagval \
@@ -177,15 +162,15 @@ if [ "$SSH_E2E" = "1" ]; then
     az keyvault key create --vault-name "$VAULT" --name "$CA_KEY" --kty EC --curve P-256 \
         --ops sign verify -o none
     SSH_TMP="$(mktemp -d)"
-    # The CA's public half, in the one-line form sshd reads.
+    # The CA's public key in the one-line format that sshd reads
     az keyvault key download --vault-name "$VAULT" --name "$CA_KEY" --encoding PEM \
         --file "$SSH_TMP/ca.pem"
     ssh-keygen -i -m PKCS8 -f "$SSH_TMP/ca.pem" > "$SSH_TMP/ca.pub"
     ssh-keygen -lf "$SSH_TMP/ca.pub"
 
     echo "==> Creating the VM $VM_NAME"
-    # Only this machine may reach port 22. The VM's own key is a throwaway:
-    # logins in the test use certificates, not this key.
+    # Only this machine may connect to port 22. The tests log in with certificates,
+    # not with this key
     ssh-keygen -q -t ed25519 -N "" -f "$SSH_TMP/vm_key"
     az network nsg create --resource-group "$RG" --name "$VM_NAME-nsg" -o none
     az network nsg rule create --resource-group "$RG" --nsg-name "$VM_NAME-nsg" \
@@ -199,9 +184,8 @@ if [ "$SSH_E2E" = "1" ]; then
         --query publicIpAddress -o tsv)"
 
     echo "==> Trusting the vault key as a user CA on the VM"
-    # A drop-in rather than an edit of sshd_config: Ubuntu includes
-    # sshd_config.d first, and sshd keeps the first value it sees, so this
-    # wins over any TrustedUserCAKeys line further down. sshd -T proves it.
+    # sshd uses the first value it finds, and Ubuntu includes sshd_config.d first.
+    # A drop-in therefore overrides any later TrustedUserCAKeys
     CA_PUB="$(cat "$SSH_TMP/ca.pub")"
     ca_install_output="$(az vm run-command invoke --resource-group "$RG" --name "$VM_NAME" \
         --command-id RunShellScript --query 'value[0].message' -o tsv --scripts "

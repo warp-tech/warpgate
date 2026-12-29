@@ -2,6 +2,7 @@ pub mod audit;
 pub mod export;
 pub mod reconcile;
 pub mod roles;
+pub mod secret_backends;
 pub mod ssh_client_keys;
 pub mod sync;
 pub mod target_groups;
@@ -276,28 +277,32 @@ pub(crate) mod tests {
         assert!(matches!(result, Err(ResourceError::NotFound)));
     }
 
-    #[tokio::test]
-    async fn a_vault_reference_needs_a_field() {
-        use warpgate_common::{VaultAuthConfig, VaultTokenAuth};
-        let db = db().await;
-        let backend = |name: &str, backend_type| SecretBackend::ActiveModel {
+    fn secret_backend(name: &str, backend_type: BackendType) -> SecretBackend::ActiveModel {
+        SecretBackend::ActiveModel {
             id: Set(Uuid::new_v4()),
             name: Set(name.into()),
             backend_type: Set(backend_type),
             address: Set("https://vault".into()),
             namespace: Set(None),
-            auth: Set(VaultAuthConfig::Token(VaultTokenAuth {
-                token: "t".to_string().into(),
-            })),
+            auth: Set(warpgate_common::SecretBackendAuth::Token(
+                warpgate_common::VaultTokenAuth {
+                    token: "t".to_string().into(),
+                },
+            )),
             tls_skip_verify: Set(false),
             allowed_paths: Set(String::new()),
             allowed_tags: Set(String::new()),
-        };
-        backend("vault", BackendType::Vault)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reference_has_to_fit_its_backend() {
+        let db = db().await;
+        secret_backend("vault", BackendType::Vault)
             .insert(&db)
             .await
             .unwrap();
-        backend("kv", BackendType::AzureKeyVault)
+        secret_backend("kv", BackendType::AzureKeyVault)
             .insert(&db)
             .await
             .unwrap();
@@ -308,9 +313,19 @@ pub(crate) mod tests {
             )
         };
 
-        let result = targets::create(&db, Actor::Admin, &with("secret://vault/kv/db")).await;
-        assert!(matches!(result, Err(ResourceError::InvalidSecretRef(_))));
-        // Neither the field, a secret without one, nor an unknown backend is refused
+        for bad in [
+            "secret://vault/kv/db",
+            "secret://vault/kv#password",
+            "secret://kv/db_password",
+            "secret://kv/db/v1/more",
+        ] {
+            let result = targets::create(&db, Actor::Admin, &with(bad)).await;
+            assert!(
+                matches!(result, Err(ResourceError::InvalidSecretRef(_))),
+                "{bad}"
+            );
+        }
+        // The field is optional for Key Vault, and unknown backends are allowed
         for ok in [
             "secret://vault/kv/db#password",
             "secret://kv/db",
@@ -331,6 +346,36 @@ pub(crate) mod tests {
         let result =
             targets::update(&db, Actor::Admin, plain.id, &with("secret://vault/kv/db")).await;
         assert!(matches!(result, Err(ResourceError::InvalidSecretRef(_))));
+    }
+
+    #[tokio::test]
+    async fn a_target_cannot_sign_with_a_vault_backend_that_admits_by_tag_only() {
+        let db = db().await;
+        let backend = |name: &str, backend_type| SecretBackend::ActiveModel {
+            allowed_tags: Set("team=a".into()),
+            ..secret_backend(name, backend_type)
+        };
+        for (name, backend_type) in [
+            ("vault", BackendType::Vault),
+            ("kv", BackendType::AzureKeyVault),
+        ] {
+            backend(name, backend_type).insert(&db).await.unwrap();
+        }
+        let with = |backend: &str| {
+            target(
+                backend,
+                json!({"ssh": {"host": "h", "username": "u", "auth":
+                    {"kind": "certificate", "backend": backend, "role": "r"}}}),
+            )
+        };
+        let result = targets::create(&db, Actor::Admin, &with("vault")).await;
+        assert!(matches!(result, Err(ResourceError::InvalidSecretRef(_))));
+        for ok in ["kv", "later"] {
+            targets::create(&db, Actor::Admin, &with(ok))
+                .await
+                .unwrap()
+                .skip_audit();
+        }
     }
 
     #[tokio::test]

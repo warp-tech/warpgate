@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use poem_openapi::registry::{MetaSchemaRef, Registry};
@@ -10,6 +11,7 @@ use poem_openapi::{Enum, Object, Union};
 use sea_orm::prelude::StringLen;
 use sea_orm::{DeriveActiveEnum, EnumIter, FromJsonQueryResult};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use tokio::time::error::Elapsed;
 
 use crate::encryption::EncryptionError;
 use crate::{AzureCredentials, Secret, StoredSecret, UserFacingReason, WarpgateError};
@@ -111,19 +113,34 @@ pub struct AzureKeyVaultAuth {
     pub credentials: AzureCredentials,
 }
 
-/// How a backend signs in. `Azure` is for Azure Key Vault backends, the
-/// others for Vault / OpenBao.
+/// Sign-in settings of a backend. `Azure` is for Azure Key Vault, the others are
+/// for Vault / OpenBao
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Union, FromJsonQueryResult)]
 #[serde(tag = "method")]
-#[oai(rename = "SecretBackendAuth", discriminator_name = "method", one_of)]
-pub enum VaultAuthConfig {
+#[oai(discriminator_name = "method", one_of)]
+pub enum SecretBackendAuth {
     Token(VaultTokenAuth),
     AppRole(VaultAppRoleAuth),
     Kubernetes(VaultKubernetesAuth),
     Azure(AzureKeyVaultAuth),
 }
 
-impl VaultAuthConfig {
+/// Sign-in settings for Vault / OpenBao
+#[derive(Debug, Clone)]
+pub enum VaultAuthConfig {
+    Token(VaultTokenAuth),
+    AppRole(VaultAppRoleAuth),
+    Kubernetes(VaultKubernetesAuth),
+}
+
+/// A backend type with a sign-in method that applies to it
+#[derive(Debug, Clone)]
+pub enum SecretBackendConnection {
+    Vault(VaultAuthConfig),
+    AzureKeyVault(AzureCredentials),
+}
+
+impl SecretBackendAuth {
     /// Exposes inner secret for redaction/restore
     pub const fn secret(&self) -> Option<&StoredSecret> {
         match self {
@@ -143,7 +160,7 @@ impl VaultAuthConfig {
         }
     }
 
-    /// The name of the sign-in method, as the API calls it
+    /// The sign-in method's name in the API
     pub const fn method(&self) -> &'static str {
         match self {
             Self::Token(_) => "Token",
@@ -153,13 +170,28 @@ impl VaultAuthConfig {
         }
     }
 
-    /// Whether this sign-in method belongs to the given kind of backend
-    pub const fn fits(&self, backend_type: BackendType) -> bool {
-        matches!(self, Self::Azure(_)) == matches!(backend_type, BackendType::AzureKeyVault)
+    /// `None` if this sign-in method does not apply to the backend type
+    pub fn connection(&self, backend_type: BackendType) -> Option<SecretBackendConnection> {
+        let vault = match (backend_type, self.clone()) {
+            (BackendType::AzureKeyVault, Self::Azure(auth)) => {
+                return Some(SecretBackendConnection::AzureKeyVault(auth.credentials));
+            }
+            (BackendType::AzureKeyVault, _) | (_, Self::Azure(_)) => return None,
+            (BackendType::Vault | BackendType::OpenBao, Self::Token(auth)) => {
+                VaultAuthConfig::Token(auth)
+            }
+            (BackendType::Vault | BackendType::OpenBao, Self::AppRole(auth)) => {
+                VaultAuthConfig::AppRole(auth)
+            }
+            (BackendType::Vault | BackendType::OpenBao, Self::Kubernetes(auth)) => {
+                VaultAuthConfig::Kubernetes(auth)
+            }
+        };
+        Some(SecretBackendConnection::Vault(vault))
     }
 }
 
-impl StoredSecrets for VaultAuthConfig {
+impl StoredSecrets for SecretBackendAuth {
     fn stored_secrets_mut(&mut self) -> Vec<&mut StoredSecret> {
         self.secret_mut().into_iter().collect()
     }
@@ -170,14 +202,14 @@ pub struct SecretBackendConfig {
     pub name: String,
     pub address: String,
     pub namespace: Option<String>,
-    pub auth: VaultAuthConfig,
+    pub connection: SecretBackendConnection,
     pub tls_skip_verify: bool,
     /// Path prefixes the backend may be used for, empty = any: `mount/path`
-    /// for a KV read, `mount/sign/role` for SSH certificate signing, the
-    /// secret name for Azure Key Vault
+    /// for a KV read, `mount/sign/role` for SSH certificate signing, the exact
+    /// secret or key name for Azure Key Vault
     pub allowed_paths: Vec<String>,
-    /// Tags that also admit an item, empty = none: `key=value` or a bare
-    /// `key`. See [`access_for_name`].
+    /// Tags that also allow an item, empty = none: `key=value`, or `key` for any
+    /// value
     pub allowed_tags: Vec<String>,
 }
 
@@ -194,17 +226,17 @@ pub fn path_allowed(allowed: &[String], path: &str) -> bool {
         })
 }
 
-/// What the name of an item settles about whether a backend may serve it.
+/// Result of checking an item's name against the filters
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameAccess {
     Allowed,
     Denied,
-    /// The name does not settle it, the item's tags do: [`tags_allowed`]
+    /// Depends on the item's tags, see [`tags_allowed`]
     NeedsTags,
 }
 
-/// An item is allowed when no filter is set, when its name matches a path
-/// prefix, or when it carries an allowed tag.
+/// An item is allowed if there are no filters, if its name matches a path prefix,
+/// or if it has an allowed tag
 pub fn access_for_name(
     allowed_paths: &[String],
     allowed_tags: &[String],
@@ -220,7 +252,7 @@ pub fn access_for_name(
     }
 }
 
-/// `key=value` matches the exact tag, a bare `key` any value of it.
+/// `key=value` matches the exact tag, `key` matches any value
 pub fn tags_allowed(allowed_tags: &[String], tags: &HashMap<String, String>) -> bool {
     allowed_tags
         .iter()
@@ -230,7 +262,7 @@ pub fn tags_allowed(allowed_tags: &[String], tags: &HashMap<String, String>) -> 
         })
 }
 
-/// Whether a backend with these filters serves an item, given its tags.
+/// Whether the filters allow an item with these tags
 pub fn item_allowed(
     allowed_paths: &[String],
     allowed_tags: &[String],
@@ -244,7 +276,7 @@ pub fn item_allowed(
     }
 }
 
-/// An entry of `allowed_tags`, as `key=value` or `key`
+/// Accepts `key=value` or `key`
 pub fn validate_tag_filter(entry: &str) -> Result<(), String> {
     let key = entry.split_once('=').map_or(entry, |(key, _)| key);
     if key.is_empty() || key != key.trim() || entry.chars().any(char::is_control) {
@@ -257,10 +289,12 @@ pub fn validate_tag_filter(entry: &str) -> Result<(), String> {
 
 pub const REFERENCE_SCHEME: &str = "secret://";
 
-/// `secret://backend/path[#field]`, a secret in one of the configured
-/// backends. What the path and field mean is up to the backend: Vault reads
-/// `#field` of the entry at `mount/path` in a KV v2 engine, Azure Key Vault
-/// reads the secret `name[/version]` and takes no field.
+/// A reference to a secret in a configured backend: `secret://backend/path[#field]`.
+///
+/// - Vault / OpenBao: the path is `mount/path` of a KV v2 entry, and the field is
+///   required
+/// - Azure Key Vault: the path is `name[/version]`, and the field is a key of a JSON
+///   value
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SecretRef {
     pub backend: String,
@@ -314,16 +348,16 @@ impl FromStr for SecretRef {
     }
 }
 
-/// What a reachability check found
+/// Result of a reachability check
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
     Healthy,
-    /// The server answered, but refused the credentials access to list its
-    /// contents. References may still resolve where access is granted per item.
+    /// The server accepts the credentials, but does not let them list its
+    /// contents. References may still resolve if access is granted per item
     NotAuthorised,
 }
 
-/// What a backend holds that a reference or a signing target can name
+/// The kinds of items in a backend
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[oai(rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
@@ -336,35 +370,60 @@ pub enum ItemKind {
     SshRole,
 }
 
-/// An item of a backend, as listed for a preview or a picker. Never carries a
-/// value.
+/// A listed item of a backend, without its value
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Object)]
 pub struct BackendItem {
     pub name: String,
     pub kind: ItemKind,
-    /// Empty where listing them would cost a request per item and no filter
-    /// needs them
+    /// Also empty if the backend did not have to read the tags
     pub tags: HashMap<String, String>,
     /// Not disabled, not expired and already valid
     pub enabled: bool,
-    /// Whether the backend's filters admit it
+    /// The backend's filters allow it
     pub allowed: bool,
 }
 
-/// The most items one listing returns
+/// The most items of one kind a listing returns
 pub const MAX_LISTED: usize = 500;
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Object)]
+/// Time limit for a whole listing, across all its requests
+pub const LIST_DEADLINE: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListScope {
+    /// Every item, including those that the filters refuse
+    All,
+    /// Only enabled items that the filters allow
+    Usable,
+}
+
+#[derive(Debug, Clone)]
 pub struct Listing {
+    scope: ListScope,
     pub items: Vec<BackendItem>,
-    /// More items exist than [`MAX_LISTED`]
+    /// More items exist than are listed
     pub truncated: bool,
+    /// Parts of the backend that Warpgate's credentials may not list
+    pub skipped: Vec<String>,
 }
 
 impl Listing {
-    /// Adds an item, or returns `false` when the listing is full
+    pub const fn new(scope: ListScope) -> Self {
+        Self {
+            scope,
+            items: vec![],
+            truncated: false,
+            skipped: vec![],
+        }
+    }
+
+    /// Adds an item if it is in scope. Returns `false` once [`MAX_LISTED`] items of
+    /// its kind have been added
     pub fn push(&mut self, item: BackendItem) -> bool {
-        if self.items.len() >= MAX_LISTED {
+        if self.scope == ListScope::Usable && !(item.allowed && item.enabled) {
+            return true;
+        }
+        if self.items.iter().filter(|i| i.kind == item.kind).count() >= MAX_LISTED {
             self.truncated = true;
             return false;
         }
@@ -372,10 +431,24 @@ impl Listing {
         true
     }
 
-    pub fn sorted(mut self) -> Self {
+    /// Ends a listing that ran under [`LIST_DEADLINE`]. After a timeout, the items
+    /// found so far are kept
+    pub fn finish(
+        mut self,
+        outcome: Result<Result<(), SecretError>, Elapsed>,
+    ) -> Result<Self, SecretError> {
+        match outcome {
+            Ok(result) => result?,
+            Err(_) if self.items.is_empty() => {
+                return Err(SecretError::Backend(
+                    "the backend did not finish listing in time".into(),
+                ));
+            }
+            Err(_) => self.truncated = true,
+        }
         self.items
             .sort_by(|a, b| (&a.name, a.kind as u8).cmp(&(&b.name, b.kind as u8)));
-        self
+        Ok(self)
     }
 }
 
@@ -385,13 +458,75 @@ pub struct ItemVersion {
     pub enabled: bool,
 }
 
-/// What a reference to an item may still need: a version and a field
+/// Versions and fields that a reference to an item can use
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Object)]
 pub struct ItemDetails {
-    /// Newest first; empty for a backend without versions in a reference
+    /// Newest first. Azure Key Vault only
     pub versions: Vec<ItemVersion>,
-    /// Top-level keys of a JSON secret, only when asked for
+    /// Top-level keys of a JSON secret. Empty unless they were requested
     pub fields: Vec<String>,
+}
+
+/// The target's sshd logs the certificate key ID verbatim; this keeps a long
+/// username from flooding that log.
+const MAX_SSH_KEY_ID: usize = 256;
+
+/// A request to sign an SSH user certificate
+#[derive(Debug, Clone, Copy)]
+pub struct SshCertificateRequest<'a> {
+    public_key: &'a str,
+    principal: &'a str,
+    key_id: &'a str,
+}
+
+impl<'a> SshCertificateRequest<'a> {
+    /// `public_key` is in OpenSSH format
+    pub fn new(
+        public_key: &'a str,
+        principal: &'a str,
+        key_id: &'a str,
+    ) -> Result<Self, SecretError> {
+        // Vault reads `valid_principals` as a comma-separated list, so a comma
+        // would widen the certificate to accounts nobody named.
+        if principal.is_empty()
+            || principal.contains(',')
+            || principal.chars().any(char::is_control)
+        {
+            return Err(SecretError::InvalidSshSigningRequest(format!(
+                "principal {principal:?}"
+            )));
+        }
+        if key_id.len() > MAX_SSH_KEY_ID || key_id.chars().any(char::is_control) {
+            return Err(SecretError::InvalidSshSigningRequest(format!(
+                "key ID {key_id:?}"
+            )));
+        }
+        Ok(Self {
+            public_key,
+            principal,
+            key_id,
+        })
+    }
+
+    pub const fn public_key(&self) -> &'a str {
+        self.public_key
+    }
+
+    pub const fn principal(&self) -> &'a str {
+        self.principal
+    }
+
+    pub const fn key_id(&self) -> &'a str {
+        self.key_id
+    }
+}
+
+/// Strings are returned unquoted, other values as JSON
+pub fn field_value(value: &serde_json::Value) -> Secret<String> {
+    Secret::new(match value {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    })
 }
 
 #[async_trait]
@@ -768,7 +903,7 @@ mod tests {
             access_for_name(&paths, &filter, "other"),
             NameAccess::NeedsTags
         );
-        // Tags alone: an empty prefix list must not allow every name
+        // With tag filters, an empty path list does not allow every name
         assert_eq!(access_for_name(&[], &filter, "x"), NameAccess::NeedsTags);
 
         assert!(tags_allowed(&filter, &tags(&[("warpgate", "true")])));
@@ -792,23 +927,29 @@ mod tests {
 
     #[test]
     fn auth_methods_fit_their_backend_type() {
-        let azure = VaultAuthConfig::Azure(AzureKeyVaultAuth {
+        let azure = SecretBackendAuth::Azure(AzureKeyVaultAuth {
             credentials: AzureCredentials::WorkloadIdentity(Default::default()),
         });
-        let token = VaultAuthConfig::Token(VaultTokenAuth {
+        let token = SecretBackendAuth::Token(VaultTokenAuth {
             token: StoredSecret::default(),
         });
-        assert!(azure.fits(BackendType::AzureKeyVault));
-        assert!(!azure.fits(BackendType::Vault));
-        assert!(token.fits(BackendType::OpenBao));
-        assert!(!token.fits(BackendType::AzureKeyVault));
+        assert!(matches!(
+            azure.connection(BackendType::AzureKeyVault),
+            Some(SecretBackendConnection::AzureKeyVault(_))
+        ));
+        assert!(azure.connection(BackendType::Vault).is_none());
+        assert!(matches!(
+            token.connection(BackendType::OpenBao),
+            Some(SecretBackendConnection::Vault(VaultAuthConfig::Token(_)))
+        ));
+        assert!(token.connection(BackendType::AzureKeyVault).is_none());
     }
 
-    /// Pins the stored form of the Azure sign-in, which lives in a JSON column.
+    /// Saved backends store the Azure sign-in in this format
     #[test]
     fn azure_auth_stored_form() {
         let json = r#"{"method":"Azure","credentials":{"mode":"ServicePrincipal","tenant_id":"t","client_id":"c","client_secret":"s"}}"#;
-        let mut auth: VaultAuthConfig = serde_json::from_str(json).unwrap();
+        let mut auth: SecretBackendAuth = serde_json::from_str(json).unwrap();
         assert_eq!(serde_json::to_string(&auth).unwrap(), json);
         assert_eq!(auth.secret().unwrap().stored_value(), "s");
         auth.redact();
@@ -969,36 +1110,59 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn a_prefix_or_a_tag_admits_an_item() {
-        let tags = |kv: &[(&str, &str)]| {
-            kv.iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect::<HashMap<_, _>>()
-        };
-        let paths = vec!["app-db".to_string()];
-        let team = vec!["team=a".to_string()];
-        assert!(item_allowed(&[], &[], "x", &tags(&[])));
-        assert!(item_allowed(&paths, &team, "app-db", &tags(&[])));
-        assert!(item_allowed(&paths, &team, "db", &tags(&[("team", "a")])));
-        assert!(!item_allowed(&paths, &team, "db", &tags(&[("team", "b")])));
-        assert!(!item_allowed(&paths, &[], "db", &tags(&[("team", "a")])));
+    fn item(n: usize, kind: ItemKind, allowed: bool) -> BackendItem {
+        BackendItem {
+            name: format!("{n:04}"),
+            kind,
+            tags: HashMap::new(),
+            enabled: true,
+            allowed,
+        }
     }
 
     #[test]
-    fn a_listing_stops_at_the_cap() {
-        let item = |n: usize| BackendItem {
-            name: format!("{n:04}"),
-            kind: ItemKind::Secret,
-            tags: HashMap::new(),
-            enabled: true,
-            allowed: true,
-        };
-        let mut listing = Listing::default();
-        assert!((0..MAX_LISTED).all(|n| listing.push(item(n))));
+    fn one_kind_does_not_crowd_out_another() {
+        let mut listing = Listing::new(ListScope::All);
+        assert!((0..MAX_LISTED).all(|n| listing.push(item(n, ItemKind::Secret, true))));
         assert!(!listing.truncated);
-        assert!(!listing.push(item(MAX_LISTED)));
+        assert!(!listing.push(item(MAX_LISTED, ItemKind::Secret, true)));
         assert!(listing.truncated);
-        assert_eq!(listing.items.len(), MAX_LISTED);
+        assert!(listing.push(item(0, ItemKind::Key, true)));
+        assert_eq!(listing.items.len(), MAX_LISTED + 1);
+    }
+
+    #[test]
+    fn items_out_of_scope_do_not_count_towards_the_cap() {
+        let mut listing = Listing::new(ListScope::Usable);
+        assert!((0..=MAX_LISTED).all(|n| listing.push(item(n, ItemKind::Secret, false))));
+        assert!(listing.push(item(9999, ItemKind::Secret, true)));
+        assert!(!listing.truncated);
+        assert_eq!(listing.items.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_listing_out_of_time_keeps_what_it_found() {
+        let late = || tokio::time::timeout(Duration::ZERO, std::future::pending());
+        assert!(Listing::new(ListScope::All).finish(late().await).is_err());
+        let mut listing = Listing::new(ListScope::All);
+        listing.push(item(1, ItemKind::Secret, true));
+        let listing = listing.finish(late().await).unwrap();
+        assert!(listing.truncated);
+        assert_eq!(listing.items.len(), 1);
+    }
+
+    #[test]
+    fn a_certificate_names_one_account_and_a_short_key_id() {
+        let long = "a".repeat(MAX_SSH_KEY_ID + 1);
+        assert!(SshCertificateRequest::new("k", "root", &long[1..]).is_ok());
+        for (principal, key_id) in [("", "id"), ("a,b", "id"), ("root", "a\n"), ("root", &long)] {
+            assert!(
+                matches!(
+                    SshCertificateRequest::new("k", principal, key_id),
+                    Err(SecretError::InvalidSshSigningRequest(_))
+                ),
+                "{principal:?} {key_id:?}"
+            );
+        }
     }
 }

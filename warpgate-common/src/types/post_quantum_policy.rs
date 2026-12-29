@@ -155,7 +155,7 @@ pub enum PostQuantumService {
     Ldap,
     /// OpenID Connect providers and the Google Directory API
     Sso,
-    /// Vault and OpenBao
+    /// Vault, OpenBao and Azure Key Vault
     SecretBackends,
     /// S3 and Azure Blob Storage
     RecordingStorage,

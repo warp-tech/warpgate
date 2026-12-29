@@ -1,7 +1,6 @@
-//! Exercises the Key Vault backend against a real vault.
+//! Tests the Key Vault backend against a real vault.
 //!
-//! There is no Key Vault emulator, so these are `#[ignore]`d and an ordinary
-//! `cargo test` reports them as ignored. Run them with
+//! There is no Key Vault emulator, and these tests are `#[ignore]`d. Run them with
 //! `cargo test -p warpgate-azure --test keyvault -- --ignored`.
 //!
 //! Required:
@@ -24,8 +23,8 @@ use russh::keys::ssh_key::{Algorithm, Certificate, PrivateKey};
 use warpgate_azure::{AzureCredentials, KeyVaultBackend, ServicePrincipalCredentials};
 use warpgate_common::helpers::rng::get_crypto_rng;
 use warpgate_common::{
-    AzureKeyVaultAuth, ItemKind, SecretBackendConfig, SecretError, SecretRef, SecretResolver,
-    VaultAuthConfig,
+    ItemKind, ListScope, SecretBackendConfig, SecretBackendConnection, SecretError, SecretRef,
+    SecretResolver, SshCertificateRequest,
 };
 use warpgate_tls::TlsCryptoLevel;
 
@@ -34,22 +33,21 @@ fn env(name: &str) -> String {
 }
 
 fn backend(allowed_paths: &[&str], allowed_tags: &[&str]) -> KeyVaultBackend {
+    let credentials = AzureCredentials::ServicePrincipal(ServicePrincipalCredentials {
+        tenant_id: env("WARPGATE_AZURE_TEST_TENANT_ID"),
+        client_id: env("WARPGATE_AZURE_TEST_CLIENT_ID"),
+        client_secret: env("WARPGATE_AZURE_TEST_CLIENT_SECRET").into(),
+    });
     let config = SecretBackendConfig {
         name: "kv".into(),
         address: env("WARPGATE_AZURE_TEST_KEYVAULT_URL"),
         namespace: None,
-        auth: VaultAuthConfig::Azure(AzureKeyVaultAuth {
-            credentials: AzureCredentials::ServicePrincipal(ServicePrincipalCredentials {
-                tenant_id: env("WARPGATE_AZURE_TEST_TENANT_ID"),
-                client_id: env("WARPGATE_AZURE_TEST_CLIENT_ID"),
-                client_secret: env("WARPGATE_AZURE_TEST_CLIENT_SECRET").into(),
-            }),
-        }),
+        connection: SecretBackendConnection::AzureKeyVault(credentials.clone()),
         tls_skip_verify: false,
         allowed_paths: allowed_paths.iter().map(|s| (*s).to_owned()).collect(),
         allowed_tags: allowed_tags.iter().map(|s| (*s).to_owned()).collect(),
     };
-    KeyVaultBackend::new(&config, TlsCryptoLevel::Normal).unwrap()
+    KeyVaultBackend::new(&config, &credentials, TlsCryptoLevel::Normal).unwrap()
 }
 
 async fn read(backend: &KeyVaultBackend, name: &str) -> Result<String, SecretError> {
@@ -65,9 +63,8 @@ async fn sign(backend: &KeyVaultBackend, key: &str) -> Result<String, SecretErro
     backend
         .sign_ssh_key(
             key,
-            &subject.public_key().to_openssh().unwrap(),
-            "root",
-            "test",
+            SshCertificateRequest::new(&subject.public_key().to_openssh().unwrap(), "root", "test")
+                .unwrap(),
         )
         .await
 }
@@ -82,7 +79,7 @@ async fn an_exact_tag_admits_a_secret() {
     let b = backend(&[], &["warpgate=true"]);
     assert_eq!(read(&b, "wgtest-tagged").await.unwrap(), "hunter2");
     assert!(not_allowed(read(&b, "wgtest-untagged").await));
-    // The tag exists on this one, with another value
+    // This one has the tag with another value
     assert!(not_allowed(read(&b, "wgtest-flag").await));
 }
 
@@ -107,14 +104,14 @@ async fn a_prefix_or_a_tag_admits_a_secret() {
 #[tokio::test]
 #[ignore = "needs a real Azure key vault"]
 async fn a_missing_item_is_a_refusal_when_only_tags_admit() {
-    // No version and no name can tell the caller what exists
+    // The error must not reveal which names or versions exist
     let b = backend(&[], &["warpgate=true"]);
     assert!(not_allowed(read(&b, "wgtest-absent").await));
     assert!(not_allowed(
         read(&b, &format!("wgtest-tagged/{}", "0".repeat(32))).await
     ));
     assert!(not_allowed(sign(&b, "wgtest-absent-key").await));
-    // A name a prefix admits is plainly missing
+    // A name on the allowed list may be reported as missing
     let b = backend(&["wgtest-absent"], &["warpgate=true"]);
     assert!(matches!(
         read(&b, "wgtest-absent").await,
@@ -149,7 +146,10 @@ async fn a_prefix_admits_a_signing_key_without_a_tag() {
 #[tokio::test]
 #[ignore = "needs a real Azure key vault"]
 async fn a_listing_marks_what_the_filters_admit_and_shows_no_value() {
-    let listing = backend(&[], &["warpgate=true"]).list().await.unwrap();
+    let listing = backend(&[], &["warpgate=true"])
+        .list(ListScope::All)
+        .await
+        .unwrap();
     let find = |name: &str, kind: ItemKind| {
         listing
             .items
@@ -172,8 +172,11 @@ async fn a_listing_marks_what_the_filters_admit_and_shows_no_value() {
             .all(|v| !shown.contains(v))
     );
 
-    // A prefix admits an item with no tag at all
-    let listing = backend(&["wgtest-untagged"], &[]).list().await.unwrap();
+    // An allowed name needs no tag
+    let listing = backend(&["wgtest-untagged"], &[])
+        .list(ListScope::All)
+        .await
+        .unwrap();
     assert!(
         listing
             .items
@@ -192,15 +195,15 @@ async fn a_listing_marks_what_the_filters_admit_and_shows_no_value() {
 #[ignore = "needs a real Azure key vault"]
 async fn details_list_versions_and_refuse_fields_of_a_plain_secret() {
     let b = backend(&[], &["warpgate=true"]);
-    let details = b.details("wgtest-tagged", false).await.unwrap();
+    let details = b.details("wgtest-tagged", None, false).await.unwrap();
     assert!(!details.versions.is_empty());
     assert!(details.versions[0].enabled);
     assert!(details.fields.is_empty());
-    // The value is not a JSON object, so there are no fields to offer
+    // The value is not a JSON object and has no fields
     assert!(matches!(
-        b.details("wgtest-tagged", true).await,
+        b.details("wgtest-tagged", None, true).await,
         Err(SecretError::InvalidRef(_))
     ));
-    // What the filters hide has no versions to offer either
-    assert!(not_allowed(b.details("wgtest-untagged", false).await));
+    // Versions are only listed for allowed items
+    assert!(not_allowed(b.details("wgtest-untagged", None, false).await));
 }

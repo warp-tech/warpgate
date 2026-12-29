@@ -3,6 +3,7 @@ use std::future::Future;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use azure_core::error::ErrorKind;
 use azure_core::http::StatusCode;
 use azure_core::time::OffsetDateTime;
 use azure_security_keyvault_keys::models::{KeyClientSignOptions, SignParameters};
@@ -13,11 +14,13 @@ use azure_security_keyvault_secrets::models::{
 use azure_security_keyvault_secrets::{SecretClient, SecretClientOptions};
 use futures::TryStreamExt;
 use russh::keys::PublicKey;
-use tracing::info;
-use warpgate_common::secrets::{NameAccess, access_for_name, item_allowed, tags_allowed};
+use tracing::{info, warn};
+use warpgate_common::secrets::{
+    LIST_DEADLINE, NameAccess, access_for_name, field_value, item_allowed, tags_allowed,
+};
 use warpgate_common::{
-    BackendItem, Health, ItemDetails, ItemKind, ItemVersion, Listing, Secret, SecretBackendConfig,
-    SecretError, SecretRef, SecretResolver, VaultAuthConfig,
+    AzureCredentials, BackendItem, Health, ItemDetails, ItemKind, ItemVersion, ListScope, Listing,
+    Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, SshCertificateRequest,
 };
 use warpgate_tls::TlsCryptoLevel;
 
@@ -25,38 +28,35 @@ use crate::blob::client_options;
 use crate::credentials::token_credential;
 use crate::ssh_ca::{CaKey, Unsigned};
 
-/// The target's sshd logs the certificate key ID verbatim; this keeps a long
-/// username from flooding that log.
-const MAX_SSH_KEY_ID: usize = 256;
-
-/// Versions of one secret a picker is offered
+/// The most versions of one secret that a picker shows
 const MAX_VERSIONS: usize = 100;
 
-/// Bounds every Key Vault round-trip, sign-in included, so a stalled endpoint
-/// fails a connection attempt instead of holding it.
+/// Applies to every Key Vault request, sign-in included. A stalled endpoint must
+/// not block a connection attempt
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Resolves `secret://backend/name[/version]` against one Azure Key Vault.
+/// Resolves `secret://backend/name[/version]` against one Azure Key Vault
 pub struct KeyVaultBackend {
     name: String,
     client: SecretClient,
     keys: KeyClient,
-    /// Secret and key names this backend may be asked for, and the tags that
-    /// also admit one; both empty = any.
+    /// Exact secret and key names. If this and `allowed_tags` are both empty,
+    /// every name is allowed
     allowed_paths: Vec<String>,
     allowed_tags: Vec<String>,
 }
 
 impl KeyVaultBackend {
+    /// Checks that `reference` has the form `name[/version]`
+    pub fn check_reference(reference: &SecretRef) -> Result<(), SecretError> {
+        secret_location(reference).map(|_| ())
+    }
+
     pub fn new(
         config: &SecretBackendConfig,
+        credentials: &AzureCredentials,
         crypto_level: TlsCryptoLevel,
     ) -> Result<Self, SecretError> {
-        let VaultAuthConfig::Azure(auth) = &config.auth else {
-            return Err(SecretError::Backend(
-                "an Azure Key Vault backend signs in with Azure credentials".into(),
-            ));
-        };
         if !config.address.starts_with("https://") {
             return Err(SecretError::Backend(
                 "the Key Vault URL must use https".into(),
@@ -64,7 +64,7 @@ impl KeyVaultBackend {
         }
         let client_options = client_options(crypto_level)
             .map_err(|e| SecretError::Backend(format!("Key Vault client: {e}")))?;
-        let credential = token_credential(&auth.credentials, &client_options)
+        let credential = token_credential(credentials, &client_options)
             .map_err(|e| SecretError::Backend(format!("Azure credentials: {e}")))?;
         let keys = KeyClient::new(
             &config.address,
@@ -99,8 +99,8 @@ impl KeyVaultBackend {
         }
     }
 
-    /// What a missing item is reported as. Where a tag admitted the name, not
-    /// finding it must not tell a caller which names exist.
+    /// With tag filters, a missing item is reported as not allowed. Otherwise the
+    /// error would reveal which names exist
     fn missing(&self, access: NameAccess, path: &str) -> SecretError {
         if access == NameAccess::NeedsTags {
             self.not_allowed(path)
@@ -111,13 +111,31 @@ impl KeyVaultBackend {
         }
     }
 
+    /// Key Vault answers 403 for a disabled item. With tag filters that is also
+    /// reported as not allowed, because it would reveal that the name exists
+    fn request_error(
+        &self,
+        access: NameAccess,
+        path: &str,
+        request: &str,
+        error: &azure_core::Error,
+    ) -> SecretError {
+        if error.http_status() == Some(StatusCode::NotFound) {
+            self.missing(access, path)
+        } else if access == NameAccess::NeedsTags && is_unauthorised(error) {
+            warn!(%error, "{request}: refused before its tags could be read");
+            self.not_allowed(path)
+        } else {
+            SecretError::Backend(format!("{request}: {error}"))
+        }
+    }
+
     fn tagged_allowed(&self, tags: Option<&HashMap<String, String>>) -> bool {
         tags.is_some_and(|tags| tags_allowed(&self.allowed_tags, tags))
     }
 
-    /// Lists one page of secret names, which proves the vault is reachable and
-    /// signs Warpgate in. A 403 still proves both, but is reported apart:
-    /// access may be granted per secret rather than on the vault.
+    /// Lists one page of secret names. A 403 also proves that the vault answers
+    /// and accepts the sign-in, because access may be granted per secret
     pub async fn health(&self) -> Result<Health, SecretError> {
         let options = SecretClientListSecretPropertiesOptions {
             maxresults: Some(1),
@@ -151,56 +169,65 @@ impl KeyVaultBackend {
         }
     }
 
-    /// Every secret and key of the vault, each marked with whether the filters
-    /// admit it. Needs permission to list, which resolving does not.
-    pub async fn list(&self) -> Result<Listing, SecretError> {
-        let failed = |e: azure_core::Error| SecretError::Backend(format!("Key Vault list: {e}"));
-        timed(async {
-            let mut listing = Listing::default();
-            let mut secrets = self.client.list_secret_properties(None)?;
-            while let Some(p) = secrets.try_next().await? {
-                let (enabled, not_before, expires) = p
-                    .attributes
-                    .map(|a| (a.enabled, a.not_before, a.expires))
-                    .unwrap_or_default();
-                if let Some(name) = p.id.as_deref().and_then(last_segment)
-                    && !listing.push(self.item(
-                        name,
-                        ItemKind::Secret,
-                        p.tags,
-                        usable(enabled, not_before, expires),
-                    ))
-                {
-                    return Ok(listing);
-                }
-            }
-            let mut keys = self.keys.list_key_properties(None)?;
-            while let Some(p) = keys.try_next().await? {
-                let (enabled, not_before, expires) = p
-                    .attributes
-                    .map(|a| (a.enabled, a.not_before, a.expires))
-                    .unwrap_or_default();
-                if let Some(name) = p.kid.as_deref().and_then(last_segment)
-                    && !listing.push(self.item(
-                        name,
-                        ItemKind::Key,
-                        p.tags,
-                        usable(enabled, not_before, expires),
-                    ))
-                {
-                    break;
-                }
-            }
-            Ok(listing)
+    /// Lists the secrets and keys of the vault. This needs the list permission,
+    /// which resolving does not. A kind that may not be listed is skipped
+    pub async fn list(&self, scope: ListScope) -> Result<Listing, SecretError> {
+        let mut listing = Listing::new(scope);
+        let outcome = tokio::time::timeout(LIST_DEADLINE, async {
+            let secrets = self.list_secrets(&mut listing).await;
+            skip_unauthorised(secrets, "secrets", &mut listing)?;
+            let keys = self.list_keys(&mut listing).await;
+            skip_unauthorised(keys, "keys", &mut listing)
         })
-        .await?
-        .map(Listing::sorted)
-        .map_err(failed)
+        .await;
+        listing.finish(outcome)
     }
 
-    /// The versions a reference to secret `name` can pin, and with
-    /// `with_fields` the top-level keys of its JSON value. Never the value.
-    pub async fn details(&self, name: &str, with_fields: bool) -> Result<ItemDetails, SecretError> {
+    async fn list_secrets(&self, listing: &mut Listing) -> Result<(), azure_core::Error> {
+        let mut secrets = self.client.list_secret_properties(None)?;
+        while let Some(p) = secrets.try_next().await? {
+            let a = p.attributes.unwrap_or_default();
+            if let Some(name) = p.id.as_deref().and_then(last_segment)
+                && !listing.push(self.item(
+                    name,
+                    ItemKind::Secret,
+                    p.tags,
+                    usable(a.enabled, a.not_before, a.expires),
+                ))
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn list_keys(&self, listing: &mut Listing) -> Result<(), azure_core::Error> {
+        let mut keys = self.keys.list_key_properties(None)?;
+        while let Some(p) = keys.try_next().await? {
+            let a = p.attributes.unwrap_or_default();
+            if let Some(name) = p.kid.as_deref().and_then(last_segment)
+                && !listing.push(self.item(
+                    name,
+                    ItemKind::Key,
+                    p.tags,
+                    usable(a.enabled, a.not_before, a.expires),
+                ))
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// The versions of secret `name` and, with `with_fields`, the top-level keys
+    /// of its JSON value. The keys are read from `version`, or from the newest
+    /// version if it is `None`
+    pub async fn details(
+        &self,
+        name: &str,
+        version: Option<&str>,
+        with_fields: bool,
+    ) -> Result<ItemDetails, SecretError> {
         if !valid_name(name) {
             return Err(SecretError::InvalidRef(name.to_owned()));
         }
@@ -213,11 +240,9 @@ impl KeyVaultBackend {
             admitted_versions(versions, access, &self.allowed_tags).await
         })
         .await?
-        .map_err(|e| match e.http_status() {
-            Some(StatusCode::NotFound) => self.missing(access, name),
-            _ => SecretError::Backend(format!("Key Vault versions of {name}: {e}")),
+        .map_err(|e| {
+            self.request_error(access, name, &format!("Key Vault versions of {name}"), &e)
         })?;
-        // Only tags admit it, and no version carries one
         if access == NameAccess::NeedsTags && found.is_empty() {
             return Err(self.not_allowed(name));
         }
@@ -226,10 +251,13 @@ impl KeyVaultBackend {
         let fields = if with_fields {
             let reference = SecretRef {
                 backend: self.name.clone(),
-                path: name.to_owned(),
+                path: version.map_or_else(|| name.to_owned(), |v| format!("{name}/{v}")),
                 field: None,
             };
-            json_keys(&reference, self.resolve(&reference).await?.expose_secret())?
+            json_object(&reference, self.resolve(&reference).await?.expose_secret())?
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect()
         } else {
             vec![]
         };
@@ -239,16 +267,12 @@ impl KeyVaultBackend {
         })
     }
 
-    /// Signs `public_key` (OpenSSH format) for `principal` with the Key Vault
-    /// key `key_name`, returning the certificate in OpenSSH format. The key
-    /// never leaves the vault: Warpgate builds the certificate, Key Vault signs
-    /// its digest, and the result is refused unless it verifies.
+    /// Signs an SSH user certificate with the Key Vault key `key_name` and returns
+    /// it in OpenSSH format. The private key never leaves the vault
     pub async fn sign_ssh_key(
         &self,
         key_name: &str,
-        public_key: &str,
-        principal: &str,
-        key_id: &str,
+        request: SshCertificateRequest<'_>,
     ) -> Result<String, SecretError> {
         let invalid = |what: String| SecretError::InvalidSshSigningRequest(what);
         if !valid_name(key_name) {
@@ -258,25 +282,15 @@ impl KeyVaultBackend {
         if access == NameAccess::Denied {
             return Err(self.not_allowed(key_name));
         }
-        if principal.is_empty()
-            || principal.contains(',')
-            || principal.chars().any(char::is_control)
-        {
-            return Err(invalid(format!("principal {principal:?}")));
-        }
-        if key_id.len() > MAX_SSH_KEY_ID || key_id.chars().any(char::is_control) {
-            return Err(invalid(format!("key ID {key_id:?}")));
-        }
-        let subject =
-            PublicKey::from_openssh(public_key).map_err(|e| invalid(format!("public key: {e}")))?;
+        let subject = PublicKey::from_openssh(request.public_key())
+            .map_err(|e| invalid(format!("public key: {e}")))?;
 
-        let failed = |e: azure_core::Error| match e.http_status() {
-            Some(StatusCode::NotFound) => self.missing(access, key_name),
-            _ => SecretError::Backend(format!("Key Vault key {key_name}: {e}")),
+        let failed = |access: NameAccess, e: azure_core::Error| {
+            self.request_error(access, key_name, &format!("Key Vault key {key_name}"), &e)
         };
         let bundle = timed(async { self.keys.get_key(key_name, None).await?.into_model() })
             .await?
-            .map_err(failed)?;
+            .map_err(|e| failed(access, e))?;
         if access == NameAccess::NeedsTags && !self.tagged_allowed(bundle.tags.as_ref()) {
             return Err(self.not_allowed(key_name));
         }
@@ -284,15 +298,20 @@ impl KeyVaultBackend {
             path: key_name.to_owned(),
         })?;
         let ca = CaKey::from_jwk(&key).map_err(SecretError::Backend)?;
-        // Signs with the version whose public key was just read, so a rotation
-        // in between cannot pair one version's signature with another's key.
+        // Pins the version whose public key was just read. The key may be rotated
+        // before the signing request
         let version = key
             .kid
             .as_deref()
             .and_then(|kid| kid.rsplit('/').next())
             .map(str::to_owned);
 
-        let unsigned = Unsigned::new(subject.key_data(), principal, key_id, SystemTime::now());
+        let unsigned = Unsigned::new(
+            subject.key_data(),
+            request.principal(),
+            request.key_id(),
+            SystemTime::now(),
+        );
         let digest = ca.digest(&unsigned.to_be_signed(&ca).map_err(SecretError::Backend)?);
         let parameters = SignParameters {
             algorithm: Some(ca.algorithm()),
@@ -309,7 +328,8 @@ impl KeyVaultBackend {
                 .into_model()
         })
         .await?
-        .map_err(failed)?
+        // The filters have already allowed the key, and the real error may be shown
+        .map_err(|e| failed(NameAccess::Allowed, e))?
         .result
         .ok_or_else(|| SecretError::Backend("Key Vault returned no signature".into()))?;
 
@@ -342,9 +362,13 @@ impl SecretResolver for KeyVaultBackend {
                 .into_model()
         })
         .await?
-        .map_err(|e| match e.http_status() {
-            Some(StatusCode::NotFound) => self.missing(access, &reference.path),
-            _ => SecretError::Backend(format!("Key Vault read {}: {e}", reference.path)),
+        .map_err(|e| {
+            self.request_error(
+                access,
+                &reference.path,
+                &format!("Key Vault read {}", reference.path),
+                &e,
+            )
         })?;
 
         if access == NameAccess::NeedsTags && !self.tagged_allowed(secret.tags.as_ref()) {
@@ -355,43 +379,38 @@ impl SecretResolver for KeyVaultBackend {
         })?;
         match &reference.field {
             None => Ok(Secret::new(value)),
-            Some(field) => json_field(reference, &value, field).map(Secret::new),
+            Some(field) => json_field(reference, &value, field),
         }
     }
 }
 
-/// `#field` reads one field of a secret whose value is a JSON object, the way
-/// Vault reads one field of a KV entry.
-fn json_field(reference: &SecretRef, value: &str, field: &str) -> Result<String, SecretError> {
-    let object: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(value).map_err(|_| {
-            SecretError::InvalidRef(format!(
-                "{reference}: Key Vault secret {} is not a JSON object, so it has no field {field:?}",
-                reference.path
-            ))
-        })?;
-    match object.get(field) {
-        Some(serde_json::Value::String(s)) => Ok(s.clone()),
-        Some(other) => Ok(other.to_string()),
-        None => Err(SecretError::NotFound {
+/// Reads one field of a secret whose value is a JSON object
+fn json_field(
+    reference: &SecretRef,
+    value: &str,
+    field: &str,
+) -> Result<Secret<String>, SecretError> {
+    json_object(reference, value)?
+        .get(field)
+        .map(field_value)
+        .ok_or_else(|| SecretError::NotFound {
             path: format!("{}#{field}", reference.path),
-        }),
-    }
-}
-
-/// The keys of a secret whose value is a JSON object
-fn json_keys(reference: &SecretRef, value: &str) -> Result<Vec<String>, SecretError> {
-    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(value)
-        .map(|object| object.keys().cloned().collect())
-        .map_err(|_| {
-            SecretError::InvalidRef(format!(
-                "{reference}: Key Vault secret {} is not a JSON object",
-                reference.path
-            ))
         })
 }
 
-/// An item id ends with its name, or with its version after the name
+fn json_object(
+    reference: &SecretRef,
+    value: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>, SecretError> {
+    serde_json::from_str(value).map_err(|_| {
+        SecretError::InvalidRef(format!(
+            "{reference}: Key Vault secret {} is not a JSON object, so it has no fields",
+            reference.path
+        ))
+    })
+}
+
+/// Item IDs end with `name` or `name/version`
 fn last_segment(id: &str) -> Option<&str> {
     id.rsplit('/').next().filter(|s| !s.is_empty())
 }
@@ -406,8 +425,8 @@ fn usable(
     enabled != Some(false) && not_before.is_none_or(|t| t <= now) && expires.is_none_or(|t| t > now)
 }
 
-/// The first [`MAX_VERSIONS`] versions the filters admit. The rest are not
-/// fetched: each page is a round-trip.
+/// The first [`MAX_VERSIONS`] versions that the filters allow. Later pages are
+/// not fetched
 async fn admitted_versions<S>(
     mut versions: S,
     access: NameAccess,
@@ -449,23 +468,61 @@ async fn timed<T>(request: impl Future<Output = T>) -> Result<T, SecretError> {
         .map_err(|_| SecretError::Backend("Key Vault did not answer in time".into()))
 }
 
-/// The characters Key Vault allows in a secret or key name.
+/// Key Vault only allows these characters in a secret or key name
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 127
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// Whether the identity lacks a permission. Key Vault also answers 403 when its
+/// firewall blocks Warpgate, which does not count
+fn is_unauthorised(error: &azure_core::Error) -> bool {
+    let ErrorKind::HttpResponse {
+        status: StatusCode::Forbidden,
+        raw_response,
+        ..
+    } = error.kind()
+    else {
+        return false;
+    };
+    let body: Option<serde_json::Value> = raw_response
+        .as_ref()
+        .and_then(|response| serde_json::from_slice(response.body()).ok());
+    let reason = body
+        .as_ref()
+        .and_then(|body| body.pointer("/error/innererror/code"))
+        .and_then(serde_json::Value::as_str);
+    !matches!(
+        reason,
+        Some("ForbiddenByFirewall" | "ForbiddenByConnection")
+    )
+}
+
+fn skip_unauthorised(
+    result: Result<(), azure_core::Error>,
+    kind: &str,
+    listing: &mut Listing,
+) -> Result<(), SecretError> {
+    match result {
+        Err(e) if is_unauthorised(&e) => {
+            listing.skipped.push(kind.to_owned());
+            Ok(())
+        }
+        other => other.map_err(|e| SecretError::Backend(format!("Key Vault list {kind}: {e}"))),
+    }
+}
+
 fn health_from(result: Result<(), azure_core::Error>) -> Result<Health, SecretError> {
     match result {
         Ok(()) => Ok(Health::Healthy),
-        Err(e) if e.http_status() == Some(StatusCode::Forbidden) => Ok(Health::NotAuthorised),
+        Err(e) if is_unauthorised(&e) => Ok(Health::NotAuthorised),
         Err(e) => Err(SecretError::Backend(format!("Key Vault check: {e}"))),
     }
 }
 
-/// `name[/version]`. Both are interpolated into the request path, so they are
-/// held to the characters Key Vault allows.
+/// Splits `name[/version]`. Both parts end up in the request path and may only
+/// contain the characters that Key Vault allows
 fn secret_location(reference: &SecretRef) -> Result<(&str, Option<&str>), SecretError> {
     let invalid = || SecretError::InvalidRef(reference.to_string());
     let (name, version) = match reference.path.split_once('/') {
@@ -482,7 +539,8 @@ fn secret_location(reference: &SecretRef) -> Result<(&str, Option<&str>), Secret
 
 #[cfg(test)]
 mod tests {
-    use warpgate_common::{AzureCredentials, AzureKeyVaultAuth, StoredSecret, VaultTokenAuth};
+    use azure_core::http::RawResponse;
+    use warpgate_common::SecretBackendConnection;
 
     use super::*;
 
@@ -514,7 +572,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(found.len(), MAX_VERSIONS);
-        // Not one page more than needed was asked for
+        // No page is fetched after the limit
         assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), MAX_VERSIONS);
     }
 
@@ -534,19 +592,38 @@ mod tests {
 
     #[test]
     fn a_refused_listing_is_reachable_but_not_authorised() {
-        let status = |status| {
-            azure_core::error::ErrorKind::HttpResponse {
+        let answer = |status, body: &'static str| {
+            ErrorKind::HttpResponse {
                 status,
                 error_code: None,
-                raw_response: None,
+                raw_response: Some(Box::new(RawResponse::from_bytes(
+                    status,
+                    Default::default(),
+                    body,
+                ))),
             }
             .into_error()
         };
+        let status = |status| answer(status, "");
         assert_eq!(health_from(Ok(())).unwrap(), Health::Healthy);
         assert_eq!(
             health_from(Err(status(StatusCode::Forbidden))).unwrap(),
             Health::NotAuthorised
         );
+        let forbidden = |reason| {
+            let body = match reason {
+                "rbac" => {
+                    r#"{"error":{"code":"Forbidden","innererror":{"code":"ForbiddenByRbac"}}}"#
+                }
+                _ => {
+                    r#"{"error":{"code":"Forbidden","innererror":{"code":"ForbiddenByFirewall"}}}"#
+                }
+            };
+            health_from(Err(answer(StatusCode::Forbidden, body)))
+        };
+        assert_eq!(forbidden("rbac").unwrap(), Health::NotAuthorised);
+        // A network block is an error, not a missing permission
+        assert!(forbidden("firewall").is_err());
         assert!(health_from(Err(status(StatusCode::Unauthorized))).is_err());
         assert!(health_from(Err(status(StatusCode::InternalServerError))).is_err());
     }
@@ -571,8 +648,14 @@ mod tests {
         );
         let r: SecretRef = "secret://kv/db#password".parse().unwrap();
         let value = r#"{"password":"hunter2","port":5432}"#;
-        assert_eq!(json_field(&r, value, "password").unwrap(), "hunter2");
-        assert_eq!(json_field(&r, value, "port").unwrap(), "5432");
+        let read = |field| {
+            json_field(&r, value, field)
+                .unwrap()
+                .expose_secret()
+                .clone()
+        };
+        assert_eq!(read("password"), "hunter2");
+        assert_eq!(read("port"), "5432");
         assert!(matches!(
             json_field(&r, value, "user"),
             Err(SecretError::NotFound { path }) if path == "db#user"
@@ -604,49 +687,36 @@ mod tests {
         }
     }
 
-    fn config(address: &str, auth: VaultAuthConfig) -> SecretBackendConfig {
+    fn config(address: &str) -> SecretBackendConfig {
         SecretBackendConfig {
             name: "kv".into(),
             address: address.into(),
             namespace: None,
-            auth,
+            connection: SecretBackendConnection::AzureKeyVault(credentials()),
             tls_skip_verify: false,
             allowed_paths: vec!["db-password".into()],
             allowed_tags: vec![],
         }
     }
 
-    fn azure() -> VaultAuthConfig {
-        VaultAuthConfig::Azure(AzureKeyVaultAuth {
-            credentials: AzureCredentials::ManagedIdentity(Default::default()),
-        })
+    fn credentials() -> AzureCredentials {
+        AzureCredentials::ManagedIdentity(Default::default())
+    }
+
+    fn connect(config: &SecretBackendConfig) -> Result<KeyVaultBackend, SecretError> {
+        KeyVaultBackend::new(config, &credentials(), TlsCryptoLevel::Normal)
     }
 
     #[test]
-    fn needs_azure_credentials_and_https() {
-        let token = VaultAuthConfig::Token(VaultTokenAuth {
-            token: StoredSecret::default(),
-        });
-        assert!(
-            KeyVaultBackend::new(
-                &config("https://v.vault.azure.net", token),
-                TlsCryptoLevel::Normal
-            )
-            .is_err()
-        );
-        assert!(
-            KeyVaultBackend::new(
-                &config("http://v.vault.azure.net", azure()),
-                TlsCryptoLevel::Normal
-            )
-            .is_err()
-        );
+    fn needs_https() {
+        assert!(connect(&config("https://v.vault.azure.net")).is_ok());
+        assert!(connect(&config("http://v.vault.azure.net")).is_err());
     }
 
     fn backend(allowed_tags: Vec<String>) -> KeyVaultBackend {
-        let mut config = config("https://v.vault.azure.net", azure());
+        let mut config = config("https://v.vault.azure.net");
         config.allowed_tags = allowed_tags;
-        KeyVaultBackend::new(&config, TlsCryptoLevel::Normal).unwrap()
+        connect(&config).unwrap()
     }
 
     #[test]
@@ -664,35 +734,11 @@ mod tests {
     fn items_are_marked_with_what_the_filters_admit() {
         let b = backend(vec!["team=a".into()]);
         let tagged = |team: &str| Some(HashMap::from([("team".to_owned(), team.to_owned())]));
-        // db-password is admitted by prefix, the others by their tags
+        // db-password is allowed by name, the others by their tags
         assert!(b.item("db-password", ItemKind::Secret, None, true).allowed);
         assert!(b.item("x", ItemKind::Key, tagged("a"), true).allowed);
         assert!(!b.item("x", ItemKind::Key, tagged("b"), true).allowed);
         assert!(!b.item("x", ItemKind::Secret, None, true).allowed);
-    }
-
-    #[test]
-    fn the_fields_of_a_json_secret_are_listed_without_values() {
-        let reference = location_ref("kv", "db");
-        let mut fields = json_keys(&reference, r#"{"user":"u","password":"hunter2"}"#).unwrap();
-        fields.sort();
-        assert_eq!(fields, ["password", "user"]);
-        assert!(matches!(
-            json_keys(&reference, "plain"),
-            Err(SecretError::InvalidRef(_))
-        ));
-        assert_eq!(
-            last_segment("https://v.vault.azure.net/secrets/db"),
-            Some("db")
-        );
-    }
-
-    fn location_ref(backend: &str, path: &str) -> SecretRef {
-        SecretRef {
-            backend: backend.into(),
-            path: path.into(),
-            field: None,
-        }
     }
 
     #[test]
@@ -706,41 +752,27 @@ mod tests {
             b.missing(NameAccess::Allowed, "x"),
             SecretError::NotFound { .. }
         ));
-    }
-
-    /// Checked before any request, so this needs no vault.
-    #[tokio::test]
-    async fn a_long_certificate_key_id_is_refused() {
-        async fn refusal(b: &KeyVaultBackend, id: String) -> String {
-            match b
-                .sign_ssh_key("db-password", "not a key", "root", &id)
-                .await
-            {
-                Err(SecretError::InvalidSshSigningRequest(what)) => what,
-                other => panic!("{other:?}"),
-            }
+        // Key Vault answers 403 for a disabled item
+        let forbidden = ErrorKind::HttpResponse {
+            status: StatusCode::Forbidden,
+            error_code: None,
+            raw_response: None,
         }
-        let b = backend(vec![]);
-        assert!(
-            refusal(&b, "a".repeat(MAX_SSH_KEY_ID))
-                .await
-                .contains("public key")
-        );
-        assert!(
-            refusal(&b, "a".repeat(MAX_SSH_KEY_ID + 1))
-                .await
-                .contains("key ID")
-        );
+        .into_error();
+        assert!(matches!(
+            b.request_error(NameAccess::NeedsTags, "x", "read x", &forbidden),
+            SecretError::PathNotAllowed { .. }
+        ));
+        assert!(matches!(
+            b.request_error(NameAccess::Allowed, "x", "read x", &forbidden),
+            SecretError::Backend(_)
+        ));
     }
 
-    /// Checked before any request, so this needs no vault.
+    /// Needs no vault because names are checked before any request
     #[tokio::test]
     async fn names_outside_allowed_paths_are_refused() {
-        let backend = KeyVaultBackend::new(
-            &config("https://v.vault.azure.net", azure()),
-            TlsCryptoLevel::Normal,
-        )
-        .unwrap();
+        let backend = backend(vec![]);
         for raw in ["secret://kv/db-password-admin", "secret://kv/other"] {
             let reference: SecretRef = raw.parse().unwrap();
             assert!(

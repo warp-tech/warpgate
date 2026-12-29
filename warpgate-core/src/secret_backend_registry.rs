@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use warpgate_azure::KeyVaultBackend;
 use warpgate_common::{
-    BackendType, Health, ItemDetails, Listing, PostQuantumService, Secret, SecretBackendConfig,
-    SecretError, SecretRef, SecretResolver,
+    Health, ItemDetails, ListScope, Listing, PostQuantumService, Secret, SecretBackendConfig,
+    SecretBackendConnection, SecretError, SecretRef, SecretResolver, SshCertificateRequest,
 };
 use warpgate_common_cache::Cache;
 use warpgate_db_entities::{Parameters, SecretBackend};
@@ -22,28 +22,33 @@ enum Backend {
 
 impl Backend {
     async fn new(
-        backend_type: BackendType,
         config: &SecretBackendConfig,
         crypto_level: TlsCryptoLevel,
     ) -> Result<Self, SecretError> {
-        Ok(match backend_type {
-            BackendType::Vault | BackendType::OpenBao => {
-                Self::Vault(VaultBackend::new(config, crypto_level).await?)
+        Ok(match &config.connection {
+            SecretBackendConnection::Vault(auth) => {
+                Self::Vault(VaultBackend::new(config, auth, crypto_level).await?)
             }
-            BackendType::AzureKeyVault => {
-                Self::AzureKeyVault(KeyVaultBackend::new(config, crypto_level)?)
+            SecretBackendConnection::AzureKeyVault(credentials) => {
+                Self::AzureKeyVault(KeyVaultBackend::new(config, credentials, crypto_level)?)
             }
         })
     }
 
-    async fn list(&self) -> Result<Listing, SecretError> {
+    async fn list(&self, scope: ListScope) -> Result<Listing, SecretError> {
         match self {
-            Self::Vault(b) => b.list().await,
-            Self::AzureKeyVault(b) => b.list().await,
+            Self::Vault(b) => b.list(scope).await,
+            Self::AzureKeyVault(b) => b.list(scope).await,
         }
     }
 
-    async fn details(&self, name: &str, with_fields: bool) -> Result<ItemDetails, SecretError> {
+    /// `version` is ignored for Vault
+    async fn details(
+        &self,
+        name: &str,
+        version: Option<&str>,
+        with_fields: bool,
+    ) -> Result<ItemDetails, SecretError> {
         match self {
             Self::Vault(b) => Ok(ItemDetails {
                 versions: vec![],
@@ -53,7 +58,7 @@ impl Backend {
                     vec![]
                 },
             }),
-            Self::AzureKeyVault(b) => b.details(name, with_fields).await,
+            Self::AzureKeyVault(b) => b.details(name, version, with_fields).await,
         }
     }
 
@@ -75,7 +80,7 @@ impl Backend {
 fn browse_event(
     backend: &str,
     what: &str,
-    draft: Option<&SecretBackendConfig>,
+    draft: Option<&SecretBackend::Model>,
     success: bool,
 ) -> AuditEvent {
     AuditEvent::SecretBackendBrowsed {
@@ -121,7 +126,7 @@ impl SecretBackendRegistry {
         self.clients
             .get_or_build(&config.0.name, &config, || async {
                 Ok(Arc::new(
-                    Backend::new(config.0.backend_type, &config.0.config(), crypto_level).await?,
+                    Backend::new(&config.0.config()?, crypto_level).await?,
                 ))
             })
             .await
@@ -134,44 +139,44 @@ impl SecretBackendRegistry {
             .service_level(PostQuantumService::SecretBackends))
     }
 
-    /// What a configuration that is not saved would serve. A fresh client is
-    /// built and dropped, so nothing is cached.
-    pub async fn preview(
-        &self,
-        backend_type: BackendType,
-        config: &SecretBackendConfig,
-    ) -> Result<Listing, SecretError> {
+    /// Lists the items of an unsaved configuration. The client is not cached
+    pub async fn preview(&self, draft: &SecretBackend::Model) -> Result<Listing, SecretError> {
         let result = async {
-            Backend::new(backend_type, config, self.crypto_level().await?)
+            Backend::new(&draft.config()?, self.crypto_level().await?)
                 .await?
-                .list()
+                .list(ListScope::All)
                 .await
         }
         .await;
-        browse_event(&config.name, "preview", Some(config), result.is_ok()).emit();
+        browse_event(&draft.name, "preview", Some(draft), result.is_ok()).emit();
         result
     }
 
-    /// The items of a saved backend
+    /// Lists the usable items of a saved backend
     pub async fn list_of(&self, name: &str) -> Result<Listing, SecretError> {
-        let result = async { self.get(name).await?.list().await }.await;
+        let result = async { self.get(name).await?.list(ListScope::Usable).await }.await;
         audit_browse(name, "list", result.is_ok());
         result
     }
 
-    /// The versions and fields of one item of a saved backend
+    /// The versions and fields of one item in a saved backend
     pub async fn details_of(
         &self,
         name: &str,
         item: &str,
+        version: Option<&str>,
         with_fields: bool,
     ) -> Result<ItemDetails, SecretError> {
-        let result = async { self.get(name).await?.details(item, with_fields).await }.await;
-        audit_browse(
-            name,
-            &format!("{item}{}", if with_fields { " with fields" } else { "" }),
-            result.is_ok(),
-        );
+        let result = async {
+            self.get(name)
+                .await?
+                .details(item, version, with_fields)
+                .await
+        }
+        .await;
+        let version = version.map(|v| format!("/{v}")).unwrap_or_default();
+        let fields = if with_fields { " with fields" } else { "" };
+        audit_browse(name, &format!("{item}{version}{fields}"), result.is_ok());
         result
     }
 
@@ -190,21 +195,14 @@ impl SecretBackendRegistry {
         principal: &str,
         key_id: &str,
     ) -> Result<String, SecretError> {
-        let result = match self.get(backend).await {
-            Ok(backend) => match &*backend {
-                Backend::Vault(backend) => {
-                    backend
-                        .sign_ssh_key(mount, role, public_key, principal, key_id)
-                        .await
-                }
-                Backend::AzureKeyVault(backend) => {
-                    backend
-                        .sign_ssh_key(role, public_key, principal, key_id)
-                        .await
-                }
-            },
-            Err(e) => Err(e),
-        };
+        let result = async {
+            let request = SshCertificateRequest::new(public_key, principal, key_id)?;
+            match &*self.get(backend).await? {
+                Backend::Vault(backend) => backend.sign_ssh_key(mount, role, request).await,
+                Backend::AzureKeyVault(backend) => backend.sign_ssh_key(role, request).await,
+            }
+        }
+        .await;
 
         AuditEvent::SshCertificateIssued {
             backend: backend.to_owned(),
@@ -238,31 +236,33 @@ impl SecretResolver for SecretBackendRegistry {
 
 #[cfg(test)]
 mod tests {
-    use warpgate_common::{VaultAuthConfig, VaultKubernetesAuth};
+    use warpgate_common::{BackendType, SecretBackendAuth, VaultKubernetesAuth};
 
     use super::*;
 
     #[test]
     fn a_preview_is_audited_with_where_it_connected_and_how() {
-        let config = SecretBackendConfig {
+        let draft = SecretBackend::Model {
+            id: Default::default(),
+            backend_type: BackendType::Vault,
             name: "draft".into(),
             address: "https://vault.example".into(),
             namespace: None,
-            auth: VaultAuthConfig::Kubernetes(VaultKubernetesAuth {
+            auth: SecretBackendAuth::Kubernetes(VaultKubernetesAuth {
                 role: "warpgate".into(),
                 mount: None,
             }),
             tls_skip_verify: false,
-            allowed_paths: vec![],
-            allowed_tags: vec![],
+            allowed_paths: String::new(),
+            allowed_tags: String::new(),
         };
         assert!(matches!(
-            browse_event("draft", "preview", Some(&config), true),
+            browse_event("draft", "preview", Some(&draft), true),
             AuditEvent::SecretBackendBrowsed {
                 address: Some(a), auth: Some(m), ..
             } if a == "https://vault.example" && m == "Kubernetes"
         ));
-        // A saved backend is named by the audit trail of its creation
+        // The address of a saved backend is already in the audit log
         assert!(matches!(
             browse_event("saved", "list", None, true),
             AuditEvent::SecretBackendBrowsed {

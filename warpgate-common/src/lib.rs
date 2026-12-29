@@ -25,7 +25,8 @@ pub use error::{LoginRefusal, UserFacingReason, WarpgateError, io_connect_reason
 pub use helpers::password_policy::{PasswordPolicy, PasswordPolicyViolation, validate_password};
 pub use secrets::{
     AzureKeyVaultAuth, BackendItem, BackendType, Health, ItemDetails, ItemKind, ItemVersion,
-    Listing, MaybeSecretRef, SecretBackendConfig, SecretError, SecretRef, SecretResolver,
+    ListScope, Listing, MaybeSecretRef, SecretBackendAuth, SecretBackendConfig,
+    SecretBackendConnection, SecretError, SecretRef, SecretResolver, SshCertificateRequest,
     StoredSecrets, VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth, VaultTokenAuth,
 };
 pub use sso_error::SsoError;

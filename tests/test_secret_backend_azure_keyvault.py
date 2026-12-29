@@ -67,7 +67,7 @@ def _credentials(mode):
             "client_secret": CLIENT_SECRET,
         }
     if mode == "DeveloperTools":
-        # Relies on an `az login` in the environment running the tests.
+        # Needs an `az login` in the environment that runs the tests
         return {"mode": "DeveloperTools"}
     raise AssertionError(f"unsupported mode {mode}")
 
@@ -158,7 +158,7 @@ class TestSecretBackendAzureKeyVault:
 
     def test_a_blank_secret_keeps_the_stored_one(self, processes: ProcessManager):
         _, url, created = _start(processes, "ServicePrincipal")
-        # Post the redacted form straight back, the way the UI would.
+        # The UI also sends the redacted form back
         request = {
             k: created[k]
             for k in ("name", "backend_type", "address", "auth", "allowed_paths")
