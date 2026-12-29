@@ -28,7 +28,7 @@
             >
             <div class="flex-grow-1 d-flex flex-wrap gap-2 align-items-stretch">
                 {#each row.roles as role (role)}
-                    {@const exists = known.has(role.toLowerCase())}
+                    {const exists = $derived(known.has(role.toLowerCase()))}
                     <Button
                         class="d-flex gap-2 align-items-center"
                         size="sm"

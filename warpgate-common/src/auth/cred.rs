@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::{Secret, SsoMatchBy, UserCertificateCredential};
+use crate::{Secret, UserCertificateCredential};
 
 #[derive(
     Debug,
@@ -96,55 +96,35 @@ pub enum AuthCredential {
     WebUserApproval,
 }
 
-/// A verified SSO login. The variant is the provider's `match_by`
+/// A verified SSO login
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SsoIdentity {
-    Email {
-        email: String,
-        subject: String,
-    },
-    Subject {
-        subject: String,
-        email: Option<String>,
-    },
+pub struct SsoIdentity {
+    pub subject: String,
+    /// Absent if the provider has no bootstrap claim, or the login has no
+    /// usable value for it
+    pub bootstrap: Option<SsoBootstrap>,
 }
 
-/// Why a verified SSO response cannot be turned into an identity
+/// A login's value of the provider's bootstrap claim
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsoBootstrap {
+    pub claim: String,
+    pub value: String,
+}
+
+/// Reason a login has no value for the bootstrap claim
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SsoIdentityError {
-    /// The provider matches by e-mail and the IdP sent no `email` claim
-    NoEmail,
-    /// The provider matches by e-mail and the IdP reported it as unverified
+pub enum SsoBootstrapError {
+    MissingClaim,
     EmailNotVerified,
 }
 
 impl SsoIdentity {
-    pub const fn match_by(&self) -> SsoMatchBy {
-        match self {
-            Self::Email { .. } => SsoMatchBy::Email,
-            Self::Subject { .. } => SsoMatchBy::Subject,
-        }
-    }
-
-    /// The claim value the provider matches by
-    pub fn matched_value(&self) -> &str {
-        match self {
-            Self::Email { email, .. } => email,
-            Self::Subject { subject, .. } => subject,
-        }
-    }
-
-    pub fn subject(&self) -> &str {
-        match self {
-            Self::Email { subject, .. } | Self::Subject { subject, .. } => subject,
-        }
-    }
-
-    pub fn email(&self) -> Option<&str> {
-        match self {
-            Self::Email { email, .. } => Some(email),
-            Self::Subject { email, .. } => email.as_deref(),
-        }
+    /// Logs identify the login by this
+    pub fn label(&self) -> &str {
+        self.bootstrap
+            .as_ref()
+            .map_or(&self.subject, |bootstrap| &bootstrap.value)
     }
 }
 

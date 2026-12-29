@@ -156,7 +156,8 @@ async fn _handle_connection(
             + Duration::from_secs(10),
     );
     russh_config.keepalive_interval = parameters.ssh_keepalive_interval();
-    russh_config.methods = get_allowed_auth_methods(&services).await?;
+    let allowed_methods = get_allowed_auth_methods(&parameters);
+    russh_config.methods = allowed_methods.clone();
     russh_config.keys = russh_config_init.keys.clone();
     russh_config.event_buffer_size = 100;
     russh_config.nodelay = true;
@@ -190,6 +191,7 @@ async fn _handle_connection(
         protocol_task,
         pre_auth,
         parameters.ssh_inactivity_timeout(),
+        allowed_methods,
     )
     .await
     {
@@ -235,12 +237,7 @@ where
     ret
 }
 
-pub async fn get_allowed_auth_methods(services: &Services) -> Result<MethodSet> {
-    let parameters = {
-        let db = &services.db;
-        Parameters::Entity::get(db).await?
-    };
-
+pub fn get_allowed_auth_methods(parameters: &Parameters::Model) -> MethodSet {
     let mut methods_vec: Vec<MethodKind> = Vec::new();
     if parameters.ssh_client_auth_publickey {
         methods_vec.push(MethodKind::PublicKey);
@@ -263,7 +260,7 @@ pub async fn get_allowed_auth_methods(services: &Services) -> Result<MethodSet> 
         ];
     }
 
-    Ok(MethodSet::from(&methods_vec[..]))
+    MethodSet::from(&methods_vec[..])
 }
 
 #[cfg(test)]

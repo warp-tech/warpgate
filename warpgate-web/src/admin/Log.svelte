@@ -56,7 +56,7 @@
                     id="auditOnlyToggle"
                     label="Audit log only"
                     checked={$target === 'audit'}
-                    on:change={toggleTarget}
+                    onchange={toggleTarget}
                 />
             {/if}
         </div>

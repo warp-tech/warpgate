@@ -293,8 +293,6 @@ impl Api {
             if let Some(session_id) = session.get_session_id() {
                 services
                     .auth_state_store
-                    .lock()
-                    .await
                     .remove_if_same(&session_id, &state_arc);
             }
 

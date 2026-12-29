@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.32.0-24-g7710f1abb-modified"
+    "version": "v0.32.0-23-gfe899c892-modified"
   },
   "servers": [
     {
@@ -5850,6 +5850,48 @@
         ],
         "operationId": "delete_sso_provider"
       }
+    },
+    "/sso-providers/{id}/reset-bindings": {
+      "post": {
+        "summary": "Clears the subject of the credentials that have a bootstrap value",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoBindingsReset"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "reset_sso_provider_bindings"
+      }
     }
   },
   "components": {
@@ -6935,22 +6977,44 @@
       "ExistingSsoCredential": {
         "type": "object",
         "title": "ExistingSsoCredential",
+        "description": "An SSO credential as the APIs return it",
         "required": [
-          "id"
+          "id",
+          "provider_id",
+          "provider_name"
         ],
         "properties": {
           "id": {
             "type": "string",
             "format": "uuid"
           },
-          "provider": {
+          "provider_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider_name": {
             "type": "string"
           },
-          "email": {
+          "bootstrap_value": {
             "type": "string"
+          },
+          "bootstrap_claim": {
+            "type": "string",
+            "description": "The claim that matches an unbound credential to the user"
           },
           "subject": {
-            "type": "string"
+            "type": "string",
+            "description": "`null` until the first login with the bootstrap value"
+          },
+          "provider": {
+            "type": "string",
+            "description": "Same as `provider_name`",
+            "deprecated": true
+          },
+          "email": {
+            "type": "string",
+            "description": "`bootstrap_value`, if it is a value of the `email` claim",
+            "deprecated": true
           }
         }
       },
@@ -7716,16 +7780,32 @@
         "type": "object",
         "title": "NewSsoCredential",
         "properties": {
+          "provider_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "May be omitted to keep the credential's provider, or if there is\nonly one provider"
+          },
           "provider": {
-            "type": "string"
+            "type": "string",
+            "description": "Name of the provider. Read if there is no `provider_id`",
+            "deprecated": true
+          },
+          "bootstrap_value": {
+            "type": "string",
+            "description": "Value of the provider's bootstrap claim that the user's first login has",
+            "maxLength": 255,
+            "minLength": 1
           },
           "email": {
             "type": "string",
+            "description": "A value of the `email` claim. Read if there is no `bootstrap_value`",
+            "deprecated": true,
             "maxLength": 255,
             "minLength": 1
           },
           "subject": {
             "type": "string",
+            "description": "The provider's `sub` claim. `null` leaves the credential pending or\nmakes it pending again",
             "maxLength": 255,
             "minLength": 1
           }
@@ -7818,6 +7898,9 @@
           "ssh_post_quantum_host_key_enabled": {
             "type": "boolean"
           },
+          "desktop_password_prompt_enabled": {
+            "type": "boolean"
+          },
           "ssh_inactivity_timeout_seconds": {
             "type": "integer",
             "format": "int32",
@@ -7889,6 +7972,12 @@
           },
           "record_desktop_keyboard_input": {
             "type": "boolean"
+          },
+          "desktop_recording_frame_rate": {
+            "type": "integer",
+            "format": "int16",
+            "maximum": 30.0,
+            "minimum": 1.0
           },
           "login_protection_enabled": {
             "type": "boolean"
@@ -8055,6 +8144,7 @@
           "ssh_client_auth_keyboard_interactive",
           "ssh_host_key_verification",
           "ssh_post_quantum_host_key_enabled",
+          "desktop_password_prompt_enabled",
           "ssh_inactivity_timeout_seconds",
           "password_login_mode",
           "mfa_enforcement",
@@ -8070,6 +8160,7 @@
           "password_policy",
           "record_scp",
           "record_desktop_keyboard_input",
+          "desktop_recording_frame_rate",
           "login_protection_enabled",
           "login_protection_retention_seconds",
           "lp_ip_max_attempts",
@@ -8121,6 +8212,9 @@
             "$ref": "#/components/schemas/SshHostKeyVerificationMode"
           },
           "ssh_post_quantum_host_key_enabled": {
+            "type": "boolean"
+          },
+          "desktop_password_prompt_enabled": {
             "type": "boolean"
           },
           "ssh_inactivity_timeout_seconds": {
@@ -8188,6 +8282,10 @@
           },
           "record_desktop_keyboard_input": {
             "type": "boolean"
+          },
+          "desktop_recording_frame_rate": {
+            "type": "integer",
+            "format": "int16"
           },
           "login_protection_enabled": {
             "type": "boolean"
@@ -9751,13 +9849,25 @@
           }
         }
       },
-      "SsoMatchBy": {
-        "type": "string",
-        "description": "The claim that identifies a user",
-        "enum": [
-          "email",
-          "subject"
-        ]
+      "SsoBindingsReset": {
+        "type": "object",
+        "title": "SsoBindingsReset",
+        "required": [
+          "credentials",
+          "ambiguous"
+        ],
+        "properties": {
+          "credentials": {
+            "type": "integer",
+            "format": "uint64",
+            "description": "Number of credentials that are pending again"
+          },
+          "ambiguous": {
+            "type": "integer",
+            "format": "uint64",
+            "description": "Number of credentials left bound because another credential has the\nsame value"
+          }
+        }
       },
       "SsoProvider": {
         "type": "object",
@@ -9768,9 +9878,9 @@
           "provider",
           "return_url_domain",
           "return_url_prefix",
-          "match_by",
           "service_account_key_set",
-          "credential_count"
+          "credential_count",
+          "pending_credential_count"
         ],
         "properties": {
           "id": {
@@ -9812,8 +9922,12 @@
             "type": "boolean",
             "default": false
           },
-          "match_by": {
-            "$ref": "#/components/schemas/SsoMatchBy"
+          "bootstrap_claim": {
+            "type": "string",
+            "description": "Claim used to match the user on first login and get their sub claim.\n`email` if omitted. `null` is no claim",
+            "nullable": true,
+            "maxLength": 255,
+            "minLength": 1
           },
           "role_mappings": {
             "type": "object",
@@ -9867,7 +9981,13 @@
           },
           "credential_count": {
             "type": "integer",
-            "format": "uint64"
+            "format": "uint64",
+            "description": "Number of SSO credentials for this provider"
+          },
+          "pending_credential_count": {
+            "type": "integer",
+            "format": "uint64",
+            "description": "Number of them that have no subject yet"
           },
           "return_url": {
             "type": "string"
@@ -9888,8 +10008,7 @@
           "name",
           "provider",
           "return_url_domain",
-          "return_url_prefix",
-          "match_by"
+          "return_url_prefix"
         ],
         "properties": {
           "name": {
@@ -9927,8 +10046,12 @@
             "type": "boolean",
             "default": false
           },
-          "match_by": {
-            "$ref": "#/components/schemas/SsoMatchBy"
+          "bootstrap_claim": {
+            "type": "string",
+            "description": "Claim used to match the user on first login and get their sub claim.\n`email` if omitted. `null` is no claim",
+            "nullable": true,
+            "maxLength": 255,
+            "minLength": 1
           },
           "role_mappings": {
             "type": "object",
@@ -10015,8 +10138,7 @@
           "name",
           "provider",
           "return_url_domain",
-          "return_url_prefix",
-          "match_by"
+          "return_url_prefix"
         ],
         "properties": {
           "name": {
@@ -10054,8 +10176,12 @@
             "type": "boolean",
             "default": false
           },
-          "match_by": {
-            "$ref": "#/components/schemas/SsoMatchBy"
+          "bootstrap_claim": {
+            "type": "string",
+            "description": "Claim used to match the user on first login and get their sub claim.\n`email` if omitted. `null` is no claim",
+            "nullable": true,
+            "maxLength": 255,
+            "minLength": 1
           },
           "role_mappings": {
             "type": "object",

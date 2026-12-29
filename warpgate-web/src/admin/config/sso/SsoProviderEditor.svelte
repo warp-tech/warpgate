@@ -69,7 +69,7 @@
         }
         const count = provider.credentialCount
         const impact = count
-            ? `${count} SSO credential${count === 1 ? '' : 's'} of users refer to it and will stop working.`
+            ? `${count} SSO credential${count === 1 ? '' : 's'} of users will be deleted with it.`
             : ''
         if (!confirm(`Delete the SSO provider ${provider.name}? ${impact}`)) {
             return
@@ -109,7 +109,7 @@
         e.preventDefault()
     }}
 >
-    <SsoProviderFields bind:form creating={!provider} />
+    <SsoProviderFields bind:form bind:error {provider} />
 
     {#if verificationError}
         <Alert color="warning" class="mt-3">

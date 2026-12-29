@@ -1,8 +1,8 @@
 <script lang="ts">
     import { api, type PostQuantumTargetProtocol } from 'admin/lib/api'
     import InfoBox from 'common/InfoBox.svelte'
+    import { link } from 'common/link'
     import { TARGET_KIND_LABELS } from 'common/targetKinds'
-    import { link } from 'svelte-spa-router'
 
     interface Props {
         protocol: PostQuantumTargetProtocol
@@ -23,7 +23,7 @@
 {#if overridden}
     <InfoBox variant="warning">
         Overridden by the
-        <a href="/config/parameters/cryptography" use:link
+        <a href="/config/parameters/cryptography" {@attach link}
             >post-quantum policy</a
         >
         for {TARGET_KIND_LABELS[protocol]} to always require a post-quantum key

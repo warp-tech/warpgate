@@ -9,10 +9,11 @@
     import AsyncButton from 'common/AsyncButton.svelte'
     import { stringifyError } from 'common/errors'
     import { downloadBlob } from 'common/helpers'
+    import { link } from 'common/link'
     import { onDestroy, onMount, untrack } from 'svelte'
+    import { fromAction } from 'svelte/attachments'
     import Fa from 'svelte-fa'
     import IntersectionObserver from 'svelte-intersection-observer'
-    import { link } from 'svelte-spa-router'
     import { firstBy } from 'thenby'
     import AccessRoleBadge from './AccessRoleBadge.svelte'
     import AdminRoleBadge from './AdminRoleBadge.svelte'
@@ -585,8 +586,10 @@
     <div class="table-wrapper">
         <div class="log-scroll" bind:this={scrollEl}>
             <div
-                class="virtual-inner"
-                class:session-context={!!filters?.sessionId}
+                class={[
+                    'virtual-inner',
+                    { 'session-context': !!filters?.sessionId },
+                ]}
             >
                 <div class="log-header">
                     <div class="timestamp">Time</div>
@@ -601,13 +604,13 @@
                     style="height: {virtualItems[0]?.start ?? 0}px"
                 ></div>
                 {#each virtualItems as row (row.key)}
-                    {@const item = visibleItems[row.index]}
+                    {const item = $derived(visibleItems[row.index])}
                     {#if item}
-                        {@const richEntry = parseRichLogEntry(item)}
+                        {const richEntry = $derived(parseRichLogEntry(item))}
                         <div
                             class="log-row"
                             data-index={row.index}
-                            use:rowMeasure
+                            {@attach fromAction(rowMeasure)}
                         >
                             <div class="timestamp">
                                 {stringifyDate(item.timestamp)}
@@ -624,7 +627,7 @@
                                         <a
                                             href="/status/sessions/{item.sessionId}"
                                             title={item.sessionId}
-                                            use:link
+                                            {@attach link}
                                         >
                                             {item.sessionId.slice(0, 8)}
                                         </a>
@@ -815,10 +818,11 @@
                                     'CredentialCreated1' ||
                                     richEntry?._type === 'CredentialUpdated1' ||
                                     richEntry?._type === 'CredentialDeleted1'}
-                                    {@const [verb, preposition] =
+                                    {const [verb, preposition] = $derived(
                                         credentialChangeWording[
                                             richEntry._type
-                                        ]}
+                                        ],
+                                    )}
                                     <div class="rich-entry">
                                         {verb}
                                         {richEntry.credential_type}

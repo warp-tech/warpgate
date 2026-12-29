@@ -2,7 +2,7 @@ import requests
 import pytest
 from uuid import uuid4
 
-from .api_client import admin_client, sdk
+from .api_client import admin_client, sdk, sso_provider_id
 from .conftest import ProcessManager
 from .test_http_user_auth_oidc import (
     _complete_oidc_login,
@@ -27,7 +27,7 @@ def _provider(name, provider, **settings):
         "provider": provider,
         "return_url_domain": "external_host",
         "return_url_prefix": "@",
-        "match_by": "email",
+        "bootstrap_claim": "email",
         **settings,
     }
 
@@ -220,7 +220,9 @@ class TestSsoProviderApi:
         with admin_client(wg_url) as sdk_api:
             user = sdk_api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
             sdk_api.create_sso_credential(
-                user.id, sdk.NewSsoCredential(email="a@example.com", provider=name)
+                user.id, sdk.NewSsoCredential(
+                    bootstrap_value="a@example.com", provider_id=created["id"]
+                ),
             )
         fetched = Api(wg_url).call("GET", f"/sso-providers/{created['id']}").json()
         assert fetched["credential_count"] == 1
@@ -271,7 +273,7 @@ def _add_sso_user(wg_url):
         user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
         api.create_sso_credential(
             user.id,
-            sdk.NewSsoCredential(email="sam.tailor@gmail.com", provider="test-oidc"),
+            sdk.NewSsoCredential(bootstrap_value="sam.tailor@gmail.com", provider_id=sso_provider_id(api)),
         )
         return user
 
@@ -289,6 +291,75 @@ def test_providers_in_the_config_file_are_imported_on_upgrade(
     _add_sso_user(wg_url)
     _, response = _do_oidc_login(wg_url, oidc_port)
     assert response.status_code in (302, 307), response.text[:500]
+
+
+def test_credentials_take_the_fields_of_the_older_api(processes: ProcessManager):
+    wg_url, oidc_port = _start_with_oidc(processes)
+    api = Api(wg_url)
+    with admin_client(wg_url) as sdk_api:
+        user = sdk_api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
+    path = f"/users/{user.id}/credentials/sso"
+
+    by_name = api.call(
+        "POST", path, {"provider": "test-oidc", "email": "sam.tailor@gmail.com"}
+    )
+    assert by_name.status_code == 201, by_name.text
+    created = by_name.json()
+    assert created["provider"] == created["provider_name"] == "test-oidc"
+    assert created["email"] == created["bootstrap_value"] == "sam.tailor@gmail.com"
+    assert api.call("POST", path, {"provider": "gone", "email": "a@b.example"}).status_code == 400
+
+    # A request without a provider uses the only one. An update keeps the
+    # credential's provider
+    assert api.call("POST", path, {"email": "other@example.com"}).status_code == 201
+    updated = api.call("PUT", f"{path}/{created['id']}", {"email": "sam.tailor@gmail.com"})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["provider_id"] == created["provider_id"]
+
+    _, response = _do_oidc_login(wg_url, oidc_port)
+    assert response.status_code in (302, 307), response.text[:500]
+
+    # An omitted bootstrap claim is `email`, as in the config file
+    [provider] = api.call("GET", "/sso-providers").json()
+    config = api.call("GET", f"/sso-providers/{provider['id']}").json()
+    config.pop("bootstrap_claim", None)
+    assert api.update(provider["id"], config).json()["bootstrap_claim"] == "email"
+    config["bootstrap_claim"] = None
+    assert api.update(provider["id"], config).json().get("bootstrap_claim") is None
+
+
+def test_bindings_are_counted_and_reset(processes: ProcessManager):
+    wg_url, oidc_port = _start_with_oidc(processes)
+    user = _add_sso_user(wg_url)
+    api = Api(wg_url)
+
+    def provider():
+        [provider] = api.call("GET", "/sso-providers").json()
+        return provider
+
+    def subject():
+        with admin_client(wg_url) as sdk_api:
+            [credential] = sdk_api.get_sso_credentials(user.id)
+            return credential.subject
+
+    assert provider()["bootstrap_claim"] == "email"
+    assert provider()["pending_credential_count"] == 1
+
+    _, response = _do_oidc_login(wg_url, oidc_port)
+    assert "login_error" not in response.headers.get("Location", "")
+    assert subject() == "1"
+    assert provider()["pending_credential_count"] == 0
+
+    reset = api.call("POST", f"/sso-providers/{provider()['id']}/reset-bindings")
+    assert reset.status_code == 200, reset.text
+    assert reset.json() == {"credentials": 1, "ambiguous": 0}
+    assert subject() is None
+    assert provider()["pending_credential_count"] == 1
+
+    # Deleting the provider deletes its credentials
+    assert api.call("DELETE", f"/sso-providers/{provider()['id']}").status_code == 204
+    with admin_client(wg_url) as sdk_api:
+        assert sdk_api.get_sso_credentials(user.id) == []
 
 
 def test_the_discovery_check_reports_what_the_provider_offers(
@@ -345,6 +416,8 @@ def test_a_test_login_reports_and_changes_nothing(processes: ProcessManager):
     assert result["email"] == "sam.tailor@gmail.com"
     assert result["matched_user"] == user.username
     assert not result["would_create_user"]
+    assert result["bootstrap_value"] == "sam.tailor@gmail.com"
+    assert result["would_bind_credential"]
     assert result["id_token_claims"]["sub"] == result["subject"]
 
     assert session.get(result_url, headers=TOKEN).status_code == 404

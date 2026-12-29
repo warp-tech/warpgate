@@ -30,6 +30,7 @@ from .util import wait_port
 @dataclass
 class AdminApiTestCase:
     id: str
+    # Several permissions that are all required are joined with "+"
     permission: Optional[str]
     call: Callable[[sdk.DefaultApi, Dict[str, object]], sdk.ApiResponse]
     expected_statuses: Set[int]
@@ -115,7 +116,7 @@ def _sso_provider_request(name):
         ),
         return_url_domain=sdk.SsoReturnUrlDomainPreference.EXTERNAL_HOST,
         return_url_prefix=sdk.SsoProviderReturnUrlPrefix.AT,
-        match_by=sdk.SsoMatchBy.EMAIL,
+        bootstrap_claim="email",
         skip_verification=True,
     )
 
@@ -697,7 +698,10 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         permission="users_edit",
         call=lambda api, r: api.create_sso_credential_with_http_info(
             r["user_id"],
-            sdk.NewSsoCredential(email="test@example.com", provider="test"),
+            sdk.NewSsoCredential(
+                bootstrap_value=f"{uuid4()}@example.com",
+                provider_id=r["sso_provider_id"],
+            ),
         ),
         expected_statuses={201},
     ),
@@ -707,7 +711,10 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         call=lambda api, r: api.update_sso_credential_with_http_info(
             r["user_id"],
             r["sso_id"],
-            sdk.NewSsoCredential(email="test@example.com", provider="test"),
+            sdk.NewSsoCredential(
+                bootstrap_value=f"{uuid4()}@example.com",
+                provider_id=r["sso_provider_id"],
+            ),
         ),
         expected_statuses={200},
     ),
@@ -825,6 +832,14 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         call=lambda api, r: api.update_sso_provider_with_http_info(
             r["sso_provider_id"],
             _sso_provider_request(r["sso_provider_name"]),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="reset_sso_provider_bindings",
+        permission="sso_providers_manage+users_edit",
+        call=lambda api, r: api.reset_sso_provider_bindings_with_http_info(
+            r["sso_provider_id"]
         ),
         expected_statuses={200},
     ),
@@ -1318,11 +1333,6 @@ def api_test_resources(
         resources["user_id"], sdk.NewPasswordCredential(password="123")
     )
     resources["password_id"] = pw.id
-    sso = ac.create_sso_credential(
-        resources["user_id"],
-        sdk.NewSsoCredential(email="test@example.com", provider="test"),
-    )
-    resources["sso_id"] = sso.id
     public_key = ac.create_public_key_credential(
         resources["user_id"],
         sdk.NewPublicKeyCredential(
@@ -1355,6 +1365,13 @@ def api_test_resources(
     sso_provider = ac.create_sso_provider(_sso_provider_request(f"sso-{uuid4()}"))
     resources["sso_provider_id"] = sso_provider.id
     resources["sso_provider_name"] = sso_provider.name
+    sso = ac.create_sso_credential(
+        resources["user_id"],
+        sdk.NewSsoCredential(
+            bootstrap_value=f"{uuid4()}@example.com", provider_id=sso_provider.id
+        ),
+    )
+    resources["sso_id"] = sso.id
 
     return resources
 
@@ -1375,7 +1392,11 @@ def test_admin_api_permission_enforcement(
     # Base-check endpoints (permission=None) admit any admin. An admin holds at least one
     # permission — a permissionless role is not a real admin — so grant a benign baseline.
     allow_payload = make_limited_admin_role_payload(
-        **({case.permission: True} if case.permission else {"sessions_view": True})
+        **(
+            {p: True for p in case.permission.split("+")}
+            if case.permission
+            else {"sessions_view": True}
+        )
     )
     allowed_role = _create_admin_role(admin_client, allow_payload)
     allowed_user = _create_user_with_role(admin_client, allowed_role.id)
@@ -2290,13 +2311,17 @@ def test_admin_changes_to_admin_roles_users_and_tokens_are_audited(
         f"/admin/api/users/{user.id}/credentials/public-keys/{key.id}",
         {"label": f"key-{tag}", "openssh_public_key": key.openssh_public_key},
     )
+    sso_provider = admin_client.create_sso_provider(_sso_provider_request(f"sso-{tag}"))
     sso = admin_client.create_sso_credential(
-        user.id, sdk.NewSsoCredential(email=f"{tag}@example.com")
+        user.id,
+        sdk.NewSsoCredential(
+            bootstrap_value=f"{tag}@example.com", provider_id=sso_provider.id
+        ),
     )
     call(
         "PUT",
         f"/admin/api/users/{user.id}/credentials/sso/{sso.id}",
-        {"email": f"{tag}@example.org"},
+        {"bootstrap_value": f"{tag}@example.org", "provider_id": sso_provider.id},
     )
     cert = admin_client.issue_certificate_credential(
         user.id,

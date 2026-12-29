@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.32.0-23-g951bbd734-modified"
+    "version": "v0.32.0-23-gfe899c892-modified"
   },
   "servers": [
     {
@@ -2068,22 +2068,44 @@
       "ExistingSsoCredential": {
         "type": "object",
         "title": "ExistingSsoCredential",
+        "description": "An SSO credential as the APIs return it",
         "required": [
-          "id"
+          "id",
+          "provider_id",
+          "provider_name"
         ],
         "properties": {
           "id": {
             "type": "string",
             "format": "uuid"
           },
-          "provider": {
+          "provider_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider_name": {
             "type": "string"
           },
-          "email": {
+          "bootstrap_value": {
             "type": "string"
+          },
+          "bootstrap_claim": {
+            "type": "string",
+            "description": "The claim that matches an unbound credential to the user"
           },
           "subject": {
-            "type": "string"
+            "type": "string",
+            "description": "`null` until the first login with the bootstrap value"
+          },
+          "provider": {
+            "type": "string",
+            "description": "Same as `provider_name`",
+            "deprecated": true
+          },
+          "email": {
+            "type": "string",
+            "description": "`bootstrap_value`, if it is a value of the `email` claim",
+            "deprecated": true
           }
         }
       },
@@ -2628,11 +2650,16 @@
         "type": "object",
         "title": "SsoProviderDescription",
         "required": [
+          "id",
           "name",
           "label",
           "kind"
         ],
         "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
           "name": {
             "type": "string"
           },
@@ -2642,8 +2669,8 @@
           "kind": {
             "$ref": "#/components/schemas/SsoProviderKind"
           },
-          "supports_subject_matching": {
-            "type": "boolean"
+          "bootstrap_claim": {
+            "type": "string"
           }
         }
       },
@@ -2661,6 +2688,7 @@
         "title": "SsoTestResult",
         "required": [
           "provider",
+          "would_bind_credential",
           "would_create_user",
           "manages_all_roles",
           "manages_all_admin_roles"
@@ -2699,8 +2727,16 @@
               "type": "string"
             }
           },
+          "bootstrap_value": {
+            "type": "string",
+            "description": "Value of the provider's bootstrap claim. `null` if the provider has\nno such claim or the login has no usable value for it"
+          },
           "matched_user": {
             "type": "string"
+          },
+          "would_bind_credential": {
+            "type": "boolean",
+            "description": "The matched credential has no subject yet. A login would store it"
           },
           "would_create_user": {
             "type": "boolean",

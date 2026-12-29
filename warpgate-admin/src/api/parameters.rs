@@ -137,6 +137,7 @@ struct ParameterValues {
     pub ssh_client_auth_keyboard_interactive: bool,
     pub ssh_host_key_verification: Parameters::SshHostKeyVerificationMode,
     pub ssh_post_quantum_host_key_enabled: bool,
+    pub desktop_password_prompt_enabled: bool,
     pub ssh_inactivity_timeout_seconds: i32,
     pub ssh_keepalive_interval_seconds: Option<i32>,
     pub ssh_target_handshake_timeout_seconds: Option<i32>,
@@ -157,6 +158,7 @@ struct ParameterValues {
     pub max_api_token_duration_seconds: Option<i64>,
     pub record_scp: bool,
     pub record_desktop_keyboard_input: bool,
+    pub desktop_recording_frame_rate: i16,
     pub login_protection_enabled: bool,
     pub login_protection_retention_seconds: i32,
     pub lp_ip_max_attempts: i32,
@@ -214,6 +216,7 @@ impl ParameterValues {
             ssh_client_auth_keyboard_interactive: parameters.ssh_client_auth_keyboard_interactive,
             ssh_host_key_verification: parameters.ssh_host_key_verification,
             ssh_post_quantum_host_key_enabled: parameters.ssh_post_quantum_host_key_enabled,
+            desktop_password_prompt_enabled: parameters.desktop_password_prompt_enabled,
             ssh_inactivity_timeout_seconds: parameters.ssh_inactivity_timeout_seconds,
             ssh_keepalive_interval_seconds: parameters.ssh_keepalive_interval_seconds,
             ssh_target_handshake_timeout_seconds: parameters.ssh_target_handshake_timeout_seconds,
@@ -234,6 +237,7 @@ impl ParameterValues {
             max_api_token_duration_seconds: parameters.max_api_token_duration_seconds,
             record_scp: parameters.record_scp,
             record_desktop_keyboard_input: parameters.record_desktop_keyboard_input,
+            desktop_recording_frame_rate: parameters.desktop_recording_frame_rate,
             login_protection_enabled: parameters.login_protection_enabled,
             login_protection_retention_seconds: parameters.login_protection_retention_seconds,
             lp_ip_max_attempts: parameters.lp_ip_max_attempts,
@@ -338,6 +342,7 @@ struct ParameterUpdate {
     pub ssh_client_auth_keyboard_interactive: Option<bool>,
     pub ssh_host_key_verification: Option<Parameters::SshHostKeyVerificationMode>,
     pub ssh_post_quantum_host_key_enabled: Option<bool>,
+    pub desktop_password_prompt_enabled: Option<bool>,
     #[oai(validator(minimum(value = "1")))]
     pub ssh_inactivity_timeout_seconds: Option<i32>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
@@ -364,6 +369,8 @@ struct ParameterUpdate {
     pub max_api_token_duration_seconds: Option<Option<i64>>,
     pub record_scp: Option<bool>,
     pub record_desktop_keyboard_input: Option<bool>,
+    #[oai(validator(minimum(value = "1"), maximum(value = "30")))]
+    pub desktop_recording_frame_rate: Option<i16>,
     pub login_protection_enabled: Option<bool>,
     #[oai(validator(minimum(value = "1")))]
     pub login_protection_retention_seconds: Option<i32>,
@@ -586,6 +593,8 @@ impl Api {
         parameters.ssh_host_key_verification = body.ssh_host_key_verification.map_or(NotSet, Set);
         parameters.ssh_post_quantum_host_key_enabled =
             body.ssh_post_quantum_host_key_enabled.map_or(NotSet, Set);
+        parameters.desktop_password_prompt_enabled =
+            body.desktop_password_prompt_enabled.map_or(NotSet, Set);
         parameters.ssh_inactivity_timeout_seconds =
             body.ssh_inactivity_timeout_seconds.map_or(NotSet, Set);
         parameters.ssh_keepalive_interval_seconds =
@@ -619,6 +628,8 @@ impl Api {
         parameters.record_scp = body.record_scp.map_or(NotSet, Set);
         parameters.record_desktop_keyboard_input =
             body.record_desktop_keyboard_input.map_or(NotSet, Set);
+        parameters.desktop_recording_frame_rate =
+            body.desktop_recording_frame_rate.map_or(NotSet, Set);
 
         #[allow(clippy::cast_possible_wrap)]
         if let Some(ref policy) = body.password_policy {
@@ -730,6 +741,7 @@ impl Api {
             &services.state,
         )
         .await?;
+        services.invalidate_cached_parameters().await;
 
         Ok(UpdateParametersResponse::Done)
     }

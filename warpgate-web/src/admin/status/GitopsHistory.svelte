@@ -7,10 +7,10 @@
     import { stringifyError } from 'common/errors'
     import ItemList, { type LoadOptions } from 'common/ItemList.svelte'
     import Loadable from 'common/Loadable.svelte'
+    import { link } from 'common/link'
     import StickyActionBar from 'common/StickyActionBar.svelte'
     import { reloadServerInfo } from 'gateway/lib/store'
     import { from } from 'rxjs'
-    import { link } from 'svelte-spa-router'
     import GitopsDryRunModal from './GitopsDryRunModal.svelte'
     import GitopsSyncEntry from './GitopsSyncEntry.svelte'
 
@@ -126,7 +126,11 @@
 <StickyActionBar>
     {#snippet start()}
         {#if $adminPermissions.gitopsManage}
-            <a class="btn btn-secondary me-auto" href="/config/gitops" use:link>
+            <a
+                class="btn btn-secondary me-auto"
+                href="/config/gitops"
+                {@attach link}
+            >
                 Configure
             </a>
         {/if}

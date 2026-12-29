@@ -13,4 +13,5 @@ uuid.workspace = true
 warpgate-common = { path = "../warpgate-common", default-features = false }
 warpgate-common-http = { path = "../warpgate-common-http", default-features = false }
 warpgate-core = { path = "../warpgate-core", default-features = false }
+warpgate-db-entities = { path = "../warpgate-db-entities", default-features = false }
 warpgate-desktop-ui = { path = "../warpgate-desktop-ui" }

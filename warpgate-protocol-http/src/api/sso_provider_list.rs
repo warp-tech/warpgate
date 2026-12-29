@@ -12,13 +12,14 @@ use tracing::{debug, error, info, warn};
 use url::form_urlencoded;
 use uuid::Uuid;
 use warpgate_admin::api::admin_permission_set;
-use warpgate_common::auth::{AuthCredential, SsoIdentityError, SubmitOutcome};
-use warpgate_common::{AdminPermission, SsoInternalProviderConfig, SsoMatchBy, WarpgateError};
+use warpgate_common::auth::{AuthCredential, SsoBootstrapError, SubmitOutcome};
+use warpgate_common::{AdminPermission, SsoInternalProviderConfig, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_common_http::logging::get_client_ip_addr;
 use warpgate_common_http::{AuthenticatedRequestContext, warpgate_csp_with_script_nonce};
 use warpgate_core::auth::{submit_credential, unless_refused};
+use warpgate_core::sso_providers::SsoCredentialMatch;
 use warpgate_core::{ConfigProvider, Services, preview_sso_roles};
 
 use super::sso_provider_detail::{SSO_CONTEXT_SESSION_KEY, SsoContext};
@@ -42,11 +43,11 @@ pub enum SsoProviderKind {
 
 #[derive(Object)]
 pub struct SsoProviderDescription {
+    pub id: Uuid,
     pub name: String,
     pub label: String,
     pub kind: SsoProviderKind,
-    // None for non-admin users
-    pub supports_subject_matching: Option<bool>,
+    pub bootstrap_claim: Option<String>,
 }
 
 #[derive(ApiResponse)]
@@ -124,7 +125,12 @@ pub struct SsoTestResult {
     /// Groups read for access roles. `null` if the provider sent none
     pub groups: Option<Vec<String>>,
     pub admin_groups: Option<Vec<String>>,
+    /// Value of the provider's bootstrap claim. `null` if the provider has
+    /// no such claim or the login has no usable value for it
+    pub bootstrap_value: Option<String>,
     pub matched_user: Option<String>,
+    /// The matched credential has no subject yet. A login would store it
+    pub would_bind_credential: bool,
     /// No user matches and the provider creates users on first login
     pub would_create_user: bool,
     /// Roles that the user would have through this provider. `null` leaves
@@ -177,31 +183,38 @@ async fn test_login(services: &Services, context: SsoContext, code: &str) -> Sso
     result.manages_all_roles = roles.manages_all_roles;
     result.manages_all_admin_roles = roles.manages_all_admin_roles;
 
-    match response.identity(provider_config.match_by) {
-        Ok(identity) => {
-            match warpgate_core::sso_providers::matching_username(
-                &services.db,
-                &provider_config.name,
-                &identity,
-            )
-            .await
+    let (identity, bootstrap_error) = response.identity(provider_config.bootstrap_claim.as_deref());
+    match warpgate_core::sso_providers::matching_user(
+        &services.db,
+        &provider_config.name,
+        &identity,
+    )
+    .await
+    {
+        Ok(matched) => {
+            result.would_create_user = matched.is_none()
+                && provider_config.creates_user_for(&identity)
+                && response.preferred_username.is_some();
+            if let Some((username, credential)) = matched {
+                result.matched_user = Some(username);
+                result.would_bind_credential = matches!(credential, SsoCredentialMatch::Pending(_));
+            } else if let Some(error) = bootstrap_error
+                && let Some(claim) = &provider_config.bootstrap_claim
             {
-                Ok(username) => {
-                    result.would_create_user = username.is_none()
-                        && provider_config.auto_create_users
-                        && response.preferred_username.is_some();
-                    result.matched_user = username;
-                }
-                Err(error) => result.error = Some(error.to_string()),
+                // Only a credential that has the subject can match such a login
+                result.error = Some(match error {
+                    SsoBootstrapError::EmailNotVerified => {
+                        "The provider reports the e-mail as not verified".into()
+                    }
+                    SsoBootstrapError::MissingClaim => {
+                        format!("The provider sent no {claim} claim")
+                    }
+                });
             }
         }
-        Err(SsoIdentityError::EmailNotVerified) => {
-            result.error = Some("The provider reports the e-mail as not verified".into());
-        }
-        Err(SsoIdentityError::NoEmail) => {
-            result.error = Some("The provider sent no e-mail claim".into());
-        }
+        Err(error) => result.error = Some(error.to_string()),
     }
+    result.bootstrap_value = identity.bootstrap.map(|bootstrap| bootstrap.value);
 
     result.id_token_claims = Some(response.claims.id_token);
     result.userinfo_claims = response.claims.userinfo;
@@ -265,12 +278,15 @@ impl Api {
                 .contains(AdminPermission::UsersEdit),
             None => false,
         };
-        let mut providers = warpgate_core::sso_providers::list_enabled(&ctx.services().db).await?;
-        providers.sort_by(|a, b| a.label().cmp(b.label()));
+        let mut providers =
+            warpgate_core::sso_providers::list_enabled_models(&ctx.services().db).await?;
+        providers.sort_by(|a, b| a.config.label().cmp(b.config.label()));
         Ok(GetSsoProvidersResponse::Ok(Json(
             providers
                 .into_iter()
-                .map(|p| SsoProviderDescription {
+                .map(|provider| (provider.id, provider.config))
+                .map(|(id, p)| SsoProviderDescription {
+                    id,
                     name: p.name.clone(),
                     label: p.label().to_string(),
                     kind: match p.provider {
@@ -279,8 +295,7 @@ impl Api {
                         SsoInternalProviderConfig::Azure { .. } => SsoProviderKind::Azure,
                         SsoInternalProviderConfig::Custom { .. } => SsoProviderKind::Custom,
                     },
-                    supports_subject_matching: can_edit_users
-                        .then_some(p.match_by == SsoMatchBy::Subject),
+                    bootstrap_claim: p.bootstrap_claim.filter(|_| can_edit_users),
                 })
                 .collect(),
         )))
@@ -412,23 +427,16 @@ impl Api {
                 warn!("Failed to verify SSO code: {e:?}");
             })?;
 
-        let identity = match response.identity(provider_config.match_by) {
-            Ok(identity) => identity,
-            Err(SsoIdentityError::EmailNotVerified) => {
-                error!(
-                    "SSO login attempt with an unverified email: {:?}",
-                    response.email
-                );
-                error!(
-                    "The SSO provider did provide an email_verified claim, and it is false. Since the provider provides this claim, Warpgate requires the email to be verified."
-                );
-                return Ok(Err("The SSO account's e-mail is not verified".to_string()));
-            }
-            Err(SsoIdentityError::NoEmail) => {
-                return Ok(Err("No e-mail information in the SSO response".to_string()));
-            }
-        };
-        let login = identity.matched_value().to_owned();
+        let (identity, bootstrap_error) =
+            response.identity(provider_config.bootstrap_claim.as_deref());
+        if let Some(error) = bootstrap_error
+            && let Some(claim) = &provider_config.bootstrap_claim
+        {
+            warn!(
+                "SSO login has no usable {claim} claim ({error:?}). It can only match bound SSO credentials"
+            );
+        }
+        let login = identity.label().to_owned();
         info!("SSO login as {login}");
         let cred = AuthCredential::Sso {
             provider: provider_config.name.clone(),

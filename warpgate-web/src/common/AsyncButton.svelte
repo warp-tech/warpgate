@@ -84,7 +84,7 @@
 </script>
 
 <Button
-    on:click={event => {
+    onclick={event => {
         if (!(st === State.Progress || st === State.ProgressWithSpinner)) {
             _click(event)
         }

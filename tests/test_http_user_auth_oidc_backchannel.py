@@ -7,7 +7,7 @@ import requests
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from .api_client import admin_client, sdk
+from .api_client import admin_client, sdk, sso_provider_id
 from .conftest import ProcessManager
 from .test_http_common import *  # noqa
 from .test_http_user_auth_oidc import _do_oidc_login, _start_wg_with_oidc
@@ -65,7 +65,7 @@ def _setup_sso_user(wg_url):
         user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
         api.create_sso_credential(
             user.id,
-            sdk.NewSsoCredential(email="sam.tailor@gmail.com", provider="test-oidc"),
+            sdk.NewSsoCredential(bootstrap_value="sam.tailor@gmail.com", provider_id=sso_provider_id(api)),
         )
     return user
 

@@ -4,14 +4,13 @@
         Form,
         FormGroup,
         Input,
-        Modal,
         ModalBody,
         ModalFooter,
         ModalHeader,
     } from '@sveltestrap/sveltestrap'
-
     import { formatDurationAsHumantime } from 'common/duration'
     import { toLocalISO } from 'common/helpers'
+    import Modal from 'common/Modal.svelte'
     import { serverInfo } from 'gateway/lib/store'
 
     interface Props {
@@ -73,10 +72,10 @@
     }
 </script>
 
-<Modal toggle={_cancel} {isOpen} on:open={() => field?.focus()}>
+<Modal toggle={_cancel} {isOpen} onopen={() => field?.focus()}>
     <Form
         {validated}
-        on:submit={e => {
+        onsubmit={e => {
             _save()
             e.preventDefault()
         }}
@@ -105,12 +104,12 @@
             <Button
                 color="primary"
                 class="modal-button"
-                on:click={() => (validated = true)}
+                onclick={() => (validated = true)}
             >
                 Create
             </Button>
 
-            <Button color="secondary" class="modal-button" on:click={_cancel}>
+            <Button color="secondary" class="modal-button" onclick={_cancel}>
                 Cancel
             </Button>
         </ModalFooter>

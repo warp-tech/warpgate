@@ -5,11 +5,11 @@
         Form,
         FormGroup,
         Input,
-        Modal,
         ModalBody,
         ModalFooter,
     } from '@sveltestrap/sveltestrap'
     import { ResponseError as AdminApiResponseError } from 'admin/lib/api'
+    import Modal from 'common/Modal.svelte'
     import {
         ResponseError as GatewayApiResponseError,
         PasswordPolicyViolation,
@@ -52,10 +52,10 @@
     }
 </script>
 
-<Modal toggle={_cancel} {isOpen} on:open={() => field?.focus()}>
+<Modal toggle={_cancel} {isOpen} onopen={() => field?.focus()}>
     <Form
         {validated}
-        on:submit={e => {
+        onsubmit={e => {
             _save()
             e.preventDefault()
         }}
@@ -103,12 +103,12 @@
             <Button
                 class="modal-button"
                 color="primary"
-                on:click={() => (validated = true)}
+                onclick={() => (validated = true)}
             >
                 Create
             </Button>
 
-            <Button class="modal-button" color="secondary" on:click={_cancel}>
+            <Button class="modal-button" color="secondary" onclick={_cancel}>
                 Cancel
             </Button>
         </ModalFooter>

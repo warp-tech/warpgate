@@ -139,6 +139,13 @@ fn check_and_migrate_config(store: &mut yaml_serde::Value) {
         // An older config may map a group to a single role name
         if let Some(Value::Sequence(providers)) = map.get_mut("sso_providers") {
             for entry in providers {
+                // `match_by: subject` never matched a credential without a subject
+                if let Value::Mapping(entry) = entry
+                    && let Some(match_by) = entry.remove("match_by")
+                    && match_by.as_str() == Some("subject")
+                {
+                    entry.insert(Value::String("bootstrap_claim".into()), Value::Null);
+                }
                 for key in ["role_mappings", "admin_role_mappings"] {
                     // An older config has the mappings under `provider`. An
                     // entry-level key had no effect there
@@ -293,6 +300,33 @@ sso_providers:
             provider.admin_role_mappings.as_ref().unwrap()["ops"],
             vec!["warpgate:admin"]
         );
+    }
+
+    #[test]
+    fn migrates_match_by_to_the_bootstrap_claim() {
+        let provider = |match_by: &str| {
+            let mut value: yaml_serde::Value = yaml_serde::from_str(&format!(
+                "
+sso_providers:
+  - name: keycloak
+    {match_by}
+    provider:
+      type: custom
+      client_id: x
+      client_secret: y
+      issuer_url: https://idp.example
+      scopes: [email]
+"
+            ))
+            .unwrap();
+            check_and_migrate_config(&mut value);
+            let (mut store, ignored) = deserialize_store_collecting_ignored(value).unwrap();
+            assert!(ignored.is_empty(), "unexpected ignored keys: {ignored:?}");
+            store.sso_providers.remove(0).bootstrap_claim
+        };
+        assert_eq!(provider("").as_deref(), Some("email"));
+        assert_eq!(provider("match_by: email").as_deref(), Some("email"));
+        assert_eq!(provider("match_by: subject"), None);
     }
 
     #[test]

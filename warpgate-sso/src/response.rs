@@ -1,5 +1,5 @@
-use warpgate_common::SsoMatchBy;
-use warpgate_common::auth::{SsoIdentity, SsoIdentityError};
+use warpgate_common::EMAIL_CLAIM;
+use warpgate_common::auth::{SsoBootstrap, SsoBootstrapError, SsoIdentity};
 
 use crate::WarpgateIdToken;
 
@@ -25,21 +25,47 @@ pub struct SsoClaims {
 }
 
 impl SsoLoginResponse {
-    /// Fails if `match_by` needs an e-mail that is missing or unverified
-    pub fn identity(&self, match_by: SsoMatchBy) -> Result<SsoIdentity, SsoIdentityError> {
-        let email = self.email.clone().filter(|e| !e.is_empty());
-        let subject = self.subject.clone();
-        match match_by {
-            SsoMatchBy::Email => {
-                let Some(email) = email else {
-                    return Err(SsoIdentityError::NoEmail);
-                };
-                if self.email_verified == Some(false) {
-                    return Err(SsoIdentityError::EmailNotVerified);
-                }
-                Ok(SsoIdentity::Email { email, subject })
+    /// Value of the provider's bootstrap claim. The ID token is read first,
+    /// then userinfo
+    fn bootstrap_value(&self, claim: &str) -> Result<String, SsoBootstrapError> {
+        let value = if claim == EMAIL_CLAIM {
+            if self.email_verified == Some(false) {
+                return Err(SsoBootstrapError::EmailNotVerified);
             }
-            SsoMatchBy::Subject => Ok(SsoIdentity::Subject { subject, email }),
-        }
+            self.email.clone()
+        } else {
+            [Some(&self.claims.id_token), self.claims.userinfo.as_ref()]
+                .into_iter()
+                .flatten()
+                .find_map(|claims| claims.get(claim)?.as_str())
+                .map(str::to_owned)
+        };
+        value
+            .filter(|value| !value.is_empty())
+            .ok_or(SsoBootstrapError::MissingClaim)
+    }
+
+    pub fn identity(
+        &self,
+        bootstrap_claim: Option<&str>,
+    ) -> (SsoIdentity, Option<SsoBootstrapError>) {
+        let (bootstrap, error) = match bootstrap_claim {
+            Some(claim) => match self.bootstrap_value(claim) {
+                Ok(value) => (
+                    Some(SsoBootstrap {
+                        claim: claim.to_owned(),
+                        value,
+                    }),
+                    None,
+                ),
+                Err(error) => (None, Some(error)),
+            },
+            None => (None, None),
+        };
+        let identity = SsoIdentity {
+            subject: self.subject.clone(),
+            bootstrap,
+        };
+        (identity, error)
     }
 }

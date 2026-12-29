@@ -5,34 +5,59 @@
         Form,
         FormGroup,
         Input,
-        Modal,
         ModalBody,
         ModalFooter,
     } from '@sveltestrap/sveltestrap'
+    import HelpText from 'admin/lib/HelpText.svelte'
     import Loadable from 'common/Loadable.svelte'
-    import { api } from 'gateway/lib/api'
+    import Modal from 'common/Modal.svelte'
+    import { api, type SsoProviderDescription } from 'gateway/lib/api'
     import type { ExistingSsoCredential } from './lib/api'
 
     interface Props {
         isOpen: boolean
         instance: ExistingSsoCredential | null
         save: (
-            provider: string | null,
-            email: string | null,
+            providerId: string,
+            bootstrapValue: string | null,
             subject: string | null,
         ) => void
     }
 
     let { isOpen = $bindable(true), instance, save }: Props = $props()
 
-    let provider: string | null = $state(null)
-    let email: string = $state('')
-    let subject: string = $state('')
+    let providerId = $state('')
+    let bootstrapValue = $state('')
+    let subject = $state('')
     let validated = $state(false)
+
+    let providers = $state<SsoProviderDescription[]>([])
+    // Only active providers are listed
+    const listed = $derived(providers.some(p => p.id === providerId))
+    const bootstrapClaim = $derived(
+        listed
+            ? providers.find(p => p.id === providerId)?.bootstrapClaim
+            : instance?.bootstrapClaim,
+    )
+    // A value that the form does not show is kept
+    const hiddenValue = $derived(
+        instance?.providerId === providerId
+            ? instance.bootstrapValue
+            : undefined,
+    )
+
+    async function load() {
+        providers = await api.getSsoProviders()
+        providerId ||= providers[0]?.id ?? ''
+    }
 
     function _save() {
         isOpen = false
-        save(provider, email.trim() || null, subject.trim() || null)
+        save(
+            providerId,
+            (bootstrapClaim ? bootstrapValue.trim() : hiddenValue) || null,
+            subject.trim() || null,
+        )
     }
 
     function _cancel() {
@@ -43,66 +68,75 @@
 <Modal
     toggle={_cancel}
     {isOpen}
-    on:open={() => {
+    onopen={() => {
         if (instance) {
-            provider = instance.provider ?? null
-            email = instance.email ?? ''
+            providerId = instance.providerId
+            bootstrapValue = instance.bootstrapValue ?? ''
             subject = instance.subject ?? ''
         }
     }}
 >
     <Form
         {validated}
-        on:submit={e => {
+        onsubmit={e => {
             _save()
             e.preventDefault()
         }}
     >
         <ModalBody>
-            <Loadable promise={api.getSsoProviders()}>
-                {#snippet children(providers)}
-                    {@const matchesBySubject = providers.find(
-                        p => p.name === provider,
-                    )?.supportsSubjectMatching}
-                    {#if !providers.length}
-                        <Alert color="warning">
-                            No SSO providers are configured. Add one under
-                            <a href="#/config/sso-providers" target="_blank">
-                                SSO providers
-                            </a>
-                            first.
-                        </Alert>
-                    {/if}
-                    <FormGroup floating label="SSO provider">
-                        <Input bind:value={provider} type="select">
-                            <option value={null} selected>Any</option>
-                            {#each providers as provider (provider.name)}
-                                <option value={provider.name}>
-                                    {provider.label ?? provider.name}
-                                </option>
-                            {/each}
-                        </Input>
-                    </FormGroup>
+            <Loadable promise={load()}>
+                {#if !providers.length}
+                    <Alert color="warning">
+                        No SSO providers are configured. Add one under
+                        <a href="#/config/sso-providers" target="_blank">
+                            SSO providers
+                        </a>
+                        first.
+                    </Alert>
+                {/if}
+                <FormGroup floating label="SSO provider">
+                    <Input bind:value={providerId} type="select" required>
+                        {#if instance && !listed}
+                            <option value={instance.providerId}>
+                                {instance.providerName} (inactive)
+                            </option>
+                        {/if}
+                        {#each providers as provider (provider.id)}
+                            <option value={provider.id}>
+                                {provider.label ?? provider.name}
+                            </option>
+                        {/each}
+                    </Input>
+                </FormGroup>
 
-                    <FormGroup floating label="E-mail">
+                {#if bootstrapClaim}
+                    <FormGroup
+                        floating
+                        label={bootstrapClaim === 'email'
+                            ? 'E-mail'
+                            : bootstrapClaim}
+                    >
                         <Input
-                            type="email"
-                            required={!matchesBySubject}
-                            bind:value={email}
+                            type={bootstrapClaim === 'email' ? 'email' : 'text'}
+                            required={!subject.trim()}
+                            maxlength={255}
+                            bind:value={bootstrapValue}
                         />
                     </FormGroup>
+                {/if}
 
-                    {#if matchesBySubject}
-                        <FormGroup floating label="Subject (sub)" spacing="0">
-                            <Input
-                                type="text"
-                                required
-                                maxlength={255}
-                                bind:value={subject}
-                            />
-                        </FormGroup>
-                    {/if}
-                {/snippet}
+                <FormGroup floating label="Subject (optional)">
+                    <Input
+                        type="text"
+                        required={!bootstrapClaim}
+                        maxlength={255}
+                        bind:value={subject}
+                    />
+                </FormGroup>
+                <HelpText>
+                    Automatically filled in on first login. Uniquely identifies
+                    the user.
+                </HelpText>
             </Loadable>
         </ModalBody>
         <ModalFooter>
@@ -110,12 +144,12 @@
                 type="submit"
                 color="primary"
                 class="modal-button"
-                on:click={() => (validated = true)}
+                onclick={() => (validated = true)}
             >
                 Save
             </Button>
 
-            <Button class="modal-button" color="secondary" on:click={_cancel}>
+            <Button class="modal-button" color="secondary" onclick={_cancel}>
                 Cancel
             </Button>
         </ModalFooter>

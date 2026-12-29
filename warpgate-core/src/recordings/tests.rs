@@ -21,6 +21,8 @@ use warpgate_tls::TlsCryptoLevel;
 
 use super::storage::{RecordingSink, RemoteUpload};
 use super::*;
+use crate::protocols::framebuffer::{Framebuffer, encode_png_rgba};
+use crate::{DesktopEvent, DesktopRect};
 
 /// A recording made of two files, like a terminal recording's data + index.
 struct TwoFiles {
@@ -747,4 +749,167 @@ async fn connections_that_share_a_capture_keep_it_readable() {
             assert_eq!(ack.ack, data.seq.wrapping_add(data.payload.len() as u32));
         }
     }
+}
+
+const fn rect(x: u16, y: u16, width: u16, height: u16) -> DesktopRect {
+    DesktopRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn raw_image(rect: DesktopRect, shade: u8) -> DesktopEvent {
+    let pixels = usize::from(rect.width) * usize::from(rect.height);
+    DesktopEvent::RawImage {
+        rect,
+        data: [shade, 0, 0, 255].repeat(pixels).into(),
+    }
+}
+
+fn png_image(rect: DesktopRect, shade: u8) -> DesktopEvent {
+    let pixels = usize::from(rect.width) * usize::from(rect.height);
+    let mut data = Vec::new();
+    encode_png_rgba(
+        rect.width.into(),
+        rect.height.into(),
+        &[0, shade, 0, 255].repeat(pixels),
+        &mut data,
+    )
+    .unwrap();
+    DesktopEvent::PngImage {
+        rect,
+        data: data.into(),
+    }
+}
+
+impl Harness {
+    async fn desktop_recorder(&self, frame_rate: i16) -> DesktopRecorder {
+        let mut parameters = Parameters::Entity::get(&self.db)
+            .await
+            .unwrap()
+            .into_active_model();
+        parameters.desktop_recording_frame_rate = Set(frame_rate);
+        parameters.update(&self.db).await.unwrap();
+        self.recordings
+            .start(&self.session_id, DesktopRecordingMetadata::Desktop)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn items(&self) -> Vec<DesktopRecordingItem> {
+        self.wait_for_writers(0).await;
+        let storage = self.recordings.storage().await.unwrap();
+        let path = storage
+            .recording_folder(&self.session_id, &self.recording().await.name)
+            .join(RecordingFile::NDJsonData.filename());
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+/// (time, rect width) of every image
+fn frames(items: &[DesktopRecordingItem]) -> Vec<(f32, u16)> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            DesktopRecordingItem::PngImage { time, rect, .. } => Some((*time, rect.width)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn replay(items: Vec<DesktopRecordingItem>) -> Framebuffer {
+    let mut fb = Framebuffer::default();
+    let desktop_rect = |r: RecordingRect| rect(r.x, r.y, r.width, r.height);
+    for item in items {
+        fb.apply(&match item {
+            DesktopRecordingItem::Resize { width, height, .. } => {
+                DesktopEvent::Resize { width, height }
+            }
+            DesktopRecordingItem::PngImage { rect, data, .. } => DesktopEvent::PngImage {
+                rect: desktop_rect(rect),
+                data,
+            },
+            DesktopRecordingItem::CopyRect {
+                dst, src_x, src_y, ..
+            } => DesktopEvent::CopyRect {
+                dst: desktop_rect(dst),
+                src_x,
+                src_y,
+            },
+            item => panic!("unexpected {item:?}"),
+        });
+    }
+    fb
+}
+
+#[tokio::test]
+async fn a_burst_is_recorded_as_one_frame_without_a_later_event() {
+    let h = Harness::new(None).await;
+    let recorder = h.desktop_recorder(5).await;
+    let resize = DesktopEvent::Resize {
+        width: 64,
+        height: 64,
+    };
+    recorder.write_event(&resize).await.unwrap();
+    for size in [8, 16] {
+        for shade in 1..5 {
+            let event = raw_image(rect(0, 0, size, size), shade);
+            recorder.write_event(&event).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    drop(recorder);
+
+    let frames = frames(&h.items().await);
+    let [(first, 8), (second, 16)] = frames[..] else {
+        panic!("{frames:?}");
+    };
+    // A frame written by `Drop` would carry the time of the last event
+    assert!(first >= 0.19 && second >= 0.79, "{frames:?}");
+}
+
+/// Dropping and merging held updates must not change the replayed image
+#[tokio::test]
+async fn a_replayed_recording_matches_the_screen() {
+    let h = Harness::new(None).await;
+    let recorder = h.desktop_recorder(1).await;
+    let mut screen = Framebuffer::default();
+    for event in [
+        DesktopEvent::Resize {
+            width: 400,
+            height: 400,
+        },
+        png_image(rect(0, 0, 40, 40), 10),
+        raw_image(rect(20, 20, 40, 40), 20),
+        png_image(rect(30, 30, 40, 40), 30),
+        DesktopEvent::CopyRect {
+            dst: rect(200, 200, 50, 50),
+            src_x: 25,
+            src_y: 25,
+        },
+        raw_image(rect(100, 0, 40, 40), 40),
+        raw_image(rect(140, 0, 40, 40), 45),
+        raw_image(rect(300, 0, 40, 40), 50),
+        png_image(rect(130, 30, 40, 40), 60),
+        // Covered by the next one
+        png_image(rect(300, 300, 10, 10), 70),
+        png_image(rect(290, 290, 40, 40), 80),
+        raw_image(rect(310, 310, 40, 40), 90),
+    ] {
+        screen.apply(&event);
+        recorder.write_event(&event).await.unwrap();
+    }
+    drop(recorder);
+
+    let items = h.items().await;
+    let widths: Vec<_> = frames(&items).iter().map(|(_, width)| *width).collect();
+    assert_eq!(widths, [40, 40, 40, 80, 40, 40, 40, 40]);
+    assert!(replay(items).rgba() == screen.rgba());
 }

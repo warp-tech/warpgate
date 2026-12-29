@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::Result;
 use bytes::Bytes;
 use futures::{Future, FutureExt};
+use russh::MethodSet;
 use termcolor::Color;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Mutex, broadcast, oneshot};
@@ -180,6 +181,7 @@ impl ServerSession {
         protocol_task: AbortOnDropHandle<Result<()>>,
         pre_auth: PreAuth,
         global_inactivity_timeout: Duration,
+        allowed_methods: MethodSet,
     ) -> Result<impl Future<Output = Result<()>> + use<>> {
         let id = server_handle.lock().await.user_session_id();
 
@@ -210,7 +212,7 @@ impl ServerSession {
             service_output: ServiceOutput::new(),
             connection_log: ConnectionLog::new(),
             client,
-            auth: Authenticator::new(id, remote_address.ip(), services, pre_auth).await?,
+            auth: Authenticator::new(id, remote_address.ip(), services, pre_auth, allowed_methods),
             remember_approval_by: RememberApprovalBy::Nothing,
             disconnect_token: CancellationToken::new(),
         };

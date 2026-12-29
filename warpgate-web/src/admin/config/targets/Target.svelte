@@ -203,7 +203,7 @@
                             color="secondary"
                             class="modal-button"
                             block
-                            on:click={() =>
+                            onclick={() =>
                                 (connectionsInstructionsModalOpen = false)}
                         >
                             Close
@@ -243,8 +243,9 @@
                         <Section id="general" title="General">
                             <div class="row">
                                 <div
-                                    class:col-md-8={groups.length > 0}
-                                    class:col-md-12={!groups.length}
+                                    class={groups.length
+                                        ? 'col-md-8'
+                                        : 'col-md-12'}
                                 >
                                     <FormGroup floating label="Name">
                                         <Input
@@ -493,7 +494,7 @@
                                                     class="mb-0 me-2"
                                                     type="switch"
                                                     disabled={!$adminPermissions.targetsEdit}
-                                                    on:change={() =>
+                                                    onchange={() =>
                                                         toggleRole(role)}
                                                     checked={roleIsAllowed[
                                                         role.id
@@ -603,7 +604,7 @@
                                     id="requireApproval"
                                     class="mb-0 me-2"
                                     type="switch"
-                                    on:change={() => {
+                                    onchange={() => {
                                         target.requireApproval =
                                             !target.requireApproval
                                         update()
@@ -637,7 +638,7 @@
                                         id="ticketRequestsDisabled"
                                         class="mb-0 me-2"
                                         type="switch"
-                                        on:change={() => {
+                                        onchange={() => {
                                             target.ticketRequestsDisabled =
                                                 !target.ticketRequestsDisabled
                                             update()
@@ -657,7 +658,7 @@
                                         id="ticketRequireApproval"
                                         class="mb-0 me-2"
                                         type="switch"
-                                        on:change={() => {
+                                        onchange={() => {
                                             target.ticketRequireApproval =
                                                 !target.ticketRequireApproval
                                             update()

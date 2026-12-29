@@ -213,18 +213,15 @@ impl Api {
         let parameters = ctx.parameters().await?;
 
         let setup_state = {
-            let (users, targets) = {
-                let p = &ctx.services().config_provider;
-                let users = p.list_users().await?;
-                let targets = p.list_targets().await?;
-                (users, targets)
-            };
             let user_is_admin = if let Some(ctx) = &auth_ctx {
                 is_user_admin(ctx).await?
             } else {
                 false
             };
             if user_is_admin {
+                let p = &ctx.services().config_provider;
+                let users = p.list_users().await?;
+                let targets = p.list_targets().await?;
                 let state = SetupState {
                     has_targets: !targets.is_empty(),
                     has_users: users.len() > 1,

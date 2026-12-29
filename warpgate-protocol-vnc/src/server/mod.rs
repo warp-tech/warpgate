@@ -355,6 +355,8 @@ impl ViewerCaps {
 struct RenderState {
     caps: ViewerCaps,
     pending_request: bool,
+    /// A paint was skipped because no frame request was pending
+    frame_owed: bool,
     reader_done: bool,
     tick: u64,
 }
@@ -364,6 +366,7 @@ impl RenderState {
         Self {
             caps: ViewerCaps::new(),
             pending_request: false,
+            frame_owed: false,
             reader_done: false,
             tick: 0,
         }
@@ -381,7 +384,7 @@ impl RenderState {
                 self.caps.supports_desktop_size = *desktop_size;
                 self.caps.viewer_supports_tight = *tight;
             }
-            Some(ClientEvent::WantsFrame) => self.pending_request = true,
+            Some(ClientEvent::WantsFrame { .. }) => self.pending_request = true,
             Some(ClientEvent::Key { down: true, keysym }) => return Some(*keysym),
             // A key release, pointer motion or clipboard update is irrelevant to the
             // hold screen; the recording session loop handles input once it takes over.
@@ -405,6 +408,7 @@ impl RenderState {
         write_raw_rect(viewer_wr, 0, 0, screen.width, screen.height, &pixels).await?;
         self.tick += 1;
         self.pending_request = false;
+        self.frame_owed = false;
         Ok(())
     }
 }

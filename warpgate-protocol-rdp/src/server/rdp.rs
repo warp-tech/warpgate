@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bytes::Bytes;
-use ironrdp_displaycontrol::pdu::{DisplayControlMonitorLayout, MonitorLayoutEntry};
+use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
 use ironrdp_server::{
     BitmapUpdate, CredentialDecision, CredentialValidationError, CredentialValidator, Credentials,
     DesktopSize, DisplayContext, DisplayUpdate, KeyboardEvent, MouseButton, MouseEvent,
@@ -19,7 +19,7 @@ use ironrdp_server::{
     RdpServerInputHandler, ServerResult,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tracing::{Instrument as _, Span, debug, warn};
 use warpgate_core::{DesktopInput, Scancode};
 #[cfg(test)]
@@ -89,7 +89,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
 {
     let (frame_tx, frame_rx) = mpsc::channel::<DisplayUpdate>(256);
-    let size = Arc::new(Mutex::new(DesktopSize {
+    let size = Arc::new(watch::Sender::new(DesktopSize {
         width: size.0,
         height: size.1,
     }));
@@ -155,9 +155,14 @@ where
     Ok(())
 }
 
+/// The desktop size last negotiated with the viewer. A `watch` sender needs no receiver to
+/// hold a value, and reading it never blocks: ironrdp-server calls
+/// [`RdpServerDisplay::request_layout`] on a runtime thread
+type SharedSize = Arc<watch::Sender<DesktopSize>>;
+
 /// Shared display state used while routing Warpgate framebuffer messages.
 struct DisplayRouteState {
-    size: Arc<Mutex<DesktopSize>>,
+    size: SharedSize,
     out: mpsc::UnboundedSender<Event>,
 }
 
@@ -190,7 +195,7 @@ async fn route_input(
                 // down to the acceptor and renegotiates capabilities with the viewer. Skip
                 // it when the size is unchanged so an already-correct session is never
                 // disturbed.
-                let previous = core::mem::replace(&mut *display.size.lock().await, new);
+                let previous = display.size.send_replace(new);
                 if previous == new {
                     continue;
                 }
@@ -316,10 +321,9 @@ fn primary_monitor_size(layout: &DisplayControlMonitorLayout) -> Option<DesktopS
         .iter()
         .find(|monitor| monitor.is_primary())?;
     let (width, height) = monitor.dimensions();
-    let (width, height) = MonitorLayoutEntry::adjust_display_size(width, height);
     Some(clamp_desktop_size(DesktopSize {
-        width: u16::try_from(width).ok()?,
-        height: u16::try_from(height).ok()?,
+        width: u16::try_from(width).unwrap_or(u16::MAX),
+        height: u16::try_from(height).unwrap_or(u16::MAX),
     }))
 }
 
@@ -329,7 +333,7 @@ struct DisplayHandler {
     /// `size()` is re-queried on every deactivation-reactivation to build the new
     /// `UpdateEncoder`, so this has to track the size last renegotiated with the client,
     /// not the one the session started at.
-    size: Arc<Mutex<DesktopSize>>,
+    size: SharedSize,
     /// Whether the initial viewer-driven size has been adopted. Gates
     /// [`Self::request_initial_size`] so reactivations keep the committed size instead of
     /// re-adopting a stale one the viewer echoes.
@@ -344,7 +348,7 @@ struct DisplayHandler {
 #[async_trait::async_trait]
 impl RdpServerDisplay for DisplayHandler {
     async fn size(&mut self) -> DesktopSize {
-        *self.size.lock().await
+        *self.size.borrow()
     }
 
     /// Whatever this returns is what the session runs at; RDP lets the server dictate, and
@@ -360,7 +364,7 @@ impl RdpServerDisplay for DisplayHandler {
     /// a Display Control resize — is authoritative and the viewer conforms to it.
     async fn request_initial_size(&mut self, client_size: DesktopSize) -> DesktopSize {
         if self.initial_size_negotiated {
-            let committed = *self.size.lock().await;
+            let committed = *self.size.borrow();
             debug!(
                 ?client_size,
                 ?committed,
@@ -371,7 +375,7 @@ impl RdpServerDisplay for DisplayHandler {
         self.initial_size_negotiated = true;
         let size = clamp_desktop_size(client_size);
         debug!(?client_size, adopted = ?size, "initial viewer size negotiated");
-        *self.size.lock().await = size;
+        self.size.send_replace(size);
         let _ = self.out.send(Event::Size {
             width: size.width,
             height: size.height,
@@ -394,9 +398,7 @@ impl RdpServerDisplay for DisplayHandler {
         let Some(size) = primary_monitor_size(&layout) else {
             return;
         };
-        // ironrdp-server calls this from `spawn_blocking`, never on the runtime thread, which
-        // is what makes blocking on the lock legal here.
-        if *self.size.blocking_lock() == size {
+        if *self.size.borrow() == size {
             return;
         }
         debug!(requested = ?size, "viewer requested a dynamic resize");
@@ -603,7 +605,7 @@ mod desktop_size_tests {
     use std::sync::Arc;
 
     use ironrdp_displaycontrol::pdu::{DisplayControlMonitorLayout, MonitorLayoutEntry};
-    use tokio::sync::{Mutex, mpsc};
+    use tokio::sync::{Mutex, mpsc, watch};
 
     use super::{
         DEFAULT_SIZE, DesktopSize, DisplayHandler, MAX_DESKTOP_DIM, MAX_FRAME_BYTES,
@@ -623,6 +625,11 @@ mod desktop_size_tests {
     #[test]
     fn honours_a_reasonable_request() {
         assert_eq!(clamp_desktop_size(size(2560, 1440)), size(2560, 1440));
+    }
+
+    #[test]
+    fn rounds_an_odd_width_down() {
+        assert_eq!(clamp_desktop_size(size(1205, 799)), size(1204, 799));
     }
 
     #[test]
@@ -673,7 +680,7 @@ mod desktop_size_tests {
         let (_tx, rx) = mpsc::channel(1);
         let (out, events) = mpsc::unbounded_channel();
         let display = DisplayHandler {
-            size: Arc::new(Mutex::new(committed)),
+            size: Arc::new(watch::Sender::new(committed)),
             initial_size_negotiated,
             updates: Arc::new(Mutex::new(rx)),
             out,
@@ -682,8 +689,9 @@ mod desktop_size_tests {
     }
 
     /// A layout at the committed size is noise; a different one is a request for the target.
-    #[test]
-    fn dynamic_layout_request_is_forwarded_to_the_target() {
+    /// ironrdp-server calls `request_layout` on a runtime thread, where blocking panics
+    #[tokio::test]
+    async fn dynamic_layout_request_is_forwarded_to_the_target() {
         let (mut display, mut events) = display_handler(size(800, 600), true);
 
         display.request_layout(single_primary_layout(800, 600));

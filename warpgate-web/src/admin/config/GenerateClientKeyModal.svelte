@@ -4,12 +4,11 @@
         Form,
         FormGroup,
         Input,
-        Modal,
         ModalBody,
         ModalFooter,
     } from '@sveltestrap/sveltestrap'
-
     import { SSHClientKeyKind } from 'admin/lib/api'
+    import Modal from 'common/Modal.svelte'
 
     interface Props {
         isOpen: boolean
@@ -39,7 +38,7 @@
 <Modal
     toggle={_cancel}
     {isOpen}
-    on:open={() => {
+    onopen={() => {
         label = ''
         kind = SSHClientKeyKind.Ed25519
         field?.focus()
@@ -47,7 +46,7 @@
 >
     <Form
         {validated}
-        on:submit={e => {
+        onsubmit={e => {
             _save()
             e.preventDefault()
         }}
@@ -76,12 +75,12 @@
                 type="submit"
                 color="primary"
                 class="modal-button"
-                on:click={() => (validated = true)}
+                onclick={() => (validated = true)}
             >
                 Save
             </Button>
 
-            <Button class="modal-button" color="secondary" on:click={_cancel}>
+            <Button class="modal-button" color="secondary" onclick={_cancel}>
                 Cancel
             </Button>
         </ModalFooter>

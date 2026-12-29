@@ -328,6 +328,7 @@ pub struct Model {
     pub ssh_client_auth_keyboard_interactive: bool,
     pub ssh_host_key_verification: SshHostKeyVerificationMode,
     pub ssh_post_quantum_host_key_enabled: bool,
+    pub desktop_password_prompt_enabled: bool,
     pub password_login_mode: PasswordLoginMode,
     pub mfa_enforcement: MfaEnforcement,
     pub mfa_policy_exempt_sso_users: bool,
@@ -349,6 +350,8 @@ pub struct Model {
     pub record_scp: bool,
     /// Whether keystrokes are kept in desktop session recordings.
     pub record_desktop_keyboard_input: bool,
+    /// Frame rate limit for desktop session recordings (1-30)
+    pub desktop_recording_frame_rate: i16,
     pub tutorial_dismissed: bool,
     pub login_protection_enabled: bool,
     pub login_protection_retention_seconds: i32,
@@ -629,8 +632,9 @@ mod tests {
 
     fn sso_credential() -> UserAuthCredential {
         UserAuthCredential::Sso(UserSsoCredential {
-            provider: None,
-            email: Some("user@example.com".into()),
+            provider_id: uuid::Uuid::nil(),
+            bootstrap_value: Some("user@example.com".into()),
+            bootstrap_claim: Some("email".into()),
             subject: None,
         })
     }
@@ -689,6 +693,7 @@ mod tests {
             ssh_client_auth_keyboard_interactive: true,
             ssh_host_key_verification: SshHostKeyVerificationMode::Prompt,
             ssh_post_quantum_host_key_enabled: true,
+            desktop_password_prompt_enabled: false,
             password_login_mode: PasswordLoginMode::Enabled,
             mfa_enforcement: MfaEnforcement::Off,
             mfa_policy_exempt_sso_users: false,
@@ -709,6 +714,7 @@ mod tests {
             max_api_token_duration_seconds: None,
             record_scp: true,
             record_desktop_keyboard_input: true,
+            desktop_recording_frame_rate: 30,
             admin_approval_timeout_seconds: None,
             admin_approval_grace_period_seconds: None,
             tutorial_dismissed: false,
