@@ -1,6 +1,6 @@
 [package]
 name = "warpgate"
-version = "0.31.1"
+version = "0.32.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -61,6 +61,7 @@ warpgate-protocol-kubernetes = { path = "../warpgate-protocol-kubernetes" }
 warpgate-protocol-mysql = { path = "../warpgate-protocol-mysql" }
 warpgate-protocol-postgres = { path = "../warpgate-protocol-postgres" }
 warpgate-protocol-rdp = { path = "../warpgate-protocol-rdp" }
+warpgate-protocol-socks = { path = "../warpgate-protocol-socks" }
 warpgate-protocol-ssh = { path = "../warpgate-protocol-ssh" }
 warpgate-protocol-vnc = { path = "../warpgate-protocol-vnc" }
 warpgate-tls = { path = "../warpgate-tls" }

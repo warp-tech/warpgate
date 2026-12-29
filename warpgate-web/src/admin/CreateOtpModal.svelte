@@ -5,12 +5,12 @@
         Form,
         FormGroup,
         Input,
-        Modal,
         ModalBody,
         ModalFooter,
     } from '@sveltestrap/sveltestrap'
     import base32Encode from 'base32-encode'
     import CopyButton from 'common/CopyButton.svelte'
+    import Modal from 'common/Modal.svelte'
     import * as OTPAuth from 'otpauth'
     import QRCode from 'qrcode'
     import Fa from 'svelte-fa'
@@ -111,10 +111,10 @@
     }
 </script>
 
-<Modal toggle={_cancel} {isOpen} on:open={() => field?.focus()}>
+<Modal toggle={_cancel} {isOpen} onopen={() => field?.focus()}>
     <Form
         {validated}
-        on:submit={e => {
+        onsubmit={e => {
             _save()
             e.preventDefault()
         }}
@@ -162,14 +162,15 @@
                                 <Input
                                     required
                                     autofocus
+                                    bind:inner={field}
                                     bind:feedback={validationFeedback}
                                     bind:value={totpValidationValue}
                                     valid={totpValid}
                                     invalid={!totpValid}
                                     pattern={'\\d{6}'}
                                     inputmode="numeric"
-                                    on:change={_validate}
-                                    on:keyup={_validate}
+                                    onchange={_validate}
+                                    onkeyup={_validate}
                                 />
                             </FormGroup>
                         </li>
@@ -182,12 +183,12 @@
                 class="modal-button"
                 color="primary"
                 disabled={!totpValid}
-                on:click={() => (validated = true)}
+                onclick={() => (validated = true)}
             >
                 Confirm
             </Button>
 
-            <Button class="modal-button" color="secondary" on:click={_cancel}>
+            <Button class="modal-button" color="secondary" onclick={_cancel}>
                 Cancel
             </Button>
         </ModalFooter>

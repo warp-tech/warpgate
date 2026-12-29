@@ -15,14 +15,17 @@ use tokio::sync::{Mutex, broadcast};
 use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::auth::{AuthState, CredentialKind};
+use warpgate_common::helpers::net::PreAuth;
 use warpgate_common::{
-    GlobalParams, Protocol, Secret, TargetId, UserId, UserSessionId, WarpgateConfig, WarpgateError,
+    GlobalParams, PostQuantumPolicy, PostQuantumService, Protocol, Secret, TargetId, UserId,
+    UserSessionId, WarpgateConfig, WarpgateError,
 };
 use warpgate_db_entities::Parameters::MfaEnforcement;
 use warpgate_db_entities::{
     OtpCredential, Parameters, SsoCredential, TargetSession, Ticket, TicketRequest, UserSession,
     begin_write,
 };
+use warpgate_tls::{HandshakeFuture, TlsCryptoLevel};
 
 use crate::auth_state_store::ApprovalRequestSink;
 use crate::cluster::{Cluster, ClusterNotification, REAP_INTERVAL};
@@ -33,8 +36,8 @@ use crate::rate_limiting::RateLimiterRegistry;
 use crate::recordings::SessionRecordings;
 use crate::resources::AdmittedSessions;
 use crate::{
-    AuthStateStore, ConfigProvider, ConfigProviderEnum, DatabaseConfigProvider,
-    ListenerStatusRegistry, SecretBackendRegistry, SessionsFilter, State,
+    AuthStateStore, CachedParameter, ConfigProvider, ConfigProviderEnum, DatabaseConfigProvider,
+    ListenerStatusRegistry, SecretBackendRegistry, SessionsFilter, State, UserSessionState,
 };
 
 #[derive(Clone)]
@@ -45,13 +48,14 @@ pub struct Services {
     pub cluster: Arc<Cluster>,
     pub state: Arc<Mutex<State>>,
     pub config_provider: Arc<ConfigProviderEnum>,
-    pub auth_state_store: Arc<Mutex<AuthStateStore>>,
+    pub auth_state_store: Arc<AuthStateStore>,
     pub admin_token: Arc<Option<Secret<String>>>,
     pub rate_limiter_registry: Arc<Mutex<RateLimiterRegistry>>,
     pub login_protection: Arc<LoginProtectionService>,
     pub global_params: Arc<GlobalParams>,
     pub listener_status: ListenerStatusRegistry,
     pub secret_backends: Arc<SecretBackendRegistry>,
+    pub(crate) post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
 }
 
 /// How often a node picks up self approvals decided elsewhere. One query per
@@ -198,21 +202,25 @@ impl Services {
 
         let config = Arc::new(Mutex::new(config));
 
-        let config_provider = Arc::new(DatabaseConfigProvider::new(&db).into());
+        let post_quantum_policy = Arc::new(CachedParameter::new(db.clone(), |db| {
+            Box::pin(Parameters::Entity::post_quantum_policy(db))
+        }));
+        let config_provider =
+            Arc::new(DatabaseConfigProvider::new(&db, post_quantum_policy.clone()).into());
 
         let login_protection = Arc::new(LoginProtectionService::new(db.clone()).await?);
 
-        let auth_state_store = Arc::new(Mutex::new(AuthStateStore::new(ApprovalRequestSink {
+        let auth_state_store = Arc::new(AuthStateStore::new(ApprovalRequestSink {
             db: db.clone(),
             cluster: cluster.clone(),
-        })));
+        }));
 
         tokio::spawn({
             let auth_state_store = auth_state_store.clone();
             let db = db.clone();
             async move {
                 loop {
-                    auth_state_store.lock().await.vacuum();
+                    auth_state_store.vacuum();
                     // Approval requests are normally deleted by their resolver
                     // or their waiter; rows whose owning node died are aged out
                     // here.
@@ -254,7 +262,13 @@ impl Services {
             db: db.clone(),
             recordings,
             config: config.clone(),
-            state: State::new(&db, &rate_limiter_registry, cluster.node_id),
+            state: State::new(
+                &db,
+                &rate_limiter_registry,
+                cluster.node_id,
+                post_quantum_policy.clone(),
+                &auth_state_store,
+            ),
             cluster,
             rate_limiter_registry,
             config_provider,
@@ -264,6 +278,7 @@ impl Services {
             global_params: Arc::new(params),
             listener_status: Arc::default(),
             secret_backends,
+            post_quantum_policy,
         };
 
         {
@@ -317,6 +332,44 @@ impl Services {
         Ok(services)
     }
 
+    /// The policy in force on this node. It is re-read from the database
+    /// every few seconds, which applies a change on every node without a
+    /// restart
+    pub async fn post_quantum_policy(&self) -> Result<PostQuantumPolicy, WarpgateError> {
+        self.post_quantum_policy.get().await
+    }
+
+    /// Makes this node read every cached parameter from the DB on next use. Other nodes keep
+    /// theirs until they expire
+    pub async fn invalidate_cached_parameters(&self) {
+        self.post_quantum_policy.invalidate().await;
+        self.login_protection.invalidate_config().await;
+    }
+
+    pub async fn service_crypto_level(
+        &self,
+        service: PostQuantumService,
+    ) -> Result<TlsCryptoLevel, WarpgateError> {
+        Ok(self.post_quantum_policy().await?.service_level(service))
+    }
+
+    /// A predicate for `protocol`'s listener. It is true while clients
+    /// without a post-quantum key exchange must be refused, and an error
+    /// while the policy is unknown. The listener evaluates it per connection
+    pub fn post_quantum_required_for_clients(
+        &self,
+        protocol: Protocol,
+    ) -> impl Fn() -> HandshakeFuture<bool> + Send + Sync + 'static {
+        let policy = self.post_quantum_policy.clone();
+        move || {
+            let policy = policy.clone();
+            Box::pin(async move {
+                let policy = policy.get().await.map_err(std::io::Error::other)?;
+                Ok(policy.clients.contains(protocol))
+            })
+        }
+    }
+
     pub async fn admin_approval_timeout(&self) -> Result<Duration, WarpgateError> {
         crate::approvals::admin_approval_timeout(&self.db).await
     }
@@ -354,24 +407,58 @@ impl Services {
         )
         .await?;
 
-        // Link user session to this node which is gonna hold the auth state
-        UserSession::Entity::update_many()
-            .col_expr(
-                UserSession::Column::AuthStateNodeId,
-                Expr::value(self.cluster.node_id),
-            )
-            .filter(UserSession::Column::Id.eq(*session_id))
-            .exec(&self.db)
-            .await?;
+        let (pre_auth, node_owned) = match self.local_user_session(session_id).await {
+            Some(session) => {
+                let session = session.lock().await;
+                (session.pre_auth().cloned(), session.node_owned())
+            }
+            None => (None, false),
+        };
 
-        Ok(self.auth_state_store.lock().await.create(
+        // Link user session to this node which is gonna hold the auth state. A node-owned
+        // session needs no link. Readers fall back to its `node_id`, which is this node
+        if !node_owned {
+            UserSession::Entity::update_many()
+                .col_expr(
+                    UserSession::Column::AuthStateNodeId,
+                    Expr::value(self.cluster.node_id),
+                )
+                .filter(UserSession::Column::Id.eq(*session_id))
+                .exec(&self.db)
+                .await?;
+        }
+
+        Ok(self.auth_state_store.create(
             session_id,
             &user,
             protocol,
             target_name,
             policy,
             remote_ip,
+            pre_auth,
         ))
+    }
+
+    /// The unauthenticated phase of a local connection-bound session
+    pub(crate) async fn pre_auth(&self, session_id: &UserSessionId) -> Option<PreAuth> {
+        self.local_user_session(session_id)
+            .await?
+            .lock()
+            .await
+            .pre_auth()
+            .cloned()
+    }
+
+    async fn local_user_session(
+        &self,
+        session_id: &UserSessionId,
+    ) -> Option<Arc<Mutex<UserSessionState>>> {
+        self.state
+            .lock()
+            .await
+            .user_sessions
+            .get(session_id)
+            .cloned()
     }
 
     async fn user_has_sso_credential(&self, user_id: UserId) -> Result<bool, WarpgateError> {
@@ -438,5 +525,120 @@ impl Services {
         state_arc: &Arc<Mutex<AuthState>>,
     ) -> Result<bool, WarpgateError> {
         crate::approvals::try_web_approval_bypass(&self.db, &self.cluster, state_arc).await
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use std::sync::Arc;
+
+    use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait};
+    use tokio::sync::Mutex;
+    use warpgate_common::auth::CredentialKind;
+    use warpgate_common::{Protocol, UserId, UserSessionId};
+    use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
+    use warpgate_db_entities::{User, UserSession};
+    use warpgate_db_migrations::migrate_database;
+
+    use crate::approvals::tests::delivery::test_services;
+    use crate::{Services, SessionHandle, State, UserSessionStateInit, WarpgateServerHandle};
+
+    struct TestHandle;
+
+    impl SessionHandle for TestHandle {
+        fn close(&mut self) {}
+    }
+
+    fn init() -> UserSessionStateInit {
+        UserSessionStateInit {
+            remote_address: None,
+            handle: Box::new(TestHandle),
+        }
+    }
+
+    async fn auth_state_owner(db: &DatabaseConnection, id: UserSessionId) -> Option<uuid::Uuid> {
+        let row = UserSession::Entity::find_by_id(id)
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap();
+        row.auth_state_node_id.or(row.node_id).map(|node| node.0)
+    }
+
+    async fn services_with_alice() -> (DatabaseConnection, Services) {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        User::ActiveModel {
+            id: sea_orm::Set(UserId(uuid::Uuid::new_v4())),
+            username: sea_orm::Set("alice".into()),
+            credential_policy: sea_orm::Set(serde_json::Value::Null),
+            allowed_ip_ranges: sea_orm::Set(serde_json::Value::Null),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let services = test_services(&db).await;
+        (db, services)
+    }
+
+    async fn start_login(services: &Services, id: UserSessionId) {
+        services
+            .create_auth_state(
+                &id,
+                "alice",
+                Protocol::Rdp,
+                "target",
+                &[CredentialKind::Password],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_auth_state_owner_is_this_node_for_every_session() {
+        let (db, services) = services_with_alice().await;
+        let node = services.cluster.node_id.0;
+
+        let node_local =
+            State::register_node_local_user_session(&services.state, Protocol::Rdp, init())
+                .await
+                .unwrap();
+        let shared = State::register_nonlocal_user_session(&services.state, Protocol::Http, init())
+            .await
+            .unwrap();
+        for handle in [node_local, shared] {
+            let id = handle.lock().await.user_session_id();
+            start_login(&services, id).await;
+            assert_eq!(auth_state_owner(&db, id).await, Some(node));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_login_state_ends_with_its_session() {
+        let (_db, services) = services_with_alice().await;
+        let (_ended_handle, ended) = connection_logging_in(&services).await;
+        let (_discarded_handle, discarded) = connection_logging_in(&services).await;
+
+        services.state.lock().await.remove_session(ended).await;
+        services.state.lock().await.discard_session(discarded).await;
+
+        assert!(services.auth_state_store.get(&ended).is_none());
+        assert!(services.auth_state_store.get(&discarded).is_none());
+    }
+
+    async fn connection_logging_in(
+        services: &Services,
+    ) -> (Arc<Mutex<WarpgateServerHandle>>, UserSessionId) {
+        let handle =
+            State::register_node_local_user_session(&services.state, Protocol::Rdp, init())
+                .await
+                .unwrap();
+        let id = handle.lock().await.user_session_id();
+        start_login(services, id).await;
+        (handle, id)
     }
 }

@@ -45,6 +45,14 @@ pub struct Model {
     pub admin_roles_manage: bool,
 
     pub ticket_requests_manage: bool,
+
+    pub gitops_manage: bool,
+
+    pub ssh_keys_create: bool,
+    pub ssh_keys_edit: bool,
+    pub ssh_keys_delete: bool,
+
+    pub sso_providers_manage: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -95,6 +103,11 @@ impl From<Model> for warpgate_common::AdminRole {
             config_edit: model.config_edit,
             admin_roles_manage: model.admin_roles_manage,
             ticket_requests_manage: model.ticket_requests_manage,
+            gitops_manage: model.gitops_manage,
+            ssh_keys_create: model.ssh_keys_create,
+            ssh_keys_edit: model.ssh_keys_edit,
+            ssh_keys_delete: model.ssh_keys_delete,
+            sso_providers_manage: model.sso_providers_manage,
         }
     }
 }

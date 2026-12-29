@@ -11,7 +11,9 @@
     } from '@sveltestrap/sveltestrap'
     import {
         api,
+        PostQuantumTargetProtocol,
         type Role,
+        SshCryptoLevel,
         type Target,
         type TargetGroup,
     } from 'admin/lib/api'
@@ -45,6 +47,7 @@
     import ProtocolDocs from './ProtocolDocs.svelte'
     import TargetRdpOptions from './rdp/Options.svelte'
     import TargetSshOptions from './ssh/Options.svelte'
+    import TargetTcpOptions from './tcp/Options.svelte'
     import TargetVncOptions from './vnc/Options.svelte'
 
     interface Props {
@@ -85,6 +88,12 @@
             if (target.options.kind === 'Http') {
                 target.options.externalHost =
                     target.options.externalHost || undefined
+            }
+            if (target.options.kind === 'Ssh') {
+                // Deprecated but still required; a server that predates
+                // cryptoLevel reads only this
+                target.options.allowInsecureAlgos =
+                    target.options.cryptoLevel === SshCryptoLevel.AllowLegacy
             }
             target = await api.updateTarget({
                 id: params.id,
@@ -194,7 +203,7 @@
                             color="secondary"
                             class="modal-button"
                             block
-                            on:click={() =>
+                            onclick={() =>
                                 (connectionsInstructionsModalOpen = false)}
                         >
                             Close
@@ -234,8 +243,9 @@
                         <Section id="general" title="General">
                             <div class="row">
                                 <div
-                                    class:col-md-8={groups.length > 0}
-                                    class:col-md-12={!groups.length}
+                                    class={groups.length
+                                        ? 'col-md-8'
+                                        : 'col-md-12'}
                                 >
                                     <FormGroup floating label="Name">
                                         <Input
@@ -279,6 +289,10 @@
                             />
                         {/if}
 
+                        {#if target.options.kind === 'Tcp'}
+                            <TargetTcpOptions bind:options={target.options} />
+                        {/if}
+
                         {#if target.options.kind === 'Vnc'}
                             <TargetVncOptions
                                 id={target.id}
@@ -306,6 +320,7 @@
 
                                 <TlsConfiguration
                                     bind:value={target.options.tls}
+                                    protocol={PostQuantumTargetProtocol.Http}
                                 />
                             </Section>
 
@@ -389,6 +404,7 @@
 
                                 <TlsConfiguration
                                     bind:value={target.options.tls}
+                                    protocol={target.options.kind}
                                 />
                             </Section>
 
@@ -478,7 +494,7 @@
                                                     class="mb-0 me-2"
                                                     type="switch"
                                                     disabled={!$adminPermissions.targetsEdit}
-                                                    on:change={() =>
+                                                    onchange={() =>
                                                         toggleRole(role)}
                                                     checked={roleIsAllowed[
                                                         role.id
@@ -588,7 +604,7 @@
                                     id="requireApproval"
                                     class="mb-0 me-2"
                                     type="switch"
-                                    on:change={() => {
+                                    onchange={() => {
                                         target.requireApproval =
                                             !target.requireApproval
                                         update()
@@ -622,7 +638,7 @@
                                         id="ticketRequestsDisabled"
                                         class="mb-0 me-2"
                                         type="switch"
-                                        on:change={() => {
+                                        onchange={() => {
                                             target.ticketRequestsDisabled =
                                                 !target.ticketRequestsDisabled
                                             update()
@@ -642,7 +658,7 @@
                                         id="ticketRequireApproval"
                                         class="mb-0 me-2"
                                         type="switch"
-                                        on:change={() => {
+                                        onchange={() => {
                                             target.ticketRequireApproval =
                                                 !target.ticketRequireApproval
                                             update()

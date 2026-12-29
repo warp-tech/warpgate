@@ -1,6 +1,16 @@
 avoid-breaking-exported-api = false
 allow-unwrap-in-tests = true
+# `reqwest::Client::default()` and a derived `Default` on a struct that holds a client are not
+# caught: a trait impl has no path to disallow.
 disallowed-methods = [
     { path = "sea_orm::TransactionTrait::begin", reason = "deferred transactions fail under concurrent writes on SQLite; use warpgate_db_entities::begin_write" },
     { path = "sea_orm::TransactionTrait::transaction", reason = "deferred transactions fail under concurrent writes on SQLite; use warpgate_db_entities::begin_write" },
+    { path = "reqwest::Client::new", reason = "its TLS is not held to the post-quantum policy; use warpgate_tls::http_client_builder" },
+    { path = "reqwest::Client::builder", reason = "its TLS is not held to the post-quantum policy; use warpgate_tls::http_client_builder" },
+    { path = "reqwest::ClientBuilder::new", reason = "its TLS is not held to the post-quantum policy; use warpgate_tls::http_client_builder" },
+    { path = "reqwest::get", reason = "its TLS is not held to the post-quantum policy; use warpgate_tls::http_client_builder" },
+    { path = "reqwest::blocking::get", allow-invalid = true, reason = "its TLS is not held to the post-quantum policy; use warpgate_tls::http_client_builder" },
+    { path = "reqwest::blocking::Client::new", allow-invalid = true, reason = "its TLS is not held to the post-quantum policy; use warpgate_tls::http_client_builder" },
+    { path = "reqwest::blocking::Client::builder", allow-invalid = true, reason = "its TLS is not held to the post-quantum policy; use warpgate_tls::http_client_builder" },
+    { path = "reqwest::blocking::ClientBuilder::new", allow-invalid = true, reason = "its TLS is not held to the post-quantum policy; use warpgate_tls::http_client_builder" },
 ]

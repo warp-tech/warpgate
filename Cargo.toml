@@ -23,6 +23,7 @@ members = [
     "warpgate-protocol-mysql",
     "warpgate-protocol-postgres",
     "warpgate-protocol-rdp",
+    "warpgate-protocol-socks",
     "warpgate-protocol-ssh",
     "warpgate-protocol-vnc",
     "warpgate-desktop-ui",
@@ -34,31 +35,24 @@ members = [
 ]
 # Vendored forks (path deps / patches). They are excluded from the workspace so
 # Cranky's deny lints don't apply to their upstream code. Each carries a PATCHES.md
-# describing the fork and a warpgate.patch reproducing it. ironrdp-server is a git snapshot
-# (no release builds against the current crate generation); ironrdp-async/-connector add the
-# credential-less CredSSP mode interactive-logon targets need; ironrdp-svc/-dvc bound client
-# channel message sizes. vnc-rs adds an end-of-update event
+# describing the fork and a warpgate.patch reproducing it. ironrdp-server picks a TLS config
+# per client and sends planar bitmaps with an alpha plane; ironrdp-connector adds the
+# credential-less CredSSP mode interactive-logon targets need; ironrdp-pdu accepts xrdp's
+# license key. vnc-rs adds an end-of-update event
 exclude = [
-    "vendor/ironrdp-async",
     "vendor/ironrdp-connector",
-    "vendor/ironrdp-dvc",
+    "vendor/ironrdp-pdu",
     "vendor/ironrdp-server",
-    "vendor/ironrdp-svc",
     "vendor/vnc-rs",
 ]
 default-members = ["warpgate"]
 resolver = "2"
 
 [patch.crates-io]
-ironrdp-async = { path = "vendor/ironrdp-async" }
 ironrdp-connector = { path = "vendor/ironrdp-connector" }
-ironrdp-dvc = { path = "vendor/ironrdp-dvc" }
+ironrdp-pdu = { path = "vendor/ironrdp-pdu" }
 ironrdp-server = { path = "vendor/ironrdp-server" }
-ironrdp-svc = { path = "vendor/ironrdp-svc" }
-picky = { path = "vendor/picky" }
-sspi = { path = "vendor/sspi" }
 vnc-rs = { path = "vendor/vnc-rs" }
-winscard = { path = "vendor/winscard" }
 
 [workspace.dependencies]
 aes-gcm = { version = "0.11", default-features = false, features = [
@@ -81,11 +75,23 @@ ipnet = { version = "2", default-features = false }
 jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 serde = { version = "1.0", features = ["derive"], default-features = false }
 serde_json = { version = "1.0", default-features = false }
-russh = { version = "0.65.4", features = [
-    "des",
-    "dsa",
-    "rsa",
+russh = { version = "0.67.1", features = [
     "aws-lc-rs",
+    "cipher-3des",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "hash-sha1",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "kex-mlkem-nistp",
+    "kex-sntrup",
+    "key-dsa",
+    "key-ecdsa",
+    "key-encryption",
+    "key-mldsa",
+    "key-rsa",
 ], default-features = false }
 futures = { version = "0.3", default-features = false }
 http = { version = "1.4", default-features = false }
@@ -94,7 +100,11 @@ tokio-stream = { version = "0.1.17", features = [
 ], default-features = false }
 tokio-rustls = { version = "0.26", default-features = false }
 enum_dispatch = { version = "0.3.13", default-features = false }
-rustls = { version = "0.23", default-features = false, features = ["tls12"] }
+rustls = { version = "0.23", default-features = false, features = [
+    "tls12",
+    # Puts X25519MLKEM768 first in the default key exchange groups
+    "prefer-post-quantum",
+] }
 sqlx = { version = "0.9", features = [
     "tls-rustls-aws-lc-rs-native-roots",
 ], default-features = false }
@@ -180,12 +190,6 @@ reqwest = { version = "0.13", features = [
     "stream",
     "gzip",
 ], default-features = false }
-reqwest_12 = { package = "reqwest", version = "0.12", features = [
-    "http2",
-    "rustls-tls-native-roots-no-provider",
-    "stream",
-    "gzip",
-], default-features = false } # separate copy to control features on openidconnect->oauth2->reqwest
 regex = { version = "1.6", default-features = false, features = ["std"] }
 tokio-tungstenite = { version = "0.30", features = [
     "rustls-tls-native-roots",

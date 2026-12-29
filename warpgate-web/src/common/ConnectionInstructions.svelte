@@ -14,16 +14,19 @@
     import {
         makeCommonSelectorUsername,
         makeExampleKubectlCommand,
+        makeExampleMariaDBCommand,
         makeExampleMySQLCommand,
         makeExampleMySQLURI,
         makeExamplePostgreSQLCommand,
         makeExamplePostgreSQLURI,
         makeExampleSCPCommand,
         makeExampleSSHCommand,
+        makeExampleSSHForwardCommand,
         makeKubeconfig,
         makeMySQLUsername,
         makeOidcKubeconfig,
         makePostgreSQLUsername,
+        makeSocksProxyURL,
         makeTargetURL,
         protocolHost,
         protocolPortString,
@@ -253,8 +256,12 @@
 
 {#if targetKind === TargetKind.MySql}
     <CopyableTextArea
-        label="Example MySQL command"
+        label="Example MySQL client command"
         value={makeExampleMySQLCommand(opts)}
+    />
+    <CopyableTextArea
+        label="Example MariaDB client command"
+        value={makeExampleMariaDBCommand(opts)}
     />
     <CollapsibleBlock
         label="Advanced"
@@ -277,8 +284,8 @@
     </CollapsibleBlock>
 
     <Alert color="info" class="mt-3">
-        Make sure you've set your client to require TLS and allowed cleartext
-        password authentication.
+        Other clients must be set to require TLS and allow cleartext password
+        authentication.
     </Alert>
 {/if}
 
@@ -537,6 +544,19 @@
 {#if targetKind === TargetKind.Rdp}
     <CopyableTextArea label="RDP endpoint" value={protocolEndpoint('rdp')} />
     <CopyableTextArea label="RDP username" value={commonSelectorUsername} />
+{/if}
+
+{#if targetKind === TargetKind.Tcp}
+    <CopyableTextArea
+        label="SSH port forward"
+        value={makeExampleSSHForwardCommand(opts)}
+    />
+    {#if $serverInfo?.ports.socks}
+        <CopyableTextArea
+            label="SOCKS5 proxy (unencrypted)"
+            value={makeSocksProxyURL(opts)}
+        />
+    {/if}
 {/if}
 
 {#if targetKind === TargetKind.Vnc}

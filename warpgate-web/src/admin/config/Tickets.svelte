@@ -17,11 +17,11 @@
     import EmptyState from 'common/EmptyState.svelte'
     import { stringifyError } from 'common/errors'
     import Loadable from 'common/Loadable.svelte'
+    import { link } from 'common/link'
     import OnboardingHint from 'common/OnboardingHint.svelte'
     import RelativeDate from 'common/RelativeDate.svelte'
     import { statusColor, statusIcon } from 'common/ticketRequestStatus'
     import Fa from 'svelte-fa'
-    import { link } from 'svelte-spa-router'
 
     let error: string | undefined = $state()
     let tickets: Ticket[] | undefined = $state()
@@ -80,10 +80,12 @@
     <div class="page-summary-bar">
         <h1>tickets</h1>
         <a
-            class="btn btn-primary ms-auto"
+            class={[
+                'btn btn-primary ms-auto',
+                { disabled: !$adminPermissions.ticketsCreate },
+            ]}
             href="/manage/tickets/create"
-            class:disabled={!$adminPermissions.ticketsCreate}
-            use:link
+            {@attach link}
         >
             Create a ticket
         </a>
@@ -104,7 +106,10 @@
                 {pendingRequestCount}
                 pending request{pendingRequestCount === 1 ? '' : 's'}
                 awaiting action in
-                <a use:link href="/status/requests">Status &rarr; Requests</a>.
+                <a {@attach link} href="/status/requests">
+                    Status &rarr; Requests
+                </a
+                >.
             </div>
         {/if}
 

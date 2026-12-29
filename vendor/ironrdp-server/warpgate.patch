@@ -1,124 +1,258 @@
-diff -ru ironrdp-server-1f4dee6b/src/encoder/mod.rs base/ironrdp-server/src/encoder/mod.rs
---- ironrdp-server-1f4dee6b/src/encoder/mod.rs	2026-10-27 12:18:23.000000000 -0700
-+++ base/ironrdp-server/src/encoder/mod.rs	2026-11-03 23:26:08.140331035 -0800
-@@ -801,7 +801,7 @@
-         let len = loop {
-             match self
-                 .remotefx
--                .encode(bitmap, buffer.as_mut_slice(), self.desktop_size.take())
-+                .encode(bitmap, buffer.as_mut_slice(), self.desktop_size)
-             {
-                 Err(e) => match e.kind() {
-                     ironrdp_core::EncodeErrorKind::NotEnoughBytes { .. } => {
-diff -ru ironrdp-server-1f4dee6b/src/builder.rs base/ironrdp-server/src/builder.rs
---- ironrdp-server-1f4dee6b/src/builder.rs
-+++ base/ironrdp-server/src/builder.rs
-@@ -65,6 +65,8 @@
-     remotefx_quant: Quant,
-     remotefx_entropy_coder: Option<EntropyBits>,
-     udp_bind_addr: Option<SocketAddr>,
-+    max_static_channel_message_size: Option<usize>,
-+    max_dynamic_channel_message_size: Option<usize>,
- }
- 
- pub struct RdpServerBuilder<State> {
-@@ -180,6 +182,8 @@
-                 remotefx_quant: Quant::default(),
-                 remotefx_entropy_coder: None,
-                 udp_bind_addr: None,
-+                max_static_channel_message_size: None,
-+                max_dynamic_channel_message_size: None,
+diff -ru a/src/builder.rs b/src/builder.rs
+--- a/src/builder.rs	2026-12-28 15:59:13.292857009 +0100
++++ b/src/builder.rs	2026-12-28 15:59:13.301326341 +0100
+@@ -15,7 +15,7 @@
+ use super::handler::{KeyboardEvent, MouseEvent, RdpServerInputHandler};
+ use super::server::{
+     ConnectionBinder, ConnectionHandler, ConnectionPolicy, CredentialValidator, DynamicChannelFactory, RdpServer,
+-    RdpServerOptions, RdpServerSecurity, StaticChannelFactory,
++    RdpServerOptions, RdpServerSecurity, StaticChannelFactory, TlsConfigSelector,
+ };
+ use crate::error::ServerResult;
+ #[cfg(feature = "usb")]
+@@ -117,6 +117,15 @@
              },
          }
      }
-@@ -216,6 +220,8 @@
-                 remotefx_quant: Quant::default(),
-                 remotefx_entropy_coder: None,
-                 udp_bind_addr: None,
-+                max_static_channel_message_size: None,
-+                max_dynamic_channel_message_size: None,
-             },
-         }
-     }
-@@ -471,6 +477,28 @@
-         self
-     }
- 
-+    /// Bounds the messages a client sends on each static channel. A message over the limit,
-+    /// declared or received, ends the session. Clipboard content travels as one message, so
-+    /// the limit must exceed the largest clipboard payload worth supporting. Without a dynamic
-+    /// channel limit, it also bounds each DRDYNVC PDU, which a conforming client keeps under
-+    /// 1,600 bytes.
-+    ///
-+    /// Unset by default: a message is bounded only by its declared length, up to 4 GiB.
-+    pub fn with_max_static_channel_message_size(mut self, max_message_size: usize) -> Self {
-+        self.state.max_static_channel_message_size = Some(max_message_size);
-+        self
-+    }
 +
-+    /// Bounds the messages a client sends on each dynamic channel; a declared length over the
-+    /// limit ends the session. It must cover the largest legitimate message of every attached
-+    /// dynamic channel, e.g. a 65,542-byte EGFX cache import offer.
-+    ///
-+    /// Unset by default: a message is bounded only by its declared length, up to 4 GiB.
-+    pub fn with_max_dynamic_channel_message_size(mut self, max_message_size: usize) -> Self {
-+        self.state.max_dynamic_channel_message_size = Some(max_message_size);
-+        self
-+    }
-+
-     pub fn build(self) -> RdpServer {
-         let mut server = RdpServer::new(
-             RdpServerOptions {
-@@ -483,6 +511,8 @@
-                 remotefx_quant: self.state.remotefx_quant,
-                 remotefx_entropy_coder: self.state.remotefx_entropy_coder,
-                 udp_bind_addr: self.state.udp_bind_addr,
-+                max_static_channel_message_size: self.state.max_static_channel_message_size,
-+                max_dynamic_channel_message_size: self.state.max_dynamic_channel_message_size,
-             },
-             self.state.handler,
-             self.state.display,
-diff -ru ironrdp-server-1f4dee6b/src/server.rs base/ironrdp-server/src/server.rs
---- ironrdp-server-1f4dee6b/src/server.rs
-+++ base/ironrdp-server/src/server.rs
-@@ -736,6 +736,10 @@
-     /// multitransport is offered. `None` disables the feature entirely. Set
-     /// via [`RdpServerBuilder::with_udp_transport`](crate::RdpServerBuilder::with_udp_transport).
-     pub udp_bind_addr: Option<SocketAddr>,
-+    /// See [`RdpServerBuilder::with_max_static_channel_message_size`](crate::RdpServerBuilder::with_max_static_channel_message_size).
-+    pub max_static_channel_message_size: Option<usize>,
-+    /// See [`RdpServerBuilder::with_max_dynamic_channel_message_size`](crate::RdpServerBuilder::with_max_dynamic_channel_message_size).
-+    pub max_dynamic_channel_message_size: Option<usize>,
- }
- 
- impl RdpServerOptions {
-@@ -2763,6 +2767,10 @@
-             dvc
-         };
- 
-+        let dvc = match self.opts.max_dynamic_channel_message_size {
-+            Some(max_message_size) => dvc.with_max_message_size(max_message_size),
-+            None => dvc,
-+        };
-         acceptor.attach_static_channel(dvc);
- 
-         for factory in &self.static_channel_factories {
-@@ -5183,6 +5191,9 @@
-             server.set_client_frame_ack_limit(core_limit);
-         }
-         conn.static_channels = result.static_channels;
-+        if let Some(max_message_size) = self.opts.max_static_channel_message_size {
-+            conn.static_channels.set_max_message_size(max_message_size);
++    pub fn with_tls_config_per_client(self, select: TlsConfigSelector) -> RdpServerBuilder<WantsHandler> {
++        RdpServerBuilder {
++            state: WantsHandler {
++                addr: self.state.addr,
++                security: RdpServerSecurity::TlsPerClient(select),
++            },
 +        }
-         conn.client_supports_heartbeat = result
-             .client_early_capability_flags
-             .contains(ironrdp_pdu::gcc::ClientEarlyCapabilityFlags::SUPPORT_HEART_BEAT_PDU);
-@@ -6303,6 +6314,8 @@
-                 remotefx_quant: Quant::default(),
-                 remotefx_entropy_coder: None,
-                 udp_bind_addr: None,
-+                max_static_channel_message_size: None,
-+                max_dynamic_channel_message_size: None,
-             },
-             creds: None,
-             display: Arc::new(Mutex::new(Box::new(NoDisplay))),
++    }
+ 
+     pub fn with_hybrid(self, acceptor: impl Into<TlsAcceptor>, pub_key: Vec<u8>) -> RdpServerBuilder<WantsHandler> {
+         RdpServerBuilder {
+diff -ru a/src/encoder/bitmap.rs b/src/encoder/bitmap.rs
+--- a/src/encoder/bitmap.rs	2026-12-28 15:59:13.289503660 +0100
++++ b/src/encoder/bitmap.rs	2026-12-28 15:59:13.297913075 +0100
+@@ -1,7 +1,8 @@
+ use ironrdp_core::{Encode as _, WriteCursor, cast_int, cast_length};
+ use ironrdp_graphics::image_processing::PixelFormat;
+ use ironrdp_graphics::rdp6::{
+-    ABgrChannels, ARgbChannels, BgrAChannels, BitmapEncodeError, BitmapStreamEncoder, RgbAChannels,
++    ABgrChannels, ARgbChannels, BgrAChannels, BitmapEncodeError, BitmapStreamEncoder, PixelFormat as Channels,
++    RgbAChannels,
+ };
+ use ironrdp_pdu::bitmap::{self, BitmapData, BitmapUpdateData, Compression};
+ use ironrdp_pdu::geometry::InclusiveRectangle;
+@@ -120,7 +121,7 @@
+     }
+ 
+     fn encode_iter<'a, P>(
+-        mut encoder: BitmapStreamEncoder,
++        encoder: BitmapStreamEncoder,
+         format: PixelFormat,
+         src: P,
+         dst: &mut [u8],
+@@ -128,21 +129,61 @@
+     where
+         P: Iterator<Item = &'a [u8]> + Clone,
+     {
+-        let written = match format {
+-            PixelFormat::ARgb32 | PixelFormat::XRgb32 => {
+-                encoder.encode_pixels_stream::<_, ARgbChannels>(src, dst, true)?
+-            }
+-            PixelFormat::RgbA32 | PixelFormat::RgbX32 => {
+-                encoder.encode_pixels_stream::<_, RgbAChannels>(src, dst, true)?
+-            }
+-            PixelFormat::ABgr32 | PixelFormat::XBgr32 => {
+-                encoder.encode_pixels_stream::<_, ABgrChannels>(src, dst, true)?
+-            }
+-            PixelFormat::BgrA32 | PixelFormat::BgrX32 => {
+-                encoder.encode_pixels_stream::<_, BgrAChannels>(src, dst, true)?
+-            }
+-        };
++        match format {
++            PixelFormat::ARgb32 | PixelFormat::XRgb32 => Self::encode_opaque::<_, ARgbChannels>(encoder, src, dst),
++            PixelFormat::RgbA32 | PixelFormat::RgbX32 => Self::encode_opaque::<_, RgbAChannels>(encoder, src, dst),
++            PixelFormat::ABgr32 | PixelFormat::XBgr32 => Self::encode_opaque::<_, ABgrChannels>(encoder, src, dst),
++            PixelFormat::BgrA32 | PixelFormat::BgrX32 => Self::encode_opaque::<_, BgrAChannels>(encoder, src, dst),
++        }
++    }
++
++    /// Encode the colour planes after an opaque alpha plane. Windows App on macOS swaps red and blue in a 32 bpp
++    /// planar bitmap without an alpha plane. A desktop bitmap is opaque, whatever its source's alpha bytes hold
++    fn encode_opaque<'a, P, C>(
++        mut encoder: BitmapStreamEncoder,
++        src: P,
++        dst: &mut [u8],
++    ) -> Result<usize, BitmapEncodeError>
++    where
++        P: Iterator<Item = &'a [u8]> + Clone,
++        C: Channels,
++    {
++        let r = src.clone().map(C::r);
++        let g = src.clone().map(C::g);
++        let b = src.clone().map(C::b);
++        let a = src.map(|_| 0xFF);
++        encoder.encode_channels_stream_alpha((r, g, b, a), dst, true)
++    }
++}
+ 
+-        Ok(written)
++#[cfg(test)]
++mod tests {
++    use ironrdp_graphics::image_processing::PixelFormat;
++    use ironrdp_graphics::rdp6::{BitmapStreamDecoder, BitmapStreamEncoder};
++    use ironrdp_pdu::bitmap::rdp6::BitmapStreamHeader;
++
++    use super::BitmapEncoder;
++
++    #[test]
++    fn planar_bitmaps_carry_an_opaque_alpha_plane() {
++        // B, G, R, A with a transparent alpha byte
++        let pixel = [0xE4, 0xC9, 0xC1, 0x00];
++        let mut stream = vec![0; 1024];
++        let len = BitmapEncoder::encode_iter(
++            BitmapStreamEncoder::new(4, 1),
++            PixelFormat::BgrA32,
++            core::iter::repeat_n(&pixel[..], 4),
++            &mut stream,
++        )
++        .unwrap();
++
++        let header = ironrdp_core::decode::<BitmapStreamHeader>(&stream[..len]).unwrap();
++        assert!(header.use_alpha);
++
++        let mut rgb = Vec::new();
++        BitmapStreamDecoder::default()
++            .decode_bitmap_stream_to_rgb24(&stream[..len], &mut rgb, 4, 1)
++            .unwrap();
++        assert_eq!(rgb, [0xC1, 0xC9, 0xE4].repeat(4));
+     }
+ }
+diff -ru a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs	2026-12-28 15:59:13.289756453 +0100
++++ b/src/lib.rs	2026-12-28 15:59:13.298190451 +0100
+@@ -72,7 +72,7 @@
+     CredentialValidator, Credentials, DEFAULT_REDRAW_INTERVAL, DynamicChannelFactory, ErrorInfoDisconnectHandle,
+     ExactMatchCredentialValidator, IncomingConnection, NextConnection, PendingSession, PostConnectionAction, RdpServer,
+     RdpServerHandle, RdpServerOptions, RdpServerSecurity, ServerEvent, ServerEventSender, ServerRedirectionHandle,
+-    SessionOutcome, StaticChannelFactory, TransportTls, WindowingOrders, WindowingOrdersStatus,
++    SessionOutcome, StaticChannelFactory, TlsConfigSelector, TransportTls, WindowingOrders, WindowingOrdersStatus,
+     pick_remotefx_entropy_coder,
+ };
+ #[cfg(feature = "__test")]
+diff -ru a/src/server.rs b/src/server.rs
+--- a/src/server.rs	2026-12-28 15:59:13.290592582 +0100
++++ b/src/server.rs	2026-12-28 15:59:13.299103497 +0100
+@@ -60,7 +60,7 @@
+ use tokio::net::{TcpSocket, TcpStream};
+ use tokio::sync::{Mutex, mpsc, oneshot};
+ use tokio::task;
+-use tokio_rustls::TlsAcceptor;
++use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
+ use tracing::{debug, error, info, trace, warn};
+ 
+ use crate::autodetect::AutoDetectHandles;
+@@ -1190,10 +1190,22 @@
+     .find_map(|(codec, _)| pick(codec))
+ }
+ 
++/// Picks the TLS config for a client from its ClientHello. An error refuses the client.
++pub type TlsConfigSelector = Arc<
++    dyn for<'a> Fn(&tokio_rustls::rustls::server::ClientHello<'a>) -> std::pin::Pin<
++            Box<dyn Future<Output = std::io::Result<Arc<tokio_rustls::rustls::ServerConfig>>> + Send>,
++        >
++        + Send
++        + Sync,
++>;
++
+ #[derive(Clone)]
+ pub enum RdpServerSecurity {
+     None,
+     Tls(TlsAcceptor),
++    /// [`Tls`](Self::Tls) with the config picked per client. Has no single
++    /// certificate to reuse, so UDP multitransport is not offered.
++    TlsPerClient(TlsConfigSelector),
+     /// Used for both hybrid + hybrid-ex.
+     Hybrid((TlsAcceptor, Vec<u8>)),
+ }
+@@ -1202,7 +1214,7 @@
+     pub fn flag(&self) -> nego::SecurityProtocol {
+         match self {
+             RdpServerSecurity::None => nego::SecurityProtocol::empty(),
+-            RdpServerSecurity::Tls(_) => nego::SecurityProtocol::SSL,
++            RdpServerSecurity::Tls(_) | RdpServerSecurity::TlsPerClient(_) => nego::SecurityProtocol::SSL,
+             RdpServerSecurity::Hybrid(_) => nego::SecurityProtocol::HYBRID | nego::SecurityProtocol::HYBRID_EX,
+         }
+     }
+@@ -1216,7 +1228,7 @@
+     /// anyway (Enhanced Security only).
+     fn tls_acceptor(&self) -> Option<&TlsAcceptor> {
+         match self {
+-            RdpServerSecurity::None => None,
++            RdpServerSecurity::None | RdpServerSecurity::TlsPerClient(_) => None,
+             RdpServerSecurity::Tls(acceptor) | RdpServerSecurity::Hybrid((acceptor, _)) => Some(acceptor),
+         }
+     }
+@@ -2414,12 +2426,24 @@
+                     // which is empty only for `None`, and `accept_begin` yields
+                     // `ShouldUpgrade` only when the negotiated flags are non-empty
+                     // -- `None` always yields `Continue` instead (the arm below).
+-                    let tls_acceptor = match security {
+-                        RdpServerSecurity::Tls(acceptor) => acceptor,
+-                        RdpServerSecurity::Hybrid((acceptor, _)) => acceptor,
++                    let accept = match security {
++                        RdpServerSecurity::Tls(acceptor) | RdpServerSecurity::Hybrid((acceptor, _)) => {
++                            acceptor.accept(stream).await
++                        }
++                        RdpServerSecurity::TlsPerClient(select) => {
++                            match LazyConfigAcceptor::new(tokio_rustls::rustls::server::Acceptor::default(), stream)
++                                .await
++                            {
++                                Ok(start) => {
++                                    let config = select(&start.client_hello());
++                                    match config.await { Ok(config) => start.into_stream(config).await, Err(e) => Err(e) }
++                                }
++                                Err(e) => Err(e),
++                            }
++                        }
+                         RdpServerSecurity::None => unreachable!(),
+                     };
+-                    let accept = match tls_acceptor.accept(stream).await {
++                    let accept = match accept {
+                         Ok(accept) => accept,
+                         Err(e) => {
+                             warn!("Failed to TLS accept: {}", e);
+@@ -2729,6 +2753,18 @@
+     }
+ }
+ 
++/// CredSSP is accepted without a Kerberos config, so no KDC request is made
++struct NoNetworkClient;
++
++impl ironrdp_async::NetworkClient for NoNetworkClient {
++    async fn send(
++        &mut self,
++        _request: &ironrdp_connector::sspi::generator::NetworkRequest,
++    ) -> ironrdp_connector::ConnectorResult<Vec<u8>> {
++        Err(ironrdp_connector::general_err!("no KDC is configured"))
++    }
++}
++
+ /// Advance a stream that is now past the security upgrade: mark the acceptor
+ /// accordingly and, under [`RdpServerSecurity::Hybrid`], run the CredSSP
+ /// exchange.
+@@ -2762,7 +2798,7 @@
+         let result = ironrdp_acceptor::accept_credssp_with(
+             framed,
+             acceptor,
+-            &mut ironrdp_tokio::reqwest::ReqwestNetworkClient::new(),
++            &mut NoNetworkClient,
+             client_name.into(),
+             pub_key.clone(),
+             None,
+@@ -3352,7 +3388,7 @@
+         self.connection_binder.is_none()
+             && matches!(
+                 &self.opts.security,
+-                RdpServerSecurity::Tls(_) | RdpServerSecurity::Hybrid(_)
++                RdpServerSecurity::Tls(_) | RdpServerSecurity::TlsPerClient(_) | RdpServerSecurity::Hybrid(_)
+             )
+     }
+ 

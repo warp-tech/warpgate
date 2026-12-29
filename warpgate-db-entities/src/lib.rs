@@ -29,6 +29,7 @@ macro_rules! with_every_entity {
             SessionApprovalRequest,
             SshClientKey,
             SsoCredential,
+            SsoProvider,
             Target,
             TargetGroup,
             TargetRoleAssignment,

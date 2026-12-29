@@ -9,7 +9,15 @@
     let parameters: ParameterValues | undefined = $state()
 </script>
 
-<ParametersForm title="session approvals" bind:parameters>
+<ParametersForm
+    title="session approvals"
+    fields={[
+        'adminApprovalGracePeriodSeconds',
+        'adminApprovalTimeoutSeconds',
+        'webApprovalGracePeriodSeconds',
+    ]}
+    bind:parameters
+>
     {#snippet children(parameters)}
         <Section id="web-approvals" title="User self-approvals">
             <OnboardingHint>

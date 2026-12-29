@@ -6,21 +6,6 @@ type PortKind = {
     [K in TargetKindName]: OptionsOf<K> extends { port: number } ? K : never
 }[TargetKindName]
 
-export const DEFAULT_PORTS: { [K in PortKind]: number } = {
-    Ssh: 22,
-    MySql: 3306,
-    Postgres: 5432,
-    Rdp: 3389,
-    Vnc: 5900,
-}
-
-function hostPort({ kind, host, port }: OptionsOf<PortKind>): string {
-    if (port === DEFAULT_PORTS[kind]) {
-        return host
-    }
-    return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
-}
-
 const ADDRESS: { [K in TargetKindName]: (_: OptionsOf<K>) => string } = {
     Ssh: hostPort,
     Http: o => o.url,
@@ -29,6 +14,26 @@ const ADDRESS: { [K in TargetKindName]: (_: OptionsOf<K>) => string } = {
     Kubernetes: o => o.clusterUrl,
     Rdp: hostPort,
     Vnc: hostPort,
+    Tcp: hostPort,
+}
+
+export const DEFAULT_PORTS: { [K in TargetKindName]: number } = {
+    Ssh: 22,
+    Http: 80,
+    Kubernetes: 8443,
+    MySql: 3306,
+    Postgres: 5432,
+    Rdp: 3389,
+    Vnc: 5900,
+    Tcp: 1234,
+}
+
+function hostPort({ kind, host, port }: OptionsOf<PortKind>): string {
+    const defaults: Partial<Record<TargetKindName, number>> = DEFAULT_PORTS
+    if (port === defaults[kind]) {
+        return host
+    }
+    return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
 }
 
 export function targetAddress(options: TargetOptions): string {

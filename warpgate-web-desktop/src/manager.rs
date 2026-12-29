@@ -181,7 +181,7 @@ async fn connect(
 }
 
 /// Record an event, then send it. Both the live stream and refinements go out this way, so
-/// a recording plays back at the same progressive quality the viewer saw. `raw` carries a
+/// a recording ends up with the same refined pixels that the viewer saw. `raw` carries a
 /// re-encoded tile's original pixels, letting the recorder composite without a decode.
 ///
 /// A backend state change becomes a session phase; an error is remembered and returned so

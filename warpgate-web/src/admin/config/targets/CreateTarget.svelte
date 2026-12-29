@@ -5,6 +5,7 @@
         KubernetesImpersonation,
         RdpTargetCompression,
         RdpTlsSecurity,
+        SshCryptoLevel,
         type TargetGroup,
         type TargetOptions,
         TlsMode,
@@ -37,6 +38,7 @@
                     port: DEFAULT_PORTS.Ssh,
                     username: 'root',
                     allowInsecureAlgos: false,
+                    cryptoLevel: SshCryptoLevel.Modern,
                     auth: {
                         kind: 'PublicKey' as const,
                     },
@@ -115,6 +117,11 @@
                     tlsSecurity: RdpTlsSecurity.Tls12,
                     compression: RdpTargetCompression.Remotefx,
                 },
+                Tcp: {
+                    kind: TargetKind.Tcp,
+                    host: '192.168.0.1',
+                    port: 80,
+                },
             }[params.kind]
             if (!options) {
                 return
@@ -161,7 +168,7 @@
 
         <div class="narrow-page">
             <Form
-                on:submit={e => {
+                onsubmit={e => {
                     create()
                     e.preventDefault()
                 }}

@@ -9,9 +9,9 @@ use std::net::SocketAddr;
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bytes::Bytes;
-use ironrdp_displaycontrol::pdu::{DisplayControlMonitorLayout, MonitorLayoutEntry};
+use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
 use ironrdp_server::{
     BitmapUpdate, CredentialDecision, CredentialValidationError, CredentialValidator, Credentials,
     DesktopSize, DisplayContext, DisplayUpdate, KeyboardEvent, MouseButton, MouseEvent,
@@ -19,13 +19,12 @@ use ironrdp_server::{
     RdpServerInputHandler, ServerResult,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{Mutex, mpsc, oneshot};
-use tokio_rustls::TlsAcceptor;
-use tokio_rustls::rustls::ServerConfig as TlsServerConfig;
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tracing::{Instrument as _, Span, debug, warn};
 use warpgate_core::{DesktopInput, Scancode};
 #[cfg(test)]
 use warpgate_desktop_ui::DEFAULT_SIZE;
+use warpgate_tls::PostQuantumPreferringServerConfig;
 
 use super::clipboard::ViewerClipboard;
 use super::protocol::{AuthVerdict, Event, Input};
@@ -49,8 +48,7 @@ const MAX_DYNAMIC_CHANNEL_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 /// two channels) is `Send`, so only the state machine itself stays pinned here.
 pub fn run_on_thread<S>(
     stream: S,
-    cert_pem: String,
-    key_pem: String,
+    tls: PostQuantumPreferringServerConfig,
     size: (u16, u16),
     out_tx: mpsc::UnboundedSender<Event>,
     in_rx: mpsc::Receiver<Input>,
@@ -73,8 +71,7 @@ where
                 return;
             }
         };
-        let result =
-            runtime.block_on(run(stream, cert_pem, key_pem, size, out_tx, in_rx).instrument(span));
+        let result = runtime.block_on(run(stream, tls, size, out_tx, in_rx).instrument(span));
         let _ = done_tx.send(result);
     });
     done_rx
@@ -83,8 +80,7 @@ where
 /// Run the RDP server state machine against an accepted viewer connection.
 async fn run<S>(
     stream: S,
-    cert_pem: String,
-    key_pem: String,
+    tls: PostQuantumPreferringServerConfig,
     size: (u16, u16),
     out_tx: mpsc::UnboundedSender<Event>,
     in_rx: mpsc::Receiver<Input>,
@@ -92,14 +88,8 @@ async fn run<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
 {
-    // `ironrdp-server` pulls in tokio-rustls with the aws-lc-rs provider (its default);
-    // install it as the process default so `ServerConfig::builder()` works.
-    let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
-
-    let tls = build_tls_acceptor(&cert_pem, &key_pem)?;
-
     let (frame_tx, frame_rx) = mpsc::channel::<DisplayUpdate>(256);
-    let size = Arc::new(Mutex::new(DesktopSize {
+    let size = Arc::new(watch::Sender::new(DesktopSize {
         width: size.0,
         height: size.1,
     }));
@@ -140,7 +130,7 @@ where
         // `run_connection()` directly with the accepted stream, so it's a harmless
         // placeholder here.
         .with_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
-        .with_tls(tls)
+        .with_tls_config_per_client(Arc::new(move |hello| tls.for_client(hello)))
         .with_input_handler(input)
         .with_display_handler(display)
         // Opt in to calling `request_initial_size`; without it the acceptor ignores the
@@ -165,32 +155,14 @@ where
     Ok(())
 }
 
-/// Build a rustls `TlsAcceptor` from PEM cert + key.
-fn build_tls_acceptor(cert_pem: &str, key_pem: &str) -> Result<TlsAcceptor> {
-    let mut cert_reader = cert_pem.as_bytes();
-    let certs = rustls_pemfile::certs(&mut cert_reader)
-        .collect::<Result<Vec<_>, _>>()
-        .context("parsing TLS certificate PEM")?;
-    if certs.is_empty() {
-        anyhow::bail!("no certificate found in TLS certificate PEM");
-    }
-
-    let mut key_reader = key_pem.as_bytes();
-    let key = rustls_pemfile::private_key(&mut key_reader)
-        .context("parsing TLS private key PEM")?
-        .context("no private key found in TLS private key PEM")?;
-
-    let config = TlsServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .context("building rustls server config")?;
-
-    Ok(TlsAcceptor::from(Arc::new(config)))
-}
+/// The desktop size last negotiated with the viewer. A `watch` sender needs no receiver to
+/// hold a value, and reading it never blocks: ironrdp-server calls
+/// [`RdpServerDisplay::request_layout`] on a runtime thread
+type SharedSize = Arc<watch::Sender<DesktopSize>>;
 
 /// Shared display state used while routing Warpgate framebuffer messages.
 struct DisplayRouteState {
-    size: Arc<Mutex<DesktopSize>>,
+    size: SharedSize,
     out: mpsc::UnboundedSender<Event>,
 }
 
@@ -223,7 +195,7 @@ async fn route_input(
                 // down to the acceptor and renegotiates capabilities with the viewer. Skip
                 // it when the size is unchanged so an already-correct session is never
                 // disturbed.
-                let previous = core::mem::replace(&mut *display.size.lock().await, new);
+                let previous = display.size.send_replace(new);
                 if previous == new {
                     continue;
                 }
@@ -349,10 +321,9 @@ fn primary_monitor_size(layout: &DisplayControlMonitorLayout) -> Option<DesktopS
         .iter()
         .find(|monitor| monitor.is_primary())?;
     let (width, height) = monitor.dimensions();
-    let (width, height) = MonitorLayoutEntry::adjust_display_size(width, height);
     Some(clamp_desktop_size(DesktopSize {
-        width: u16::try_from(width).ok()?,
-        height: u16::try_from(height).ok()?,
+        width: u16::try_from(width).unwrap_or(u16::MAX),
+        height: u16::try_from(height).unwrap_or(u16::MAX),
     }))
 }
 
@@ -362,7 +333,7 @@ struct DisplayHandler {
     /// `size()` is re-queried on every deactivation-reactivation to build the new
     /// `UpdateEncoder`, so this has to track the size last renegotiated with the client,
     /// not the one the session started at.
-    size: Arc<Mutex<DesktopSize>>,
+    size: SharedSize,
     /// Whether the initial viewer-driven size has been adopted. Gates
     /// [`Self::request_initial_size`] so reactivations keep the committed size instead of
     /// re-adopting a stale one the viewer echoes.
@@ -377,7 +348,7 @@ struct DisplayHandler {
 #[async_trait::async_trait]
 impl RdpServerDisplay for DisplayHandler {
     async fn size(&mut self) -> DesktopSize {
-        *self.size.lock().await
+        *self.size.borrow()
     }
 
     /// Whatever this returns is what the session runs at; RDP lets the server dictate, and
@@ -393,7 +364,7 @@ impl RdpServerDisplay for DisplayHandler {
     /// a Display Control resize — is authoritative and the viewer conforms to it.
     async fn request_initial_size(&mut self, client_size: DesktopSize) -> DesktopSize {
         if self.initial_size_negotiated {
-            let committed = *self.size.lock().await;
+            let committed = *self.size.borrow();
             debug!(
                 ?client_size,
                 ?committed,
@@ -404,7 +375,7 @@ impl RdpServerDisplay for DisplayHandler {
         self.initial_size_negotiated = true;
         let size = clamp_desktop_size(client_size);
         debug!(?client_size, adopted = ?size, "initial viewer size negotiated");
-        *self.size.lock().await = size;
+        self.size.send_replace(size);
         let _ = self.out.send(Event::Size {
             width: size.width,
             height: size.height,
@@ -427,9 +398,7 @@ impl RdpServerDisplay for DisplayHandler {
         let Some(size) = primary_monitor_size(&layout) else {
             return;
         };
-        // ironrdp-server calls this from `spawn_blocking`, never on the runtime thread, which
-        // is what makes blocking on the lock legal here.
-        if *self.size.blocking_lock() == size {
+        if *self.size.borrow() == size {
             return;
         }
         debug!(requested = ?size, "viewer requested a dynamic resize");
@@ -527,10 +496,10 @@ impl InputHandler {
 impl RdpServerInputHandler for InputHandler {
     fn keyboard(&mut self, event: KeyboardEvent) {
         match event {
-            KeyboardEvent::Pressed { code, extended } => {
+            KeyboardEvent::Pressed { code, extended, .. } => {
                 self.send_key(None, Some(Scancode { code, extended }), true);
             }
-            KeyboardEvent::Released { code, extended } => {
+            KeyboardEvent::Released { code, extended, .. } => {
                 self.send_key(None, Some(Scancode { code, extended }), false);
             }
             KeyboardEvent::UnicodePressed(unit) => {
@@ -636,7 +605,7 @@ mod desktop_size_tests {
     use std::sync::Arc;
 
     use ironrdp_displaycontrol::pdu::{DisplayControlMonitorLayout, MonitorLayoutEntry};
-    use tokio::sync::{Mutex, mpsc};
+    use tokio::sync::{Mutex, mpsc, watch};
 
     use super::{
         DEFAULT_SIZE, DesktopSize, DisplayHandler, MAX_DESKTOP_DIM, MAX_FRAME_BYTES,
@@ -656,6 +625,11 @@ mod desktop_size_tests {
     #[test]
     fn honours_a_reasonable_request() {
         assert_eq!(clamp_desktop_size(size(2560, 1440)), size(2560, 1440));
+    }
+
+    #[test]
+    fn rounds_an_odd_width_down() {
+        assert_eq!(clamp_desktop_size(size(1205, 799)), size(1204, 799));
     }
 
     #[test]
@@ -706,7 +680,7 @@ mod desktop_size_tests {
         let (_tx, rx) = mpsc::channel(1);
         let (out, events) = mpsc::unbounded_channel();
         let display = DisplayHandler {
-            size: Arc::new(Mutex::new(committed)),
+            size: Arc::new(watch::Sender::new(committed)),
             initial_size_negotiated,
             updates: Arc::new(Mutex::new(rx)),
             out,
@@ -715,8 +689,9 @@ mod desktop_size_tests {
     }
 
     /// A layout at the committed size is noise; a different one is a request for the target.
-    #[test]
-    fn dynamic_layout_request_is_forwarded_to_the_target() {
+    /// ironrdp-server calls `request_layout` on a runtime thread, where blocking panics
+    #[tokio::test]
+    async fn dynamic_layout_request_is_forwarded_to_the_target() {
         let (mut display, mut events) = display_handler(size(800, 600), true);
 
         display.request_layout(single_primary_layout(800, 600));
@@ -870,5 +845,68 @@ mod framed_tests {
             .await
             .expect("read_by_hint spun instead of returning");
         assert!(result.is_err());
+    }
+}
+
+#[cfg(test)]
+mod tls_tests {
+    use std::sync::Arc;
+
+    use rustls::ClientConfig;
+    use rustls::crypto::aws_lc_rs::kx_group;
+    use rustls::pki_types::ServerName;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::mpsc;
+    use warpgate_tls::{
+        DummyTlsVerifier, PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey,
+        TlsCertificateBundle, TlsPrivateKey,
+    };
+
+    use super::run_on_thread;
+
+    #[tokio::test]
+    async fn viewer_listing_a_classical_group_first_gets_a_post_quantum_one() {
+        let (certificate, key) = warpgate_ca::issue_ca_root_certificate().unwrap();
+        let tls = PostQuantumPreferringServerConfig::with_single_certificate(
+            TlsCertificateAndPrivateKey {
+                certificate: TlsCertificateBundle::from_bytes(certificate.into_bytes()).unwrap(),
+                private_key: TlsPrivateKey::from_bytes(key.into_bytes()).unwrap(),
+            },
+            || Box::pin(async { Ok(false) }),
+        )
+        .unwrap();
+
+        let (mut viewer, server_io) = tokio::io::duplex(65536);
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (_in_tx, in_rx) = mpsc::channel(1);
+        let _done = run_on_thread(server_io, tls, (1024, 768), out_tx, in_rx);
+
+        // X.224 Connection Request asking for TLS; the Connection Confirm that
+        // answers it is the same length
+        let request = [3, 0, 0, 19, 14, 0xe0, 0, 0, 0, 0, 0, 1, 0, 8, 0, 1, 0, 0, 0];
+        viewer.write_all(&request).await.unwrap();
+        viewer.read_exact(&mut [0; 19]).await.unwrap();
+
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![kx_group::X25519, kx_group::X25519MLKEM768];
+        let client = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(DummyTlsVerifier))
+            .with_no_client_auth();
+        let stream = tokio_rustls::TlsConnector::from(Arc::new(client))
+            .connect(ServerName::try_from("warpgate").unwrap(), viewer)
+            .await
+            .unwrap();
+        assert_eq!(
+            stream
+                .get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .unwrap()
+                .name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
     }
 }

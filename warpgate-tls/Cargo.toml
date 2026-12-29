@@ -1,6 +1,6 @@
 [package]
 name = "warpgate-tls"
-version = "0.31.1"
+version = "0.32.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -9,6 +9,7 @@ publish = false
 bytes.workspace = true
 poem.workspace = true
 poem-openapi.workspace = true
+reqwest.workspace = true
 rustls.workspace = true
 rustls-native-certs = { version = "0.8", default-features = false }
 rustls-pki-types.workspace = true

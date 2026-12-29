@@ -22,8 +22,7 @@ pub async fn command(
     let db = &services.db;
     let parameters = Parameters::Entity::get(db).await?;
 
-    let existing_user = User::Entity::find()
-        .filter(User::Entity::username_eq_ci(username))
+    let existing_user = User::Entity::find_by_username(username)
         .all(db)
         .await?
         .first()
@@ -60,8 +59,7 @@ pub async fn command(
             // Another node raced, realistically during DB bootstrap in cluster
             Err(err) if matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
                 info!("User {username} was just created elsewhere");
-                let user = User::Entity::find()
-                    .filter(User::Entity::username_eq_ci(username))
+                let user = User::Entity::find_by_username(username)
                     .one(db)
                     .await?
                     .ok_or_else(|| anyhow::anyhow!("User {username} vanished after a conflict"))?;

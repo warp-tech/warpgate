@@ -1,9 +1,6 @@
 // Mirrors SessionPhase in warpgate-web-clients-common
 export type CloseReason =
-    | 'approval_rejected'
-    | 'approval_timed_out'
-    | 'error'
-    | 'disconnected'
+    'approval_rejected' | 'approval_timed_out' | 'error' | 'disconnected'
 
 export type SessionPhase =
     | { phase: 'awaiting_approval' }

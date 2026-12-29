@@ -10,7 +10,9 @@ use warpgate_common::{
     SshHostKeyKind, StoredSecrets, TargetOptions, WarpgateError, emit_runtime_warning,
 };
 use warpgate_db_entities::Parameters::RecordingsStorageConfig;
-use warpgate_db_entities::{Parameters, SecretBackend, SshClientKey, Target, begin_write};
+use warpgate_db_entities::{
+    Parameters, SecretBackend, SshClientKey, SsoProvider, Target, begin_write,
+};
 
 use crate::cluster::alive_nodes;
 
@@ -201,12 +203,15 @@ async fn probe_undecryptable(db: &DatabaseConnection) -> Result<Vec<String>, War
         }
     }
 
+    for provider in SsoProvider::Entity::find().all(db).await? {
+        if !provider.config.clone().all_decryptable() {
+            undecryptable.push(format!("SSO provider `{}`", provider.name));
+        }
+    }
+
     let parameters = Parameters::Entity::get(db).await?;
-    for (kind, key) in [
-        (SshHostKeyKind::Ed25519, &parameters.ssh_host_key_ed25519),
-        (SshHostKeyKind::Rsa, &parameters.ssh_host_key_rsa),
-    ] {
-        if key.reveal().is_err() {
+    for kind in SshHostKeyKind::ALL {
+        if parameters.ssh_host_key(kind).reveal().is_err() {
             undecryptable.push(format!("SSH host key ({kind:?})"));
         }
     }
@@ -320,22 +325,30 @@ async fn rewrite_all(db: &DatabaseConnection) -> Result<usize, WarpgateError> {
         }
     }
 
+    for id in row_ids::<SsoProvider::Entity>(db, SsoProvider::Column::Id).await? {
+        let Some((txn, provider)) = lock_row::<SsoProvider::Entity>(db, id).await? else {
+            continue;
+        };
+        let mut config = provider.config.clone();
+        if matches!(config.reencrypt_all(), Ok(true)) {
+            let mut model: SsoProvider::ActiveModel = provider.into();
+            model.config = Set(config);
+            model.update(&txn).await?;
+            txn.commit().await?;
+            rewritten += 1;
+        }
+    }
+
     let parameters = Parameters::Entity::get(db).await?;
     let mut model = Parameters::ActiveModel {
         id: Set(parameters.id),
         ..Default::default()
     };
     let mut changed = false;
-    for (key, slot) in [
-        (
-            &parameters.ssh_host_key_ed25519,
-            &mut model.ssh_host_key_ed25519,
-        ),
-        (&parameters.ssh_host_key_rsa, &mut model.ssh_host_key_rsa),
-    ] {
-        let mut key = key.clone();
+    for kind in SshHostKeyKind::ALL {
+        let mut key = parameters.ssh_host_key(kind).clone();
         if matches!(key.reencrypt_all(), Ok(true)) {
-            *slot = Set(key);
+            model.set(Parameters::Column::ssh_host_key(kind), key.into());
             changed = true;
         }
     }

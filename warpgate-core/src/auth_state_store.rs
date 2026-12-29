@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use sea_orm::DatabaseConnection;
@@ -8,11 +8,11 @@ use tokio::sync::{Mutex, broadcast};
 use tracing::error;
 use warpgate_common::auth::{AuthResult, AuthState, CredentialKind, CredentialPolicy};
 use warpgate_common::helpers::ipnet::WarpgateIpNet;
-use warpgate_common::helpers::username::username_eq_ci;
+use warpgate_common::helpers::net::PreAuth;
 use warpgate_common::{Protocol, User, UserSessionId, WarpgateError};
 
 use crate::cluster::{Cluster, ClusterNotification};
-use crate::login_protection::{FailedAttemptInfo, LoginProtectionService};
+use crate::login_protection::LoginProtectionService;
 use crate::{ConfigProvider, ConfigProviderEnum};
 
 #[allow(clippy::unwrap_used)]
@@ -111,13 +111,8 @@ async fn record_unknown_user_attempt(
     let (Some(remote_ip), Some(credential_type)) = (remote_ip, credential_type) else {
         return;
     };
-    let _ = login_protection
-        .record_failed_attempt(FailedAttemptInfo {
-            username: username.to_string(),
-            remote_ip,
-            protocol,
-            credential_type: credential_type.to_string(),
-        })
+    login_protection
+        .note_failed_login(remote_ip, username, protocol, credential_type)
         .await;
 }
 
@@ -167,15 +162,17 @@ pub struct ApprovalRequestSink {
     pub cluster: Arc<Cluster>,
 }
 
+type Entries = HashMap<UserSessionId, (Arc<Mutex<AuthState>>, Instant)>;
+
 pub struct AuthStateStore {
-    store: HashMap<UserSessionId, (Arc<Mutex<AuthState>>, Instant)>,
+    store: std::sync::Mutex<Entries>,
     request_sink: Option<ApprovalRequestSink>,
 }
 
 impl AuthStateStore {
     pub fn new(request_sink: ApprovalRequestSink) -> Self {
         Self {
-            store: HashMap::new(),
+            store: std::sync::Mutex::default(),
             request_sink: Some(request_sink),
         }
     }
@@ -183,37 +180,30 @@ impl AuthStateStore {
     #[cfg(test)]
     pub(crate) fn without_request_recording() -> Self {
         Self {
-            store: HashMap::new(),
+            store: std::sync::Mutex::default(),
             request_sink: None,
         }
     }
 
-    pub fn contains_key(&self, id: &UserSessionId) -> bool {
-        self.store.contains_key(id)
+    fn entries(&self) -> MutexGuard<'_, Entries> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Returns cloned `Arc` handles to every stored [`AuthState`].
-    ///
-    /// This only clones the handles and never locks the inner states, so the
-    /// store lock is held for the shortest possible time. Callers can then
-    /// inspect each state (which requires locking it) *after* releasing the
-    /// store lock, avoiding lock convoys on the store under concurrent logins.
+    pub fn contains_key(&self, id: &UserSessionId) -> bool {
+        self.entries().contains_key(id)
+    }
+
+    /// Clones the handles without locking the states
     pub fn snapshot_states(&self) -> Vec<Arc<Mutex<AuthState>>> {
-        self.store.values().map(|auth| auth.0.clone()).collect()
+        self.entries().values().map(|auth| auth.0.clone()).collect()
     }
 
     pub fn get(&self, id: &UserSessionId) -> Option<Arc<Mutex<AuthState>>> {
-        self.store.get(id).map(|x| x.0.clone())
+        self.entries().get(id).map(|x| x.0.clone())
     }
 
-    /// Resolves the user record and credential policy for an authentication
-    /// attempt.
-    ///
-    /// This performs the config-provider database lookups (`list_users`,
-    /// `get_credential_policy`) and the IP-range check **without** holding the
-    /// [`AuthStateStore`] lock. Callers must run this before locking the store
-    /// and pass the result to [`AuthStateStore::create`], so that concurrent
-    /// logins don't serialise on the store lock while doing database I/O.
+    /// Resolves the user record and credential policy for an authentication attempt, to be
+    /// passed to [`AuthStateStore::create`]
     pub(crate) async fn resolve_user_and_policy(
         config_provider: &Arc<ConfigProviderEnum>,
         login_protection: &LoginProtectionService,
@@ -223,13 +213,13 @@ impl AuthStateStore {
         remote_ip: Option<IpAddr>,
         rate_limit_credential_type: Option<&str>,
     ) -> Result<(User, Box<dyn CredentialPolicy + Sync + Send>), WarpgateError> {
-        let Some(user) = config_provider
-            .list_users()
-            .await?
-            .iter()
-            .find(|u| username_eq_ci(&u.username, username))
-            .cloned()
-        else {
+        // Runs before the lookup. A refused caller must learn nothing about the
+        // account
+        login_protection
+            .ensure_login_allowed(remote_ip, username)
+            .await?;
+
+        let Some(user) = config_provider.get_user_by_username(username).await? else {
             record_unknown_user_attempt(
                 login_protection,
                 username,
@@ -272,14 +262,16 @@ impl AuthStateStore {
     /// the previous one. Anything already waiting on the old state holds its
     /// `Arc` and still observes its outcome; it just stops being reachable by
     /// session id.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn create(
-        &mut self,
+        &self,
         session_id: &UserSessionId,
         user: &User,
         protocol: Protocol,
         target_name: &str,
         policy: Box<dyn CredentialPolicy + Sync + Send>,
         remote_ip: Option<IpAddr>,
+        pre_auth: Option<PreAuth>,
     ) -> Arc<Mutex<AuthState>> {
         // The auth state is identified by its session id, so a cross-node web
         // approval can resolve the owning node straight from the `user_sessions`
@@ -298,9 +290,11 @@ impl AuthStateStore {
             target_name.to_string(),
             policy,
             state_change_tx,
+            pre_auth,
         );
         let state_arc = Arc::new(Mutex::new(state));
-        self.store.insert(id, (state_arc.clone(), Instant::now()));
+        self.entries()
+            .insert(id, (state_arc.clone(), Instant::now()));
 
         let request_sink = self.request_sink.clone();
         let user_id = user.id;
@@ -354,24 +348,25 @@ impl AuthStateStore {
 
     /// Drops a session's auth state, so a cancelled login stops being reachable
     /// by session id.
-    pub fn remove(&mut self, session_id: &UserSessionId) {
-        self.store.remove(session_id);
+    pub fn remove(&self, session_id: &UserSessionId) -> Option<Arc<Mutex<AuthState>>> {
+        self.entries().remove(session_id).map(|(state, _)| state)
     }
 
     /// Drops a session's auth state only if it is still `state`: a concurrent
     /// attempt may have superseded it, and the newer attempt must not be torn
     /// down by the older one's cleanup.
-    pub fn remove_if_same(&mut self, session_id: &UserSessionId, state: &Arc<Mutex<AuthState>>) {
-        if self
+    pub fn remove_if_same(&self, session_id: &UserSessionId, state: &Arc<Mutex<AuthState>>) {
+        let mut entries = self.entries();
+        if entries
             .get(session_id)
-            .is_some_and(|current| Arc::ptr_eq(&current, state))
+            .is_some_and(|(current, _)| Arc::ptr_eq(current, state))
         {
-            self.store.remove(session_id);
+            entries.remove(session_id);
         }
     }
 
-    pub fn vacuum(&mut self) {
-        self.store
+    pub fn vacuum(&self) {
+        self.entries()
             .retain(|_, (_, started_at)| started_at.elapsed() < *TIMEOUT);
     }
 }
@@ -418,6 +413,7 @@ mod tests {
             "target".into(),
             Box::new(RequireWebApproval),
             broadcast::channel(8).0,
+            None,
         )))
     }
 
@@ -434,7 +430,7 @@ mod tests {
     }
 
     fn create_for(
-        store: &mut AuthStateStore,
+        store: &AuthStateStore,
         user: &User,
         session_id: &UserSessionId,
     ) -> Arc<Mutex<AuthState>> {
@@ -445,6 +441,7 @@ mod tests {
             "target",
             Box::new(RequireWebApproval),
             None,
+            None,
         )
     }
 
@@ -452,12 +449,12 @@ mod tests {
     // by its session id, so the owning node resolves from `user_sessions`.
     #[tokio::test]
     async fn a_new_attempt_supersedes_the_session_s_previous_state() {
-        let mut store = AuthStateStore::without_request_recording();
+        let store = AuthStateStore::without_request_recording();
         let user = test_user();
         let session_id = UserSessionId(Uuid::new_v4());
 
-        let first = create_for(&mut store, &user, &session_id);
-        let second = create_for(&mut store, &user, &session_id);
+        let first = create_for(&store, &user, &session_id);
+        let second = create_for(&store, &user, &session_id);
 
         assert!(!Arc::ptr_eq(&second, &first));
         assert!(Arc::ptr_eq(&store.get(&session_id).unwrap(), &second));

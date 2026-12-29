@@ -59,7 +59,7 @@ impl Audited for Role::Model {
         &self,
         _db: &C,
     ) -> Result<ComparableValues, WarpgateError> {
-        Ok(row(self.clone()).live.compared())
+        Ok(row(self.clone()).live.compared()?)
     }
 }
 

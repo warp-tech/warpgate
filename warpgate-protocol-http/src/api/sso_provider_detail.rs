@@ -6,10 +6,12 @@ use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
-use warpgate_common::WarpgateError;
+use warpgate_admin::api::admin_permission_set;
+use warpgate_common::{AdminPermission, SsoReturnUrlDomainPreference, WarpgateError};
+use warpgate_common_http::AuthenticatedRequestContext;
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
-use warpgate_common_http::ext::construct_external_url;
-use warpgate_sso::{SsoClient, SsoLoginRequest, SsoReturnUrlDomainPreference};
+use warpgate_common_http::ext::{construct_external_url, sso_return_url};
+use warpgate_sso::SsoLoginRequest;
 
 use crate::common::host_is_subdomain_of_or_equal;
 
@@ -31,6 +33,9 @@ enum StartSsoResponse {
     /// with `external_host` while `return_url_domain` is `external_host`
     #[oai(status = 400)]
     IncompatibleSsoDomain,
+    /// A test login needs the permission to manage SSO providers
+    #[oai(status = 403)]
+    Forbidden,
 }
 
 pub static SSO_CONTEXT_SESSION_KEY: &str = "sso_request";
@@ -46,6 +51,9 @@ pub struct SsoContext {
     /// `return_domain_whitelist` validation. The post-login redirect is
     /// resolved against it.
     pub return_origin: String,
+    /// Records the response in the session instead of logging in
+    #[serde(default)]
+    pub test: bool,
 }
 
 #[OpenApi]
@@ -62,16 +70,35 @@ impl Api {
         ctx: Data<&UnauthenticatedRequestContext>,
         name: Path<String>,
         next: Query<Option<String>>,
+        test: Query<Option<bool>>,
+        auth_ctx: Option<Data<&AuthenticatedRequestContext>>,
     ) -> Result<StartSsoResponse, WarpgateError> {
-        let config = ctx.services().config.lock().await;
-
         let name = name.0;
+        let test = test.0.unwrap_or(false);
+        if test {
+            let may_test = match auth_ctx {
+                Some(auth_ctx) => admin_permission_set(&auth_ctx)
+                    .await?
+                    .contains(AdminPermission::SsoProvidersManage),
+                None => false,
+            };
+            if !may_test {
+                return Ok(StartSsoResponse::Forbidden);
+            }
+        }
 
-        let Some(provider_config) = config.store.sso_providers.iter().find(|p| p.name == *name)
+        let Some((provider_config, client)) =
+            warpgate_core::sso_providers::client(ctx.services(), &name).await?
         else {
             warn!(provider = %name, "SSO login requested for a provider that is not configured");
             return Ok(StartSsoResponse::NotFound);
         };
+        if !provider_config.enabled && !test {
+            warn!(provider = %name, "SSO login requested for a disabled provider");
+            return Ok(StartSsoResponse::NotFound);
+        }
+
+        let config = ctx.services().config.lock().await;
 
         if matches!(
             provider_config.return_url_domain,
@@ -89,20 +116,7 @@ impl Api {
             return Ok(StartSsoResponse::IncompatibleSsoDomain);
         }
 
-        let mut return_url = construct_external_url(
-            match provider_config.return_url_domain {
-                // Let `construct_external_url` fall back to config file
-                SsoReturnUrlDomainPreference::ExternalHost => None,
-                SsoReturnUrlDomainPreference::HostHeader => Some(req),
-            },
-            &config,
-            provider_config.return_domain_whitelist.as_deref(),
-        )
-        .await?;
-        return_url.set_path(&format!(
-            "{}warpgate/api/sso/return",
-            provider_config.return_url_prefix
-        ));
+        let return_url = sso_return_url(req, &config, &provider_config).await?;
         debug!("Return URL: {return_url}");
 
         // The post-login redirect lands on the host the user started from, which
@@ -117,8 +131,7 @@ impl Api {
             .await?
             .origin()
             .ascii_serialization();
-
-        let client = SsoClient::new(provider_config.provider.clone())?;
+        drop(config);
 
         let sso_req = client.start_login(return_url.to_string()).await?;
 
@@ -126,11 +139,14 @@ impl Api {
         session.set(
             SSO_CONTEXT_SESSION_KEY,
             SsoContext {
-                provider: name,
+                // The lookup ignores case on some databases, and credentials
+                // and sessions are matched by the stored name
+                provider: provider_config.name.clone(),
                 request: sso_req,
                 next_url: next.0.clone(),
                 supports_single_logout: client.supports_single_logout().await?,
                 return_origin,
+                test,
             },
         );
 

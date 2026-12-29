@@ -23,7 +23,7 @@ use ironrdp_rdpeusb::{
     server::{UrbdrcControlServerBackend, UrbdrcDeviceServerBackend},
 };
 use ironrdp_usb::{
-    InterfaceSelection, TransferType,
+    InterfaceSelection, TransferType, UsbSpeed,
     control::GetDescriptorRequest,
     descriptor::{ConfigurationDescriptorSet, InterfaceDescriptor, ValidConfigurationDescriptorSet},
     endpoint::EndpointAddress,
@@ -98,6 +98,17 @@ impl UrbdrcControlServerBackend for UsbControlHandle {
 }
 
 /// Handle used by a device backend to send server-to-client requests.
+///
+/// # Completion order
+///
+/// Within one device, the completions of submitted requests become available,
+/// each request's [`CompletionFut`] becoming ready, in the order the client
+/// reports them; the handle never reorders them. USB completes the transfers of
+/// one pipe in submission order, so as long as the client reports completions
+/// as USB completes them, the completions of one pipe become available in
+/// submission order.
+///
+/// Requests that end because the device channel closes are not ordered.
 #[derive(Debug, Clone)]
 pub struct UsbDeviceHandle {
     sender: UnboundedSender<ServerEvent>,
@@ -1385,7 +1396,7 @@ struct RawPending {
 
 /// Identity and completion channel of one in-flight I/O request.
 #[derive(Debug)]
-pub(crate) struct PendingIo {
+pub struct PendingIo {
     pub(super) rx: oneshot::Receiver<CompletionData>,
     pub(super) id: RequestId,
 }
@@ -1440,9 +1451,52 @@ pub trait UsbRedirDevice: Send {
     fn close(&mut self) {}
 }
 
+/// A redirected USB device announced by the client in an [Add Device Message (ADD_DEVICE)][1].
+///
+/// [1]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpeusb/a26bcb6d-d45d-48a9-b9bd-22e0107d8393
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct UsbDeviceAnnounce {
+    /// Identity the client assigned to the redirected device.
+    ///
+    /// It is opaque to the server and stable for the lifetime of the device
+    /// channel, which makes it usable as a key for per-device state.
+    pub device_instance_id: String,
+    /// Device identifiers reported by the client, most specific first.
+    pub hw_ids: Vec<String>,
+    /// Identifiers of the device classes the client reports the device is
+    /// compatible with, most specific first.
+    pub compat_ids: Vec<String>,
+    /// Identifier shared by every function of the same physical device, which
+    /// groups the announcements of a composite device.
+    pub container_id: String,
+    /// Bus speed derived from the client's [USB_DEVICE_CAPABILITIES][1].
+    ///
+    /// INVARIANT: `speed` is either [`UsbSpeed::High`] or [`UsbSpeed::Full`].
+    /// MS-RDPEUSB defines only full speed (0) and high speed (1), with no separate low-speed encoding.
+    /// Unknown values map to [`UsbSpeed::High`] to tolerate clients reporting newer USB speeds.
+    /// This compatibility fallback does not identify the device's actual operating speed.
+    ///
+    /// [1]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpeusb/98d4650e-b6d8-47e5-b71b-4d320ab542ee
+    pub speed: UsbSpeed,
+}
+
+impl From<DeviceAnnounce> for UsbDeviceAnnounce {
+    fn from(value: DeviceAnnounce) -> Self {
+        Self {
+            device_instance_id: value.device_instance_id,
+            hw_ids: value.hw_ids,
+            compat_ids: value.compat_ids,
+            container_id: value.container_id,
+            speed: value.usb_device_caps.device_speed.into(),
+        }
+    }
+}
+
+/// A device announcement together with the handle which drives that device.
 #[derive(Debug)]
 pub struct RdpUsbDeviceAnnounceInfo {
-    pub announce: DeviceAnnounce,
+    pub announce: UsbDeviceAnnounce,
     pub usb_handle: UsbDeviceHandle,
 }
 
@@ -1508,7 +1562,7 @@ impl UsbRedirServer {
 impl UrbdrcDeviceServerBackend for UsbRedirServer {
     fn add_device(&mut self, device: DeviceAnnounce) -> PduResult<()> {
         self.device.device_added(RdpUsbDeviceAnnounceInfo {
-            announce: device,
+            announce: device.into(),
             usb_handle: self.handle.clone(),
         });
         Ok(())

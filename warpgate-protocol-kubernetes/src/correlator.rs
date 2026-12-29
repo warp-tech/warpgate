@@ -16,8 +16,8 @@ use warpgate_common_http::logging::get_client_ip;
 use warpgate_core::approvals::{Admission, GatedConnection, admit_target_session};
 use warpgate_core::recordings::SessionRecordings;
 use warpgate_core::{
-    AdmittedTarget, AuthStateStore, Services, State, TargetAuthorization, TargetSessionStart,
-    UserSessionStateInit, WarpgateServerHandle,
+    AbortSessionHandle, AdmittedTarget, AuthStateStore, Services, State, TargetAuthorization,
+    TargetSessionStart, UserSessionStateInit, WarpgateServerHandle,
 };
 use warpgate_db_entities::KubernetesSession::{self, Claim};
 
@@ -26,7 +26,6 @@ use crate::server::auth::{
     KubernetesIdentity, TransportCredential, authorize_kubernetes_join,
     authorize_kubernetes_target, unauthorized,
 };
-use crate::session_handle::KubernetesSessionHandle;
 
 /// The key uses the target id, like the DB claim key. A renamed target keeps
 /// its session. Another target that takes over the name gets a new one
@@ -162,7 +161,7 @@ impl KubernetesTargetSession {
         if current.id != self.admitted.target().id {
             return Err(WarpgateError::InvalidTarget);
         }
-        SpecificTarget::new(current).map(SessionTarget)
+        SpecificTarget::try_new(current).map(SessionTarget)
     }
 
     /// Runs `write` on the session's API recording, starting one if needed.
@@ -712,7 +711,7 @@ struct AbandonGuard {
     key: CorrelationKey,
     slot: SharedAuthorization,
     session_id: UserSessionId,
-    auth_state_store: Arc<Mutex<AuthStateStore>>,
+    auth_state_store: Arc<AuthStateStore>,
     armed: bool,
 }
 
@@ -751,7 +750,7 @@ impl Drop for AbandonGuard {
         let auth_state_store = self.auth_state_store.clone();
         tokio::spawn(async move {
             correlator.lock().await.evict(&key, &slot);
-            auth_state_store.lock().await.remove(&session_id);
+            auth_state_store.remove(&session_id);
         });
     }
 }
@@ -771,7 +770,7 @@ async fn join_session(
     handle: Arc<Mutex<WarpgateServerHandle>>,
     slot: SharedAuthorization,
     closed: CancellationToken,
-    auth_state_store: &Arc<Mutex<AuthStateStore>>,
+    auth_state_store: &Arc<AuthStateStore>,
 ) -> poem::Result<Option<CorrelatedSession>> {
     // Cloned out so the slot lock is not held while taking the correlator lock.
     let outcome = slot.lock().await.clone();
@@ -781,7 +780,7 @@ async fn join_session(
         Authorization::Pending => {
             correlator.lock().await.evict(key, &slot);
             let session_id = handle.lock().await.user_session_id();
-            auth_state_store.lock().await.remove(&session_id);
+            auth_state_store.remove(&session_id);
             Ok(None)
         }
     }
@@ -801,12 +800,7 @@ async fn settle_failed_attempt(
     handle: &Arc<Mutex<WarpgateServerHandle>>,
     session_id: UserSessionId,
 ) {
-    let state = {
-        let mut store = services.auth_state_store.lock().await;
-        let state = store.get(&session_id);
-        store.remove(&session_id);
-        state
-    };
+    let state = services.auth_state_store.remove(&session_id);
     if let Some(state) = state
         && matches!(
             state.lock().await.verify(),
@@ -822,11 +816,11 @@ async fn session_init(
     services: &Services,
 ) -> (UserSessionStateInit, CancellationToken) {
     let ip = get_client_ip(request, services).await;
-    let (session_handle, closed) = KubernetesSessionHandle::new();
+    let closed = CancellationToken::new();
     (
         UserSessionStateInit {
             remote_address: ip.and_then(|x| x.parse().ok()),
-            handle: Box::new(session_handle),
+            handle: Box::new(AbortSessionHandle::cancelling(closed.clone())),
         },
         closed,
     )

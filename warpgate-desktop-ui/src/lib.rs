@@ -43,6 +43,8 @@ impl Default for Screen {
 
 const BG: Rgb888 = Rgb888::new(0x14, 0x14, 0x1a);
 const FG: Rgb888 = Rgb888::new(0xc1, 0xc9, 0xe4);
+/// Longest mask drawn. The row has to fit on the screen
+const PASSWORD_MASK_MAX: usize = 32;
 
 pub fn render_connecting(screen: Screen, tick: u64) -> Vec<u8> {
     render(screen, tick, "Connecting", None)
@@ -75,9 +77,14 @@ pub enum AuthPrompt {
     Otp {
         entered: String,
     },
+    /// The client sent no password up front
+    Password {
+        entered_len: usize,
+    },
 }
 
-pub fn render_authentication(screen: Screen, tick: u64, prompt: &AuthPrompt) -> Vec<u8> {
+/// A still frame, without the animation
+pub fn render_authentication(screen: Screen, prompt: &AuthPrompt) -> Vec<u8> {
     match prompt {
         AuthPrompt::WebApproval { url, security_key } => {
             let mut text = String::new();
@@ -95,16 +102,25 @@ pub fn render_authentication(screen: Screen, tick: u64, prompt: &AuthPrompt) -> 
                 slots: security_key.chars().count(),
             };
             text.push_str("\n\nSecurity key:");
-            render(screen, tick, &text, Some(boxes))
+            render(screen, 0, &text, Some(boxes))
         }
         AuthPrompt::Otp { entered } => render(
             screen,
-            tick,
+            0,
             "One-time password:",
             Some(CharBoxes {
                 text: entered,
                 slots: OTP_DIGITS,
             }),
+        ),
+        AuthPrompt::Password { entered_len } => render(
+            screen,
+            0,
+            &format!(
+                "Warpgate password:\n{}_",
+                "*".repeat((*entered_len).min(PASSWORD_MASK_MAX))
+            ),
+            None,
         ),
     }
 }

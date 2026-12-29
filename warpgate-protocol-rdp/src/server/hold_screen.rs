@@ -1,6 +1,6 @@
-//! The interactive second-factor "holding screen": rendered to the RDP viewer after a
-//! valid password (NLA) when the credential policy still needs a TOTP or web approval.
-//! Collects that factor over the live RDP session before the target is dialed.
+//! The RDP side of the hold screen, shown before the target is dialed. It collects what the
+//! credential policy still needs: a password that the client did not send, a TOTP or a web
+//! approval
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,21 +10,19 @@ use anyhow::{Result, anyhow};
 use tokio::sync::mpsc::{Sender, UnboundedReceiver};
 use warpgate_core::{AuthorizedIdentity, DesktopInput, Scancode, Services};
 use warpgate_desktop_auth::{
-    Deadline, HoldEvent, HoldFrame, HoldInputSource, HoldPainter as HoldPainterExt,
-    InteractiveAuth, OtpAction, hold_while as hold_while_driver,
-    run_hold_screen as run_hold_screen_driver,
+    Deadline, EntryAction, HoldEvent, HoldFrame, HoldInputSource, HoldPainter as HoldPainterExt,
+    InteractiveAuth, hold_while as hold_while_driver, run_hold_screen as run_hold_screen_driver,
 };
 use warpgate_desktop_ui as ui;
 
 use super::protocol::{Event as ServerEvent, Input as ServerInput};
+use crate::us_layout;
 
 /// How often the holding screen repaints (spinner animation cadence).
 const HOLD_RENDER_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Render a holding screen to the viewer and collect the interactive second factor — a
-/// TOTP typed on the viewer's keyboard, or an out-of-band web approval — until the auth
-/// state is fully accepted. Returns the authenticated user on success, `None` on failure
-/// or viewer disconnect. Input events are read from the same channel as the main control
+/// Show the hold screen until the auth state is accepted. Returns `None` on failure or
+/// viewer disconnect. Input events are read from the same channel as the main control
 /// loop, so it hands us `&mut events` for the duration.
 pub(super) async fn run_hold_screen(
     services: &Services,
@@ -33,18 +31,22 @@ pub(super) async fn run_hold_screen(
     server_in_tx: &Sender<ServerInput>,
     screen: &mut ui::Screen,
 ) -> Result<Option<AuthorizedIdentity>> {
-    let mut hold = RdpHold::new(events, server_in_tx, *screen);
+    let mut hold = RdpHold::new(events, server_in_tx, *screen, Resizes::Defer(None));
     let result = run_hold_screen_driver(
         services,
         interactive.state_id,
-        crate::PROTOCOL_NAME,
-        &interactive.username,
         interactive.remote_ip,
         &mut hold.input,
         &mut hold.painter,
         Deadline::until_auth_state_expires(),
     )
     .await;
+    if matches!(result, Ok(Some(_)))
+        && let Resizes::Defer(Some(requested)) = hold.input.resizes
+    {
+        *hold.screen.lock().unwrap_or_else(PoisonError::into_inner) = requested;
+        hold.painter.paint(HoldFrame::Connecting).await?;
+    }
     *screen = hold.screen();
     result
 }
@@ -57,7 +59,7 @@ pub(super) async fn hold_while<T>(
     screen: &mut ui::Screen,
     frame: impl Fn() -> HoldFrame<'static>,
 ) -> Result<Option<T>> {
-    let mut hold = RdpHold::new(events, server_in_tx, *screen);
+    let mut hold = RdpHold::new(events, server_in_tx, *screen, Resizes::Apply);
     let result = hold_while_driver(wait, &mut hold.input, &mut hold.painter, frame).await;
     *screen = hold.screen();
     result
@@ -74,12 +76,15 @@ impl<'a> RdpHold<'a> {
         events: &'a mut UnboundedReceiver<ServerEvent>,
         server_in_tx: &Sender<ServerInput>,
         screen: ui::Screen,
+        resizes: Resizes,
     ) -> Self {
         let shared = Arc::new(Mutex::new(screen));
         Self {
             input: RdpHoldInput {
                 events,
                 screen: shared.clone(),
+                resizes,
+                modifiers: Modifiers::default(),
             },
             painter: RdpHoldPainter {
                 inner: HoldPainter::new(screen),
@@ -96,11 +101,22 @@ impl<'a> RdpHold<'a> {
     }
 }
 
-/// Reads RDP viewer input for the hold screen, mapping scancodes / Unicode keys to OTP
+/// Reads RDP viewer input for the hold screen, mapping scancodes / Unicode keys to entry
 /// actions and tracking the viewer's negotiated size.
 struct RdpHoldInput<'a> {
     events: &'a mut UnboundedReceiver<ServerEvent>,
     screen: Arc<Mutex<ui::Screen>>,
+    resizes: Resizes,
+    modifiers: Modifiers,
+}
+
+/// What a viewer's resize request does
+#[derive(Clone, Copy)]
+enum Resizes {
+    Apply,
+    /// Each resize costs a reactivation and a full-frame encode. A viewer that has not
+    /// authenticated gets none. `Some` is its latest request
+    Defer(Option<ui::Screen>),
 }
 
 impl HoldInputSource for RdpHoldInput<'_> {
@@ -110,19 +126,35 @@ impl HoldInputSource for RdpHoldInput<'_> {
             Some(ServerEvent::Input(DesktopInput::Key {
                 keysym,
                 scancode,
-                down: true,
-            })) => scancode
-                .and_then(scancode_otp_action)
-                .or_else(|| keysym.and_then(key_otp_action))
-                .map_or(HoldEvent::Other, HoldEvent::Otp),
+                down,
+            })) => {
+                if let Some(scancode) = scancode {
+                    self.modifiers.observe(scancode, down);
+                }
+                if !down {
+                    return HoldEvent::Ignored;
+                }
+                // A Unicode key is already a character in the viewer's layout. A scancode
+                // needs mapping
+                keysym
+                    .and_then(key_entry_action)
+                    .or_else(|| scancode.and_then(|s| scancode_entry_action(s, self.modifiers)))
+                    .map_or(HoldEvent::Ignored, HoldEvent::Entry)
+            }
+            Some(ServerEvent::ResizeRequest { width, height })
+                if let Resizes::Defer(requested) = &mut self.resizes =>
+            {
+                *requested = Some(ui::Screen { width, height });
+                HoldEvent::Ignored
+            }
             Some(
                 ServerEvent::Size { width, height } | ServerEvent::ResizeRequest { width, height },
             ) => {
                 *self.screen.lock().unwrap_or_else(PoisonError::into_inner) =
                     ui::Screen { width, height };
-                HoldEvent::Other
+                HoldEvent::Repaint
             }
-            Some(_) => HoldEvent::Other,
+            Some(_) => HoldEvent::Ignored,
         }
     }
 }
@@ -272,40 +304,86 @@ impl HoldPainter {
     }
 }
 
-/// Map a PC/AT set-1 scancode (what mstsc/FreeRDP send) to an OTP action.
-fn scancode_otp_action(scancode: Scancode) -> Option<OtpAction> {
+/// Shift and Caps Lock state from the viewer's key events. The RDP lock-key sync sent at
+/// connect is not passed to the hold screen. Caps Lock counts as off until it is pressed
+#[derive(Clone, Copy, Default)]
+struct Modifiers {
+    shift: bool,
+    caps: bool,
+}
+
+impl Modifiers {
+    const fn observe(&mut self, scancode: Scancode, down: bool) {
+        match scancode {
+            Scancode {
+                code: 0x2a | 0x36,
+                extended: false,
+            } => self.shift = down,
+            Scancode {
+                code: 0x3a,
+                extended: false,
+            } if down => self.caps = !self.caps,
+            _ => {}
+        }
+    }
+}
+
+/// Map a PC/AT set-1 scancode to an entry action. mstsc and FreeRDP send these
+// ponytail: US layout only. mstsc sends physical key positions. On another layout the viewer
+// gets the US character for the key. Upgrade: a map keyed on the client's keyboardLayout in
+// Client Core Data
+fn scancode_entry_action(scancode: Scancode, modifiers: Modifiers) -> Option<EntryAction> {
     let Scancode { code, extended } = scancode;
-    // The nav cluster shares its make codes with the keypad and is told apart only by the
-    // E0 prefix, so without this an arrow key would type a digit. Numpad Enter is the one
-    // extended key that still means something here.
-    if extended && code != 0x1c {
-        return None;
+    if extended {
+        // The nav cluster shares its make codes with the keypad and is told apart only by
+        // the E0 prefix, so without this an arrow key would type a digit.
+        return match code {
+            0x1c => Some(EntryAction::Submit),    // keypad Enter
+            0x35 => Some(EntryAction::Char('/')), // keypad divide
+            _ => None,
+        };
     }
     Some(match code {
-        0x02..=0x0a => OtpAction::Digit(char::from(b'1' + (code - 0x02))), // top row 1..9
-        0x0b | 0x52 => OtpAction::Digit('0'),                              // keypad 0
-        0x4f => OtpAction::Digit('1'),
-        0x50 => OtpAction::Digit('2'),
-        0x51 => OtpAction::Digit('3'),
-        0x4b => OtpAction::Digit('4'),
-        0x4c => OtpAction::Digit('5'),
-        0x4d => OtpAction::Digit('6'),
-        0x47 => OtpAction::Digit('7'),
-        0x48 => OtpAction::Digit('8'),
-        0x49 => OtpAction::Digit('9'),
-        0x0e => OtpAction::Backspace,
-        0x1c => OtpAction::Submit, // Enter (main + keypad)
+        0x0e => EntryAction::Backspace,
+        0x1c => EntryAction::Submit,
+        _ => EntryAction::Char(keypad_char(code).or_else(|| us_char(code, modifiers))?),
+    })
+}
+
+/// Keypad digit and operator keys. The Num Lock state is ignored
+const fn keypad_char(code: u8) -> Option<char> {
+    Some(match code {
+        0x52 => '0',
+        0x4f => '1',
+        0x50 => '2',
+        0x51 => '3',
+        0x4b => '4',
+        0x4c => '5',
+        0x4d => '6',
+        0x47 => '7',
+        0x48 => '8',
+        0x49 => '9',
+        0x53 => '.',
+        0x37 => '*',
+        0x4a => '-',
+        0x4e => '+',
         _ => return None,
     })
 }
 
-/// Map a Unicode keypress (viewers that send `Key` instead of scancodes) to an OTP action.
-fn key_otp_action(keysym: u32) -> Option<OtpAction> {
+/// Main-block keys in the US layout. Caps Lock affects letters only
+fn us_char(code: u8, modifiers: Modifiers) -> Option<char> {
+    let (plain, shifted) = us_layout::chars(code)?;
+    let upper = modifiers.shift ^ (modifiers.caps && plain.is_ascii_alphabetic());
+    Some(if upper { shifted } else { plain })
+}
+
+/// Map a Unicode keypress to an entry action. Some viewers send these instead of scancodes
+fn key_entry_action(keysym: u32) -> Option<EntryAction> {
     Some(match keysym {
-        0x30..=0x39 => OtpAction::Digit(char::from(u8::try_from(keysym).ok()?)), // '0'..'9'
-        0x08 => OtpAction::Backspace,
-        0x0d | 0x0a => OtpAction::Submit, // CR / LF
-        _ => return None,
+        0x08 => EntryAction::Backspace,
+        0x0d | 0x0a => EntryAction::Submit, // CR / LF
+        _ => EntryAction::Char(char::from_u32(keysym).filter(|c| !c.is_control())?),
     })
 }
 
@@ -370,6 +448,45 @@ mod hold_while_tests {
             events.try_recv().is_err(),
             "every event sent during the hold must have been taken off the channel",
         );
+    }
+
+    #[tokio::test]
+    async fn only_a_settled_size_repaints() {
+        let (tx, mut events) = unbounded_channel();
+        let mut input = RdpHoldInput {
+            events: &mut events,
+            screen: Arc::new(Mutex::new(screen())),
+            resizes: Resizes::Defer(None),
+            modifiers: Modifiers::default(),
+        };
+        tx.send(pointer()).unwrap();
+        tx.send(ServerEvent::Input(DesktopInput::Key {
+            keysym: Some(u32::from('a')),
+            scancode: None,
+            down: false,
+        }))
+        .unwrap();
+        tx.send(ServerEvent::ResizeRequest {
+            width: 4096,
+            height: 4096,
+        })
+        .unwrap();
+        tx.send(ServerEvent::Size {
+            width: 1024,
+            height: 768,
+        })
+        .unwrap();
+        for _ in 0..3 {
+            assert!(matches!(input.next().await, HoldEvent::Ignored));
+        }
+        assert!(matches!(input.next().await, HoldEvent::Repaint));
+        assert!(matches!(
+            input.resizes,
+            Resizes::Defer(Some(ui::Screen {
+                width: 4096,
+                height: 4096
+            }))
+        ));
     }
 
     /// What the hold produced still reaches the caller.
@@ -477,36 +594,59 @@ mod hold_while_tests {
 }
 
 #[cfg(test)]
-mod otp_input_tests {
-    use super::{OtpAction, Scancode, key_otp_action, scancode_otp_action};
+mod entry_input_tests {
+    use super::{EntryAction, Modifiers, Scancode, key_entry_action, scancode_entry_action};
 
-    fn digit(action: Option<OtpAction>) -> Option<char> {
+    fn ch(action: Option<EntryAction>) -> Option<char> {
         match action {
-            Some(OtpAction::Digit(c)) => Some(c),
+            Some(EntryAction::Char(c)) => Some(c),
             _ => None,
         }
     }
 
-    fn plain(code: u8) -> Option<OtpAction> {
-        scancode_otp_action(Scancode {
-            code,
-            extended: false,
-        })
+    fn with(code: u8, shift: bool, caps: bool) -> Option<EntryAction> {
+        scancode_entry_action(
+            Scancode {
+                code,
+                extended: false,
+            },
+            Modifiers { shift, caps },
+        )
     }
 
-    fn e0(code: u8) -> Option<OtpAction> {
-        scancode_otp_action(Scancode {
-            code,
-            extended: true,
-        })
+    fn plain(code: u8) -> Option<EntryAction> {
+        with(code, false, false)
+    }
+
+    fn e0(code: u8) -> Option<EntryAction> {
+        scancode_entry_action(
+            Scancode {
+                code,
+                extended: true,
+            },
+            Modifiers::default(),
+        )
     }
 
     #[test]
     fn scancode_number_row() {
-        // 0x02..=0x0a is the '1'..'9' row (computed, so guard the ends), 0x0b is '0'.
-        assert_eq!(digit(plain(0x02)), Some('1'));
-        assert_eq!(digit(plain(0x0a)), Some('9'));
-        assert_eq!(digit(plain(0x0b)), Some('0'));
+        // 0x02..=0x0b is the '1'..'0' row. The ends test the offset arithmetic
+        assert_eq!(ch(plain(0x02)), Some('1'));
+        assert_eq!(ch(plain(0x0a)), Some('9'));
+        assert_eq!(ch(plain(0x0b)), Some('0'));
+        assert_eq!(ch(with(0x02, true, false)), Some('!'));
+        // Caps Lock does not shift non-letters
+        assert_eq!(ch(with(0x02, false, true)), Some('1'));
+    }
+
+    #[test]
+    fn scancode_letters_honour_shift_and_caps() {
+        assert_eq!(ch(plain(0x10)), Some('q'));
+        assert_eq!(ch(with(0x10, true, false)), Some('Q'));
+        assert_eq!(ch(with(0x10, false, true)), Some('Q'));
+        assert_eq!(ch(with(0x10, true, true)), Some('q'));
+        assert_eq!(ch(plain(0x2c)), Some('z'));
+        assert_eq!(ch(plain(0x39)), Some(' '));
     }
 
     #[test]
@@ -522,9 +662,12 @@ mod otp_input_tests {
             (0x47, '7'),
             (0x48, '8'),
             (0x49, '9'),
+            (0x53, '.'),
+            (0x4e, '+'),
         ] {
-            assert_eq!(digit(plain(code)), Some(expected), "scancode {code:#x}");
+            assert_eq!(ch(plain(code)), Some(expected), "scancode {code:#x}");
         }
+        assert_eq!(ch(e0(0x35)), Some('/'));
     }
 
     /// The nav cluster repeats the keypad's make codes under an E0 prefix; pressing an
@@ -534,27 +677,56 @@ mod otp_input_tests {
         for code in [0x47u8, 0x48, 0x49, 0x4b, 0x4d, 0x4f, 0x50, 0x51, 0x52] {
             assert!(e0(code).is_none(), "extended scancode {code:#x}");
         }
-        assert!(matches!(e0(0x1c), Some(OtpAction::Submit))); // numpad Enter
+        assert!(matches!(e0(0x1c), Some(EntryAction::Submit))); // numpad Enter
     }
 
     #[test]
     fn scancode_control_and_unmapped() {
-        assert!(matches!(plain(0x0e), Some(OtpAction::Backspace)));
-        assert!(matches!(plain(0x1c), Some(OtpAction::Submit)));
-        assert!(plain(0x3b).is_none()); // F1 — not an OTP key
+        assert!(matches!(plain(0x0e), Some(EntryAction::Backspace)));
+        assert!(matches!(plain(0x1c), Some(EntryAction::Submit)));
+        assert!(plain(0x2a).is_none()); // Shift
+        assert!(plain(0x3a).is_none()); // Caps Lock
+        assert!(plain(0x3b).is_none()); // F1
         assert!(plain(0x00).is_none());
     }
 
     #[test]
-    fn keysym_digits_control_and_unmapped() {
+    fn modifiers_follow_the_viewer_keys() {
+        let mut m = Modifiers::default();
+        let shift = |extended| Scancode {
+            code: 0x2a,
+            extended,
+        };
+        m.observe(shift(false), true);
+        assert!(m.shift);
+        m.observe(shift(false), false);
+        assert!(!m.shift);
+        let caps = Scancode {
+            code: 0x3a,
+            extended: false,
+        };
+        m.observe(caps, true);
+        m.observe(caps, false);
+        assert!(m.caps, "caps toggles on press only");
+        m.observe(caps, true);
+        assert!(!m.caps);
+    }
+
+    #[test]
+    fn keysym_chars_control_and_unmapped() {
         for d in 0..=9u8 {
             let c = char::from(b'0' + d);
-            assert_eq!(digit(key_otp_action(u32::from(c))), Some(c));
+            assert_eq!(ch(key_entry_action(u32::from(c))), Some(c));
         }
-        assert!(matches!(key_otp_action(0x08), Some(OtpAction::Backspace)));
-        assert!(matches!(key_otp_action(0x0d), Some(OtpAction::Submit)));
-        assert!(matches!(key_otp_action(0x0a), Some(OtpAction::Submit)));
-        assert!(key_otp_action(u32::from('A')).is_none());
-        assert!(key_otp_action(u32::from(' ')).is_none());
+        assert_eq!(ch(key_entry_action(u32::from('A'))), Some('A'));
+        assert_eq!(ch(key_entry_action(u32::from(' '))), Some(' '));
+        assert_eq!(ch(key_entry_action(u32::from('ö'))), Some('ö'));
+        assert!(matches!(
+            key_entry_action(0x08),
+            Some(EntryAction::Backspace)
+        ));
+        assert!(matches!(key_entry_action(0x0d), Some(EntryAction::Submit)));
+        assert!(matches!(key_entry_action(0x0a), Some(EntryAction::Submit)));
+        assert!(key_entry_action(0x1b).is_none()); // Escape
     }
 }

@@ -8,7 +8,6 @@ use warpgate_common::{UserSessionId, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_core::SessionsFilter;
 use warpgate_db_entities::HttpSession;
-use warpgate_sso::SsoClient;
 
 pub struct Api;
 
@@ -44,23 +43,11 @@ impl Api {
     ) -> Result<BackchannelLogoutResponse, WarpgateError> {
         let services = ctx.services();
         let name = name.0;
-        let provider = services
-            .config
-            .lock()
-            .await
-            .store
-            .sso_providers
-            .iter()
-            .find(|p| p.name == name)
-            .map(|p| p.provider.clone());
-        let Some(provider) = provider else {
+        let Some((_, client)) = warpgate_core::sso_providers::client(services, &name).await? else {
             return Ok(BackchannelLogoutResponse::NotFound);
         };
 
-        let logout = match SsoClient::new(provider)?
-            .verify_logout_token(&form.logout_token)
-            .await
-        {
+        let logout = match client.verify_logout_token(&form.logout_token).await {
             Ok(logout) => logout,
             Err(error) => {
                 warn!(provider = %name, %error, "Rejected an SSO back-channel logout");

@@ -11,6 +11,8 @@ use tokio::task::JoinHandle;
 use tokio_stream::wrappers::WatchStream;
 use tracing::{debug, error, info, warn};
 use warpgate_common::encryption::validate_encryption_config;
+#[cfg(unix)]
+use warpgate_common::helpers::net::raise_open_files_limit;
 use warpgate_common::version::warpgate_version;
 use warpgate_common::{GlobalParams, WarpgateConfig};
 use warpgate_core::db::cleanup_db;
@@ -21,6 +23,7 @@ use warpgate_protocol_kubernetes::KubernetesProtocolServer;
 use warpgate_protocol_mysql::MySQLProtocolServer;
 use warpgate_protocol_postgres::PostgresProtocolServer;
 use warpgate_protocol_rdp::RdpProtocolServer;
+use warpgate_protocol_socks::SocksProtocolServer;
 use warpgate_protocol_ssh::SSHProtocolServer;
 use warpgate_protocol_vnc::VncProtocolServer;
 
@@ -61,6 +64,9 @@ async fn spawn_supervisor(
 pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<()> {
     let version = warpgate_version();
     info!(%version, "Warpgate");
+
+    #[cfg(unix)]
+    raise_open_files_limit();
 
     // An empty token would match a request with an empty X-Warpgate-Token header.
     let admin_token = enable_admin_token.then(|| {
@@ -192,6 +198,38 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
             });
         supervisors.push(
             spawn_supervisor("SSH", false, factory, selector, &config_rx, status_registry).await?,
+        );
+    }
+
+    {
+        let status_registry = services.listener_status.clone();
+        let services = services.clone();
+        let factory: ServerFactory = Arc::new(move |address, proxy_protocol, tls| {
+            let services = services.clone();
+            async move {
+                SocksProtocolServer::new(&services)
+                    .bind(address, proxy_protocol, tls)
+                    .await
+            }
+            .boxed()
+        });
+        let selector: ConfigSelector<WarpgateConfig> =
+            Arc::new(|c: &WarpgateConfig| ListenerParams {
+                enabled: c.store.socks.available(),
+                endpoint: c.store.socks.listen.clone(),
+                proxy_protocol: c.store.socks.proxy_protocol,
+                tls: Vec::new(),
+            });
+        supervisors.push(
+            spawn_supervisor(
+                "SOCKS",
+                false,
+                factory,
+                selector,
+                &config_rx,
+                status_registry,
+            )
+            .await?,
         );
     }
 
