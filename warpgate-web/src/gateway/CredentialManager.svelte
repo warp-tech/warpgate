@@ -6,7 +6,7 @@
         faKeyboard,
         faMobilePhone,
     } from '@fortawesome/free-solid-svg-icons'
-    import { Alert, Button, Tooltip } from '@sveltestrap/sveltestrap'
+    import { Alert, Badge, Button, Tooltip } from '@sveltestrap/sveltestrap'
     import CertificateCredentialModal from 'admin/CertificateCredentialModal.svelte'
     import CreateOtpModal from 'admin/CreateOtpModal.svelte'
     import CreatePasswordModal from 'admin/CreatePasswordModal.svelte'
@@ -374,9 +374,10 @@
                     <div class="list-group-item credential">
                         <Fa fw icon={faIdBadge} />
                         <span class="label ms-3">
-                            {credential.email ?? credential.subject}
-                            {#if credential.provider}
-                                ({credential.provider})
+                            {credential.bootstrapValue ?? credential.subject}
+                            ({credential.providerName})
+                            {#if !credential.subject}
+                                <Badge color="warning">Pending</Badge>
                             {/if}
                         </span>
                     </div>

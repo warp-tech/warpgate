@@ -89,6 +89,14 @@
             <option value={KubernetesImpersonation.WarpgateUsername}>
                 Auto-impersonate under Warpgate username
             </option>
+            <option value={KubernetesImpersonation.WarpgateUsernameAndRoles}>
+                Auto-impersonate under Warpgate username and roles
+            </option>
+            <option
+                value={KubernetesImpersonation.WarpgateUsernameAndSsoGroups}
+            >
+                Auto-impersonate under Warpgate username and SSO groups
+            </option>
         </select>
     </FormGroup>
     {#if options.impersonation === KubernetesImpersonation.AllowAll}
@@ -101,6 +109,23 @@
         <InfoBox>
             Sets Impersonate-User to the user's username. The target credential
             needs the impersonate RBAC verb.
+        </InfoBox>
+    {/if}
+    {#if options.impersonation ===
+        KubernetesImpersonation.WarpgateUsernameAndRoles}
+        <InfoBox>
+            Sets Impersonate-User to the Warpgate username and Impersonate-Group
+            to each of the user's roles. The target credential needs the
+            impersonate RBAC verb on users and groups.
+        </InfoBox>
+    {/if}
+    {#if options.impersonation ===
+        KubernetesImpersonation.WarpgateUsernameAndSsoGroups}
+        <InfoBox>
+            Sets Impersonate-User to the Warpgate username and Impersonate-Group
+            to each of the user's mapped SSO groups that they had at their last
+            SSO login. The target credential needs the impersonate RBAC verb on
+            users and groups.
         </InfoBox>
     {/if}
 </Section>

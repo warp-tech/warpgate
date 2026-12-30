@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.1-20-g2ad9d52f0-modified"
+    "version": "v0.32.0-29-g7306667d-modified"
   },
   "servers": [
     {
@@ -433,6 +433,41 @@
         "operationId": "return_to_sso_with_form_data"
       }
     },
+    "/sso/test-result": {
+      "get": {
+        "summary": "Result of the last test login in this session. Reading it removes it",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoTestResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          },
+          {
+            "ClusterSecurityScheme": []
+          }
+        ],
+        "operationId": "take_sso_test_result"
+      }
+    },
     "/sso/logout": {
       "post": {
         "responses": {
@@ -512,6 +547,16 @@
             "required": false,
             "deprecated": false,
             "explode": true
+          },
+          {
+            "name": "test",
+            "schema": {
+              "type": "boolean"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
           }
         ],
         "responses": {
@@ -530,6 +575,9 @@
           },
           "400": {
             "description": "The request originates from a domain that has no cookie domain relationship\nwith `external_host` while `return_url_domain` is `external_host`"
+          },
+          "403": {
+            "description": "A test login needs the permission to manage SSO providers"
           }
         },
         "operationId": "start_sso"
@@ -1606,7 +1654,8 @@
           "gitops_manage",
           "ssh_keys_create",
           "ssh_keys_edit",
-          "ssh_keys_delete"
+          "ssh_keys_delete",
+          "sso_providers_manage"
         ],
         "properties": {
           "targets_create": {
@@ -1676,6 +1725,9 @@
             "type": "boolean"
           },
           "ssh_keys_delete": {
+            "type": "boolean"
+          },
+          "sso_providers_manage": {
             "type": "boolean"
           }
         }
@@ -2016,22 +2068,44 @@
       "ExistingSsoCredential": {
         "type": "object",
         "title": "ExistingSsoCredential",
+        "description": "An SSO credential as the APIs return it",
         "required": [
-          "id"
+          "id",
+          "provider_id",
+          "provider_name"
         ],
         "properties": {
           "id": {
             "type": "string",
             "format": "uuid"
           },
-          "provider": {
+          "provider_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider_name": {
             "type": "string"
           },
-          "email": {
+          "bootstrap_value": {
             "type": "string"
+          },
+          "bootstrap_claim": {
+            "type": "string",
+            "description": "The claim that matches an unbound credential to the user"
           },
           "subject": {
-            "type": "string"
+            "type": "string",
+            "description": "`null` until the first login with the bootstrap value"
+          },
+          "provider": {
+            "type": "string",
+            "description": "Same as `provider_name`",
+            "deprecated": true
+          },
+          "email": {
+            "type": "string",
+            "description": "`bootstrap_value`, if it is a value of the `email` claim",
+            "deprecated": true
           }
         }
       },
@@ -2058,6 +2132,9 @@
             "type": "string"
           },
           "rdp": {
+            "type": "string"
+          },
+          "socks": {
             "type": "string"
           }
         }
@@ -2229,6 +2306,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "ssh_inactivity_timeout_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "description": "For admins"
           },
           "gitops_sync": {
             "description": "For admins, while a GitOps source is configured or files are pushed\nthrough the API",
@@ -2503,6 +2585,10 @@
           "rdp": {
             "type": "integer",
             "format": "uint16"
+          },
+          "socks": {
+            "type": "integer",
+            "format": "uint16"
           }
         }
       },
@@ -2564,11 +2650,16 @@
         "type": "object",
         "title": "SsoProviderDescription",
         "required": [
+          "id",
           "name",
           "label",
           "kind"
         ],
         "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
           "name": {
             "type": "string"
           },
@@ -2578,8 +2669,8 @@
           "kind": {
             "$ref": "#/components/schemas/SsoProviderKind"
           },
-          "supports_subject_matching": {
-            "type": "boolean"
+          "bootstrap_claim": {
+            "type": "string"
           }
         }
       },
@@ -2591,6 +2682,87 @@
           "Azure",
           "Custom"
         ]
+      },
+      "SsoTestResult": {
+        "type": "object",
+        "title": "SsoTestResult",
+        "required": [
+          "provider",
+          "would_bind_credential",
+          "would_create_user",
+          "manages_all_roles",
+          "manages_all_admin_roles"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "id_token_claims": {},
+          "userinfo_claims": {},
+          "email": {
+            "type": "string"
+          },
+          "email_verified": {
+            "type": "boolean"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "preferred_username": {
+            "type": "string"
+          },
+          "groups": {
+            "type": "array",
+            "description": "Groups read for access roles. `null` if the provider sent none",
+            "items": {
+              "type": "string"
+            }
+          },
+          "admin_groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "bootstrap_value": {
+            "type": "string",
+            "description": "Value of the provider's bootstrap claim. `null` if the provider has\nno such claim or the login has no usable value for it"
+          },
+          "matched_user": {
+            "type": "string"
+          },
+          "would_bind_credential": {
+            "type": "boolean",
+            "description": "The matched credential has no subject yet. A login would store it"
+          },
+          "would_create_user": {
+            "type": "boolean",
+            "description": "No user matches and the provider creates users on first login"
+          },
+          "roles": {
+            "type": "array",
+            "description": "Roles that the user would have through this provider. `null` leaves\nthe user's roles unchanged",
+            "items": {
+              "type": "string"
+            }
+          },
+          "admin_roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "manages_all_roles": {
+            "type": "boolean",
+            "description": "A login would remove roles that are not in `roles`"
+          },
+          "manages_all_admin_roles": {
+            "type": "boolean"
+          }
+        }
       },
       "StartSloResponseParams": {
         "type": "object",
@@ -2640,7 +2812,8 @@
           "Ssh",
           "Postgres",
           "Vnc",
-          "Rdp"
+          "Rdp",
+          "Tcp"
         ]
       },
       "TargetSnapshot": {
@@ -2915,6 +3088,15 @@
             }
           },
           "rdp": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/CredentialKind"
+              }
+            }
+          },
+          "socks": {
             "type": "array",
             "items": {
               "type": "array",

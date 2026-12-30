@@ -56,7 +56,7 @@
             src={preview}
             alt="Logo"
             class="d-block me-auto"
-            style="height: 32px"
+            style="height: 32px;"
         >
     {:else}
         <div class="text-muted me-auto">No image selected</div>

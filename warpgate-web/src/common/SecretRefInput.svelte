@@ -80,6 +80,11 @@
         disabled?: boolean
         // When set, the value may also be entered directly, under this label
         inlineLabel?: string
+        // A directly entered value spans several lines, such as a PEM key
+        multiline?: boolean
+        // A directly entered value may not be left empty
+        required?: boolean
+        placeholder?: string
 
         intendedUsage?: SecretReferenceUsageInstance
     }
@@ -88,6 +93,9 @@
         value = $bindable(),
         disabled = false,
         inlineLabel,
+        multiline = false,
+        required = false,
+        placeholder,
         intendedUsage,
     }: Props = $props()
 
@@ -256,13 +264,27 @@
         {/if}
     {:else}
         <FormGroup floating label={inlineLabel ?? ''} class="flex-grow-1">
-            <input
-                class="form-control"
-                type="password"
-                autocomplete="off"
-                {disabled}
-                bind:value
-            >
+            {#if multiline}
+                <textarea
+                    class="form-control font-monospace h-auto"
+                    rows="4"
+                    autocomplete="off"
+                    {disabled}
+                    {required}
+                    {placeholder}
+                    bind:value
+                ></textarea>
+            {:else}
+                <input
+                    class="form-control"
+                    type="password"
+                    autocomplete="off"
+                    {disabled}
+                    {required}
+                    {placeholder}
+                    bind:value
+                >
+            {/if}
         </FormGroup>
         {#await loadSecretBackends() then backends}
             {#if backends.length}
@@ -325,6 +347,10 @@
                     {i ? ', ' : ''}
                     {#if usage.kind === 'Target'}
                         <a href="#/manage/targets/{usage.id}">{usage.name}</a>
+                    {:else if usage.kind === 'SsoProvider'}
+                        <a href="#/config/sso-providers/{usage.id}">
+                            SSO provider {usage.name}
+                        </a>
                     {:else}
                         <a href="#/manage/ssh">SSH client key {usage.label}</a>
                     {/if}

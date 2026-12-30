@@ -7,6 +7,7 @@ disconnect has to follow after a gap.
 
 import pytest
 
+from .api_client import admin_client, sdk
 from .conftest import ProcessManager, WarpgateProcess
 from .test_ssh_proto import setup_user_and_target
 from .util import wait_port
@@ -14,9 +15,11 @@ from .util import wait_port
 
 @pytest.fixture
 def impatient_wg(processes: ProcessManager):
-    wg = processes.start_wg(config_patch={"ssh": {"inactivity_timeout": "5s"}})
+    wg = processes.start_wg()
     wait_port(wg.http_port, for_process=wg.process, recv=False)
     wait_port(wg.ssh_port, for_process=wg.process)
+    with admin_client(f"https://localhost:{wg.http_port}") as api:
+        api.update_parameters(sdk.ParameterUpdate(ssh_inactivity_timeout_seconds=5))
     yield wg
 
 

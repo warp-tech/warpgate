@@ -1314,9 +1314,18 @@ class Test:
 
             assert echo_through_warpgate() == connects, kex
 
-    # https://github.com/warp-tech/warpgate/issues/2955
-    def test_target_offering_only_nist_ecdh_kex(
+    @pytest.mark.parametrize(
+        "kex",
+        [
+            # https://github.com/warp-tech/warpgate/issues/2955
+            "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521",
+            "diffie-hellman-group16-sha512",
+            "diffie-hellman-group18-sha512",
+        ],
+    )
+    def test_target_offering_only_fallback_kex(
         self,
+        kex,
         processes: ProcessManager,
         timeout,
         wg_c_ed25519_pubkey,
@@ -1324,10 +1333,7 @@ class Test:
     ):
         user, ssh_target = setup_user_and_target(
             processes, shared_wg, wg_c_ed25519_pubkey,
-            extra_config=(
-                "KexAlgorithms "
-                "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521"
-            ),
+            extra_config=f"KexAlgorithms {kex}",
         )
 
         ssh_client = processes.start_ssh_client(

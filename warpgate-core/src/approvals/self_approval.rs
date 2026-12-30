@@ -107,7 +107,7 @@ impl Services {
         let consumed =
             || SessionApprovalRequest::Key::new(row.session_id, ApprovalKind::User, &row.target);
 
-        let Some(state_arc) = self.auth_state_store.lock().await.get(&row.session_id) else {
+        let Some(state_arc) = self.auth_state_store.get(&row.session_id) else {
             // The state is gone (cleaned up or node is gone), mark consumed so
             // that it's not being picked up again
             mark_consumed(&self.db, consumed()).await?;

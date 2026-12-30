@@ -6,7 +6,7 @@
     import Subsection from 'admin/lib/Subsection.svelte'
     import DurationInput from 'common/DurationInput.svelte'
     import InfoBox from 'common/InfoBox.svelte'
-    import { link } from 'svelte-spa-router'
+    import { link } from 'common/link'
     import ParametersForm from './ParametersForm.svelte'
 
     let parameters: ParameterValues | undefined = $state()
@@ -269,7 +269,7 @@
 
                     <InfoBox>
                         Manage active blocks &amp; lockouts on the
-                        <a href="/status/login-protection" use:link>
+                        <a href="/status/login-protection" {@attach link}>
                             Login protection
                         </a>
                         page.

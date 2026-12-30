@@ -183,7 +183,7 @@ async fn username_taken(
     username: &str,
     excluding: Option<UserId>,
 ) -> Result<bool, WarpgateError> {
-    let mut query = User::Entity::find().filter(User::Entity::username_eq_ci(username));
+    let mut query = User::Entity::find_by_username(username);
     if let Some(id) = excluding {
         query = query.filter(User::Column::Id.ne(id));
     }
@@ -502,6 +502,8 @@ struct UserRoleAssignmentResponse {
     is_expired: bool,
     /// Whether this assignment is currently active (not expired, not revoked)
     is_active: bool,
+    /// Mapped IdP group(s) seen in the last SSO login that activated this role assignment
+    sso_groups: Vec<String>,
 }
 
 /// Request to add a user role with optional expiry
@@ -600,6 +602,7 @@ fn build_assignment_response(
         expires_at: assignment.expires_at,
         is_expired: assignment.expired(),
         is_active: assignment.active(),
+        sso_groups: assignment.active_sso_groups().cloned().collect(),
     }
 }
 
@@ -752,11 +755,7 @@ impl RolesApi {
             return Ok(DeleteUserRoleResponse::NotFound);
         };
 
-        // Soft delete - set revoked_at
-        let now = OffsetDateTime::now_utc();
-        let mut model: UserRoleAssignment::ActiveModel = model.into();
-        model.revoked_at = Set(Some(now));
-        model.update(db).await?;
+        model.revoked().update(db).await?;
 
         AuditEvent::AccessRoleRevoked {
             grantee_id: grantee.id,
@@ -812,11 +811,7 @@ impl RolesApi {
         };
 
         let revocation_cleared = assignment.revoked_at.is_some();
-        let mut model: UserRoleAssignment::ActiveModel = assignment.into();
-        model.expires_at = Set(body.expires_at);
-        // If renewing an expired role, clear revoked_at
-        model.revoked_at = Set(None);
-        let updated = model.update(db).await?;
+        let updated = assignment.renewed(body.expires_at).update(db).await?;
 
         AuditEvent::AccessRoleExpiryChanged {
             grantee_id: grantee.id,

@@ -8,18 +8,54 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use anyhow::Result;
 use russh::server::ChannelOpenHandle;
 use tokio::task::JoinHandle;
 use tokio_util::task::AbortOnDropHandle;
 use uuid::Uuid;
-use warpgate_common::{TargetSSHOptions, TargetSessionId, WarpgateError};
+use warpgate_common::{
+    FromTargetOptions, TargetOptions, TargetSSHOptions, TargetSessionId, TargetTcpOptions,
+    WarpgateError,
+};
 use warpgate_core::recordings::{ConnectionRecorder, SessionRecordings, TrafficRecorder};
 use warpgate_core::{AdmittedTarget, AuthorizedIdentity, TargetAuthorization};
 
 use super::session::{TrafficRecorderKey, TrafficRecording};
 use crate::{ChannelOperation, ServerChannelId, SshRecordingMetadata};
+
+#[derive(Clone)]
+pub enum SessionTarget {
+    Ssh(TargetSSHOptions),
+    Tcp(TargetTcpOptions),
+}
+
+impl FromTargetOptions for SessionTarget {
+    fn extract(options: &TargetOptions) -> Option<Self> {
+        match options {
+            TargetOptions::Ssh(options) => Some(Self::Ssh(options.clone())),
+            TargetOptions::Tcp(options) => Some(Self::Tcp(options.clone())),
+            _ => None,
+        }
+    }
+}
+
+impl SessionTarget {
+    pub const fn tcp(&self) -> Option<&TargetTcpOptions> {
+        match self {
+            Self::Tcp(options) => Some(options),
+            Self::Ssh(_) => None,
+        }
+    }
+
+    const fn inactivity_timeout_seconds(&self) -> Option<u64> {
+        match self {
+            Self::Ssh(options) => options.inactivity_timeout_seconds,
+            Self::Tcp(options) => options.inactivity_timeout_seconds,
+        }
+    }
+}
 
 pub struct TargetPhase(State);
 
@@ -51,7 +87,7 @@ enum Stage {
     },
     /// The login named a target that is not reachable over SSH
     NotFound(String),
-    PendingApproval(TargetAuthorization<TargetSSHOptions>),
+    PendingApproval(TargetAuthorization<SessionTarget>),
     /// The session waits at the administrator gate.
     /// [`TargetPhase::next_step`] moved the authorization into that wait, so
     /// a second call cannot start another
@@ -68,7 +104,7 @@ impl Stage {
 enum Link {
     /// The capability minted with the target session. Every pre-dial gate
     /// ran for exactly the host it dials
-    Admitted(AdmittedTarget<TargetSSHOptions>),
+    Admitted(AdmittedTarget<SessionTarget>),
     Connecting,
     Connected,
 }
@@ -97,6 +133,9 @@ struct StampedTargetSession {
     /// recording. Each channel's `ConnectionRecorder` holds it, so it ends
     /// when the last of them closes
     traffic_recorders: HashMap<TrafficRecorderKey, Weak<TrafficRecorder>>,
+    inactivity_timeout: Option<Duration>,
+    /// `None` for an SSH target
+    tcp: Option<TargetTcpOptions>,
 }
 
 impl StampedTargetSession {
@@ -134,8 +173,8 @@ pub enum NextStep {
     Wait,
     /// Tell the client and close its connection. The phase is closed
     ReportNotFound(String),
-    AwaitApproval(TargetAuthorization<TargetSSHOptions>),
-    Dial(AdmittedTarget<TargetSSHOptions>),
+    AwaitApproval(TargetAuthorization<SessionTarget>),
+    Dial(AdmittedTarget<SessionTarget>),
 }
 
 /// What [`TargetPhase::direct_open`] did with a port-forward open
@@ -214,6 +253,24 @@ impl TargetPhase {
         )
     }
 
+    /// The target's timeout can only shorten `global`: the transport-level
+    /// timeout is fixed from `global` before the target is known.
+    /// `None` at the administrator gate, which produces no events
+    pub fn inactivity_timeout(&self, global: Duration) -> Option<Duration> {
+        match &self.0 {
+            State::Selecting {
+                stage: Stage::AwaitingApproval,
+                ..
+            } => None,
+            State::Stamped { session, .. } => Some(
+                session
+                    .inactivity_timeout
+                    .map_or(global, |timeout| timeout.min(global)),
+            ),
+            _ => Some(global),
+        }
+    }
+
     pub const fn is_closed(&self) -> bool {
         matches!(self.0, State::Closed)
     }
@@ -245,7 +302,7 @@ impl TargetPhase {
 
     pub fn require_approval(
         &mut self,
-        authorization: TargetAuthorization<TargetSSHOptions>,
+        authorization: TargetAuthorization<SessionTarget>,
     ) -> Result<(), WarpgateError> {
         match &mut self.0 {
             State::Selecting { stage, .. } if stage.can_choose_target() => {
@@ -261,7 +318,7 @@ impl TargetPhase {
     /// chosen or the session is waiting at the gate
     pub fn admit(
         &mut self,
-        admitted: AdmittedTarget<TargetSSHOptions>,
+        admitted: AdmittedTarget<SessionTarget>,
     ) -> Result<Parked, WarpgateError> {
         match std::mem::replace(&mut self.0, State::Closed) {
             State::Selecting { stage, parked }
@@ -271,6 +328,11 @@ impl TargetPhase {
                     session: StampedTargetSession {
                         id: admitted.id(),
                         traffic_recorders: HashMap::new(),
+                        inactivity_timeout: admitted
+                            .options()
+                            .inactivity_timeout_seconds()
+                            .map(Duration::from_secs),
+                        tcp: admitted.options().tcp().cloned(),
                     },
                     link: Link::Admitted(admitted),
                 };
@@ -354,6 +416,25 @@ impl TargetPhase {
     pub const fn session_id(&self) -> Option<TargetSessionId> {
         match &self.0 {
             State::Stamped { session, .. } => Some(session.id),
+            _ => None,
+        }
+    }
+
+    /// The port forwards of a TCP target are served: the session passed the
+    /// administrator gate
+    pub const fn serves_tcp_target(&self) -> bool {
+        matches!(
+            &self.0,
+            State::Stamped {
+                session,
+                link: Link::Connected,
+            } if session.tcp.is_some()
+        )
+    }
+
+    pub const fn tcp_target(&self) -> Option<&TargetTcpOptions> {
+        match &self.0 {
+            State::Stamped { session, .. } => session.tcp.as_ref(),
             _ => None,
         }
     }

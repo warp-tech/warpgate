@@ -176,14 +176,18 @@ impl Default for RecordingsStorageConfig {
     }
 }
 
-/// The config-file settings that have since moved into the parameters row,
+/// The config-file settings that have since moved into the database,
 /// published by the process before migrations run so that the migrations can
-/// copy them into the row.
+/// copy them over.
 #[derive(Default)]
 pub struct ConfigMigrationValues {
     pub recordings_enable: bool,
     pub recordings_path: String,
-    pub ssh_host_key_verification: SshHostKeyVerificationMode,
+    pub ssh_host_key_verification: Option<SshHostKeyVerificationMode>,
+    pub ssh_inactivity_timeout: Option<std::time::Duration>,
+    pub ssh_keepalive_interval: Option<std::time::Duration>,
+    pub ssh_target_handshake_timeout: Option<std::time::Duration>,
+    pub sso_providers: Vec<warpgate_common::SsoProviderConfig>,
 }
 
 impl ConfigMigrationValues {
@@ -192,7 +196,11 @@ impl ConfigMigrationValues {
         Self {
             recordings_enable: recordings.enable,
             recordings_path: recordings.path,
-            ssh_host_key_verification: config.store.ssh.host_key_verification.into(),
+            ssh_host_key_verification: config.store.ssh.host_key_verification.map(Into::into),
+            ssh_inactivity_timeout: config.store.ssh.inactivity_timeout,
+            ssh_keepalive_interval: config.store.ssh.keepalive_interval,
+            ssh_target_handshake_timeout: config.store.ssh.target_handshake_timeout,
+            sso_providers: config.store.sso_providers.clone(),
         }
     }
 }
@@ -209,6 +217,11 @@ pub fn get_config_migration_values() -> &'static ConfigMigrationValues {
     CONFIG_MIGRATION_VALUES
         .get()
         .expect("recordings migration values must be set before migrations run")
+}
+
+/// The API rejects values below one second
+fn duration_from_seconds(seconds: i32) -> std::time::Duration {
+    std::time::Duration::from_secs(seconds.max(1).unsigned_abs().into())
 }
 
 pub struct LogoImage {
@@ -315,6 +328,7 @@ pub struct Model {
     pub ssh_client_auth_keyboard_interactive: bool,
     pub ssh_host_key_verification: SshHostKeyVerificationMode,
     pub ssh_post_quantum_host_key_enabled: bool,
+    pub desktop_password_prompt_enabled: bool,
     pub password_login_mode: PasswordLoginMode,
     pub mfa_enforcement: MfaEnforcement,
     pub mfa_policy_exempt_sso_users: bool,
@@ -336,6 +350,8 @@ pub struct Model {
     pub record_scp: bool,
     /// Whether keystrokes are kept in desktop session recordings.
     pub record_desktop_keyboard_input: bool,
+    /// Frame rate limit for desktop session recordings (1-30)
+    pub desktop_recording_frame_rate: i16,
     pub tutorial_dismissed: bool,
     pub login_protection_enabled: bool,
     pub login_protection_retention_seconds: i32,
@@ -354,6 +370,11 @@ pub struct Model {
     pub lp_preauth_max_connections: i32,
     pub lp_preauth_max_connections_per_source: i32,
     pub lp_preauth_timeout_seconds: i32,
+    pub ssh_inactivity_timeout_seconds: i32,
+    /// `None` sends no keepalives
+    pub ssh_keepalive_interval_seconds: Option<i32>,
+    /// `None` waits for the target indefinitely
+    pub ssh_target_handshake_timeout_seconds: Option<i32>,
     #[sea_orm(column_type = "Text")]
     pub banner: String,
     pub web_clients_enabled: bool,
@@ -446,6 +467,20 @@ impl Model {
     }
 
     /// The login banner shown to connecting clients, or `None` when it's blank.
+    pub fn ssh_inactivity_timeout(&self) -> std::time::Duration {
+        duration_from_seconds(self.ssh_inactivity_timeout_seconds)
+    }
+
+    pub fn ssh_keepalive_interval(&self) -> Option<std::time::Duration> {
+        self.ssh_keepalive_interval_seconds
+            .map(duration_from_seconds)
+    }
+
+    pub fn ssh_target_handshake_timeout(&self) -> Option<std::time::Duration> {
+        self.ssh_target_handshake_timeout_seconds
+            .map(duration_from_seconds)
+    }
+
     pub fn banner_text(&self) -> Option<&str> {
         Some(self.banner.trim()).filter(|text| !text.is_empty())
     }
@@ -517,7 +552,7 @@ impl Model {
             // Protocols that can't prompt for an OTP
             (
                 MfaEnforcement::Require,
-                Protocol::MySql | Protocol::Postgres | Protocol::Kubernetes,
+                Protocol::MySql | Protocol::Postgres | Protocol::Kubernetes | Protocol::Socks,
             ) => Some(CredentialKind::WebUserApproval),
         }
     }
@@ -597,8 +632,9 @@ mod tests {
 
     fn sso_credential() -> UserAuthCredential {
         UserAuthCredential::Sso(UserSsoCredential {
-            provider: None,
-            email: Some("user@example.com".into()),
+            provider_id: uuid::Uuid::nil(),
+            bootstrap_value: Some("user@example.com".into()),
+            bootstrap_claim: Some("email".into()),
             subject: None,
         })
     }
@@ -657,6 +693,7 @@ mod tests {
             ssh_client_auth_keyboard_interactive: true,
             ssh_host_key_verification: SshHostKeyVerificationMode::Prompt,
             ssh_post_quantum_host_key_enabled: true,
+            desktop_password_prompt_enabled: false,
             password_login_mode: PasswordLoginMode::Enabled,
             mfa_enforcement: MfaEnforcement::Off,
             mfa_policy_exempt_sso_users: false,
@@ -677,6 +714,7 @@ mod tests {
             max_api_token_duration_seconds: None,
             record_scp: true,
             record_desktop_keyboard_input: true,
+            desktop_recording_frame_rate: 30,
             admin_approval_timeout_seconds: None,
             admin_approval_grace_period_seconds: None,
             tutorial_dismissed: false,
@@ -696,6 +734,9 @@ mod tests {
             lp_preauth_max_connections: 0,
             lp_preauth_max_connections_per_source: 0,
             lp_preauth_timeout_seconds: 0,
+            ssh_inactivity_timeout_seconds: 300,
+            ssh_keepalive_interval_seconds: None,
+            ssh_target_handshake_timeout_seconds: Some(30),
             banner: "".into(),
             web_clients_enabled: true,
             post_quantum_only_clients: ProtocolSet::default(),
@@ -765,7 +806,12 @@ mod tests {
         assert_eq!(factors.get(&Protocol::Ssh), Some(&CredentialKind::Totp));
         assert_eq!(factors.get(&Protocol::Rdp), Some(&CredentialKind::Totp));
         assert_eq!(factors.get(&Protocol::Vnc), Some(&CredentialKind::Totp));
-        for protocol in [Protocol::MySql, Protocol::Postgres, Protocol::Kubernetes] {
+        for protocol in [
+            Protocol::MySql,
+            Protocol::Postgres,
+            Protocol::Kubernetes,
+            Protocol::Socks,
+        ] {
             assert_eq!(
                 factors.get(&protocol),
                 Some(&CredentialKind::WebUserApproval)

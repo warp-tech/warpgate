@@ -5,6 +5,7 @@ from uuid import uuid4
 import time
 
 from .api_client import admin_client, sdk
+from . import test_sso_providers as sso_providers
 from .conftest import ProcessManager
 from .test_api import make_limited_admin_role_payload
 from .util import wait_port
@@ -63,9 +64,8 @@ def _lp_wg(
 
     LP config lives in the Parameters DB table (not warpgate.yaml), so we set
     the thresholds via the admin API after startup — the same path a human
-    admin uses through the Settings UI.  Because LoginProtectionService now
-    reads Parameters::Entity::get() on every auth call (hot-reload), the new
-    values are effective immediately with zero restart.
+    admin uses through the Settings UI. A save invalidates the node's cached
+    settings, and the next login uses the new values.
     """
     wg = processes.start_wg()
     wait_port(wg.http_port, for_process=wg.process, recv=False)
@@ -175,6 +175,10 @@ class TestLoginProtection:
 
         with admin_client(url) as api:
             user, _ = _create_test_user(api, echo_server_port)
+            # Password login can only be disabled with an SSO provider to fall back on
+            sso_providers.Api(url).create(
+                sso_providers._provider("idp", sso_providers._custom())
+            ).raise_for_status()
             api.update_parameters(
                 sdk.ParameterUpdate(password_login_mode=sdk.PasswordLoginMode.DISABLED)
             )

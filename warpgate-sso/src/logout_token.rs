@@ -8,9 +8,9 @@ use jsonwebtoken::{AlgorithmFamily, DecodingKey, Header, Validation};
 use openidconnect::core::CoreJsonWebKeyUse;
 use openidconnect::{JsonWebKey, ProviderMetadataWithLogout, SignatureVerificationError};
 use serde::Deserialize;
+use warpgate_common::SsoInternalProviderConfig;
 
 use crate::SsoError;
-use crate::config::SsoInternalProviderConfig;
 
 const BACKCHANNEL_LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
 
@@ -119,7 +119,7 @@ pub fn verify(
     if config.trust_unknown_audiences() {
         validation.validate_aud = false;
     } else {
-        let mut audiences = vec![config.client_id().as_str().to_owned()];
+        let mut audiences = vec![config.client_id().to_owned()];
         audiences.extend(
             config
                 .additional_trusted_audiences()

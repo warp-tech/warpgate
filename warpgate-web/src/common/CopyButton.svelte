@@ -41,7 +41,7 @@
 
 <Button
     class={className}
-    on:click={_click}
+    onclick={_click}
     {outline}
     {color}
     {disabled}

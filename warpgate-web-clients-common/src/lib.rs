@@ -32,7 +32,7 @@ use warpgate_common::{
 use warpgate_common_http::auth::FullUserAuthorization;
 use warpgate_core::approvals::{Admission, GatedConnection, admit_target_session};
 use warpgate_core::{
-    AdmittedTarget, Services, SessionHandle, State, TargetAuthorization, UserSessionStateInit,
+    AbortSessionHandle, AdmittedTarget, Services, State, TargetAuthorization, UserSessionStateInit,
     WarpgateServerHandle,
 };
 use warpgate_db_entities::Target::TargetKind;
@@ -80,14 +80,6 @@ pub enum CloseReason {
     ApprovalTimedOut,
     Error,
     Disconnected,
-}
-
-pub struct WebSessionHandle(CancellationToken);
-
-impl SessionHandle for WebSessionHandle {
-    fn close(&mut self) {
-        self.0.cancel();
-    }
 }
 
 /// Whether a buffered outbound message may be dropped when the buffer is over budget.
@@ -315,7 +307,7 @@ pub async fn register_provisional_web_client_session(
         protocol,
         UserSessionStateInit {
             remote_address,
-            handle: Box::new(WebSessionHandle(cancel.clone())),
+            handle: Box::new(AbortSessionHandle::cancelling(cancel.clone())),
         },
     )
     .await?;

@@ -1,32 +1,32 @@
 //! Shared viewer authentication for the native desktop protocols (RDP, VNC).
 //!
-//! Both collect a username + password up front and then, when the credential policy needs
-//! more, gather an interactive second factor (TOTP / web approval) on a per-protocol holding
-//! screen. The up-front evaluation, target resolution, brute-force wiring, and web-approval
-//! URL are identical between them and live here once; each protocol supplies only its
-//! options-variant type (`TargetVncOptions` / `TargetRdpOptions`), which carries the
-//! protocol name and narrows the target.
+//! Both collect a username and usually a password up front. The rest of the credential
+//! policy is collected on a per-protocol hold screen: a password that the client did not
+//! send, a TOTP or a web approval. The up-front evaluation, target resolution and
+//! web-approval URL live here. Each protocol supplies only its options-variant type
+//! (`TargetVncOptions` / `TargetRdpOptions`), which carries the protocol name and narrows
+//! the target
 
+mod entry;
 mod hold_screen;
-mod otp;
 
-use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, bail};
+pub use entry::EntryAction;
 pub use hold_screen::{
     Deadline, HoldEvent, HoldFrame, HoldInputSource, HoldPainter, hold_while, run_hold_screen,
 };
-pub use otp::{MAX_OTP_ATTEMPTS, OtpAction, OtpActionApplyOutcome, OtpEntry};
 use tokio::sync::Mutex;
 use tracing::warn;
 use warpgate_common::auth::{
     AuthCredential, AuthResult, AuthSelector, AuthState, CredentialKind, RememberApprovalBy,
 };
 use warpgate_common::{
-    FromTargetOptions, Secret, TargetOptionsVariant, TargetSessionId, UserSessionId, WarpgateError,
+    FromTargetOptions, Protocol, Secret, TargetRdpOptions, TargetSessionId, TargetVncOptions,
+    UserSessionId, WarpgateError,
 };
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::approvals::{GatedConnection, admit_target_session};
@@ -36,9 +36,21 @@ use warpgate_core::{
     AdmittedTarget, AuthorizedIdentity, Services, TargetAuthorization, WarpgateServerHandle,
     authorize_and_spend_ticket, authorize_for_target_by_name,
 };
-use warpgate_desktop_ui::AuthPrompt;
+use warpgate_db_entities::Parameters;
 
-/// A session awaiting its interactive second factor after a valid password.
+pub trait DesktopTargetOptions: FromTargetOptions {
+    const PROTOCOL: Protocol;
+}
+
+impl DesktopTargetOptions for TargetVncOptions {
+    const PROTOCOL: Protocol = Protocol::Vnc;
+}
+
+impl DesktopTargetOptions for TargetRdpOptions {
+    const PROTOCOL: Protocol = Protocol::Rdp;
+}
+
+/// A session that waits for the hold screen to collect the rest of its credentials
 pub struct InteractiveAuth {
     pub state_id: UserSessionId,
     pub target_name: String,
@@ -53,8 +65,7 @@ pub enum DesktopAuthOutcome<O> {
     Authorized {
         authorization: TargetAuthorization<O>,
     },
-    /// Password accepted, but the policy needs an interactive second factor — collected on
-    /// the per-protocol holding screen.
+    /// The hold screen has to collect a password, a TOTP or a web approval
     NeedsInteractive(InteractiveAuth),
     /// Rejected, invalid, blocked, or a required factor that can't be collected over the
     /// desktop protocol.
@@ -64,10 +75,10 @@ pub enum DesktopAuthOutcome<O> {
 /// Evaluate the viewer's submitted credentials for the protocol whose options
 /// variant is `O`.
 ///
-/// A password-only policy (or a ticket) authorises immediately; a policy that additionally
-/// needs a factor the holding screen can collect (TOTP / web approval) — and *only* such
-/// factors — returns [`DesktopAuthOutcome::NeedsInteractive`]. Anything else fails.
-pub async fn authenticate<O: TargetOptionsVariant>(
+/// A password-only policy or a ticket authorises at once. The result is
+/// [`DesktopAuthOutcome::NeedsInteractive`] when the hold screen can collect every missing
+/// factor, including an empty `password`. Anything else fails
+pub async fn authenticate<O: DesktopTargetOptions>(
     services: &Services,
     server_handle: &Arc<Mutex<WarpgateServerHandle>>,
     selector: &str,
@@ -104,8 +115,13 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                 return Ok(DesktopAuthOutcome::Failed);
             };
 
-            // Password is mandatory; we don't serve an anonymous session.
-            {
+            // mstsc without NLA sends an empty password and expects a logon screen. With the
+            // prompt enabled, the hold screen collects it, and the empty one does not count as a
+            // failed attempt. The auth state still requires a password
+            let prompt_enabled = Parameters::Entity::get(&services.db)
+                .await?
+                .desktop_password_prompt_enabled;
+            if !password.is_empty() || !prompt_enabled {
                 let mut state = state_arc.lock().await;
                 let outcome = submit_credential(
                     &mut state,
@@ -119,15 +135,7 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                 }
             }
 
-            // Bypass the web-approval step when a matching approval is still
-            // within the grace period.
-            let needs_web_approval = matches!(
-                state_arc.lock().await.verify(),
-                AuthResult::Need(ref kinds) if kinds.contains(&CredentialKind::WebUserApproval)
-            );
-            if needs_web_approval {
-                services.try_web_approval_bypass(&state_arc).await?;
-            }
+            try_remembered_web_approval(services, &state_arc).await?;
 
             let verification = state_arc.lock().await.verify();
             match verification {
@@ -151,7 +159,12 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                 // screen can collect; otherwise the session could never complete.
                 AuthResult::Need(kinds)
                     if kinds.iter().all(|k| {
-                        matches!(k, CredentialKind::Totp | CredentialKind::WebUserApproval)
+                        matches!(
+                            k,
+                            CredentialKind::Password
+                                | CredentialKind::Totp
+                                | CredentialKind::WebUserApproval
+                        )
                     }) =>
                 {
                     Ok(DesktopAuthOutcome::NeedsInteractive(InteractiveAuth {
@@ -191,7 +204,7 @@ pub async fn authenticate<O: TargetOptionsVariant>(
 /// protocol's options variant. Used after the holding screen completes the
 /// interactive factor; taking the sealed [`AuthorizedIdentity`] means the
 /// authentication behind it happened by construction.
-pub async fn finalize_user_auth<O: TargetOptionsVariant>(
+pub async fn finalize_user_auth<O: DesktopTargetOptions>(
     services: &Services,
     identity: &AuthorizedIdentity,
     target_name: &str,
@@ -236,7 +249,7 @@ pub async fn admit_desktop_session<O: FromTargetOptions + Send + Sync>(
     hold: &AdmissionHold,
 ) -> Result<AdmittedTarget<O>, WarpgateError> {
     let session_id = server_handle.lock().await.user_session_id();
-    let state = services.auth_state_store.lock().await.get(&session_id);
+    let state = services.auth_state_store.get(&session_id);
     let credentials = match state {
         Some(state) => state.lock().await.remembered_by(),
         None => RememberApprovalBy::Nothing,
@@ -261,7 +274,10 @@ pub async fn admit_desktop_session<O: FromTargetOptions + Send + Sync>(
 
 /// Build the browser web-approval URL for the current auth state, or `None` if the external
 /// URL can't be constructed.
-async fn web_approval_url(services: &Services, state: &Arc<Mutex<AuthState>>) -> Option<String> {
+pub(crate) async fn web_approval_url(
+    services: &Services,
+    state: &Arc<Mutex<AuthState>>,
+) -> Option<String> {
     let external_url = {
         let config = services.config.lock().await;
         construct_external_url(None, &config, None)
@@ -293,25 +309,21 @@ pub async fn start_recording(
     }
 }
 
-/// Pick the holding-screen prompt for the still-needed credentials: TOTP takes precedence
-/// over web approval when the policy allows either. `None` when neither is collectable on the
-/// holding screen. `entered_otp` is echoed back into the OTP prompt.
-pub async fn auth_prompt(
+/// Satisfy a pending web approval from the grace-period cache. Never runs while the password
+/// is missing. A remembered approval must not replace the password. Returns `true` if the
+/// state changed
+pub(crate) async fn try_remembered_web_approval(
     services: &Services,
     state: &Arc<Mutex<AuthState>>,
-    needed: &HashSet<CredentialKind>,
-    entered_otp: &str,
-) -> Option<AuthPrompt> {
-    if needed.contains(&CredentialKind::Totp) {
-        Some(AuthPrompt::Otp {
-            entered: entered_otp.to_owned(),
-        })
-    } else if needed.contains(&CredentialKind::WebUserApproval) {
-        Some(AuthPrompt::WebApproval {
-            url: web_approval_url(services, state).await,
-            security_key: state.lock().await.identification_string().to_owned(),
-        })
-    } else {
-        None
+) -> Result<bool, WarpgateError> {
+    let pending = matches!(
+        state.lock().await.verify(),
+        AuthResult::Need(ref kinds)
+            if kinds.contains(&CredentialKind::WebUserApproval)
+                && !kinds.contains(&CredentialKind::Password)
+    );
+    if !pending {
+        return Ok(false);
     }
+    services.try_web_approval_bypass(state).await
 }

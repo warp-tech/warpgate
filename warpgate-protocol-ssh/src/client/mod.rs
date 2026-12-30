@@ -3,6 +3,7 @@ mod channel_direct_tcpip;
 mod channel_session;
 mod error;
 mod handler;
+mod tcp_target;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +21,7 @@ use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKey};
 use russh::{MethodKind, Preferred, Sig, kex, mac};
 use serde::Serialize;
+pub use tcp_target::TcpTargetClient;
 use tokio::sync::mpsc::{
     Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel,
 };
@@ -33,6 +35,7 @@ use warpgate_common::{
     TargetSSHOptions, UserFacingReason, UserSessionId, WarpgateError, io_connect_reason,
 };
 use warpgate_core::{AdmittedTarget, ConfigProvider, Services};
+use warpgate_db_entities::Parameters;
 
 use self::handler::ClientHandlerEvent;
 use super::{ChannelOperation, DirectTCPIPParams};
@@ -88,6 +91,9 @@ pub enum ConnectionError {
     #[error("SSH handshake timed out after {timeout:?}")]
     HandshakeTimeout { timeout: Duration },
 
+    #[error("A TCP target supports TCP port forwarding only")]
+    NotSupportedByTcpTarget,
+
     #[error(transparent)]
     Warpgate(#[from] WarpgateError),
 }
@@ -101,6 +107,7 @@ impl UserFacingReason for ConnectionError {
             | Self::Aborted
             | Self::Authentication
             | Self::HandshakeTimeout { .. }
+            | Self::NotSupportedByTcpTarget
             | Self::JumpHostTargetNotFound => self.to_string(),
             Self::CertificateRefusedLocally(_) => "Certificate refused by Warpgate".into(),
             Self::Io(e) | Self::Ssh(russh::Error::IO(e)) => io_connect_reason(e).into(),
@@ -176,10 +183,9 @@ async fn resolve_ssh_chain(
         let Some(t) = targets.iter().find(|t| t.id == id) else {
             return Err(unresolvable_jump_host(id));
         };
-        let Some(opts) = TargetSSHOptions::extract(&t.options) else {
+        let Some(mut opts) = TargetSSHOptions::extract(&t.options) else {
             return Err(unresolvable_jump_host(id));
         };
-        let mut opts = opts.clone();
 
         // Forward username from the authenticated user to the target, if target has no username
         if let Some(logged_in_username) = logged_in_username
@@ -209,9 +215,9 @@ pub async fn resolve_ssh_chain_for_admin(
 
 /// Resolve the target-side connection plan while consuming the capability
 /// minted for this target session.
-pub async fn resolve_approved_ssh_chain(
+pub async fn resolve_approved_ssh_chain<O>(
     services: &Services,
-    admitted: AdmittedTarget<TargetSSHOptions>,
+    admitted: AdmittedTarget<O>,
 ) -> Result<Vec<ResolvedSshChainHost>, WarpgateError> {
     resolve_ssh_chain(
         services,
@@ -353,7 +359,7 @@ struct Connector {
     requested_by: Option<String>,
 }
 
-pub struct RemoteClient {
+pub struct SshTargetClient {
     id: UserSessionId,
     tx: Sender<RCEvent>,
     session: Option<Arc<Handle<ClientHandler>>>,
@@ -377,7 +383,7 @@ pub struct RemoteClientHandles {
     pub abort_tx: UnboundedSender<()>,
 }
 
-impl RemoteClient {
+impl SshTargetClient {
     pub fn create(id: UserSessionId, services: Services) -> io::Result<RemoteClientHandles> {
         let (event_tx, event_rx) = channel(1024);
         let (command_tx, mut command_rx) = unbounded_channel();
@@ -774,12 +780,16 @@ fn preferred_algos(level: SshCryptoLevel) -> Preferred {
         .collect();
     kex.extend(classical);
 
-    // The only key exchange some FIPS-mode servers offer. Listed
-    // last, so it is picked only when nothing else matches.
+    // The only key exchanges some hardened or FIPS-mode servers offer. Listed
+    // last, so they are picked only when nothing else matches.
     kex.extend([
         kex::ECDH_SHA2_NISTP256,
         kex::ECDH_SHA2_NISTP384,
         kex::ECDH_SHA2_NISTP521,
+        kex::DH_G18_SHA512,
+        kex::DH_G17_SHA512,
+        kex::DH_G16_SHA512,
+        kex::DH_G15_SHA512,
     ]);
     let mut algos = Preferred {
         kex: kex.into(),
@@ -809,16 +819,17 @@ fn preferred_algos(level: SshCryptoLevel) -> Preferred {
 }
 
 impl Connector {
-    async fn build_ssh_config(&self, ssh_options: &TargetSSHOptions) -> Arc<russh::client::Config> {
-        let ssh_config = { self.services.config.lock().await.store.ssh.clone() };
-        let mut config = russh::client::Config {
-            preferred: preferred_algos(ssh_options.crypto_level),
-            nodelay: true,
-            // Extra time for the "closing due to inactivity" message to be sent
-            inactivity_timeout: Some(ssh_config.inactivity_timeout + Duration::from_secs(10)),
-            keepalive_interval: ssh_config.keepalive_interval,
-            ..Default::default()
-        };
+    fn build_ssh_config(
+        ssh_options: &TargetSSHOptions,
+        parameters: &Parameters::Model,
+    ) -> Arc<russh::client::Config> {
+        let mut config = russh::client::Config::default();
+        config.preferred = preferred_algos(ssh_options.crypto_level);
+        config.nodelay = true;
+        // Extra time for the "closing due to inactivity" message to be sent
+        config.inactivity_timeout =
+            Some(parameters.ssh_inactivity_timeout() + Duration::from_secs(10));
+        config.keepalive_interval = parameters.ssh_keepalive_interval();
         if ssh_options.crypto_level == SshCryptoLevel::AllowLegacy
             && let Ok(gex) = russh::client::GexParams::new(2048, 2048, 8192)
         {
@@ -841,16 +852,15 @@ impl Connector {
         let last = chain.len().saturating_sub(1);
         let mut hops = chain.into_iter().enumerate();
         let (_, first) = hops.next().ok_or(ConnectionError::Resolve)?;
-        let handshake_timeout = self
-            .services
-            .config
-            .lock()
+        let parameters = Parameters::Entity::get(&self.services.db)
             .await
-            .store
-            .ssh
-            .target_handshake_timeout;
+            .map_err(|error| {
+                error!(?error, "Failed to read the SSH parameters");
+                ConnectionError::Internal
+            })?;
+        let handshake_timeout = parameters.ssh_target_handshake_timeout();
 
-        let config = self.build_ssh_config(&first).await;
+        let config = Self::build_ssh_config(&first, &parameters);
         let address = (first.host.as_str(), first.port);
         info!(?address, username = %first.username, "Connecting");
         let (event_tx, event_rx) = unbounded_channel();
@@ -882,7 +892,7 @@ impl Connector {
                 port = ssh_options.port,
                 "Opening direct-tcpip channel through jump host"
             );
-            let config = self.build_ssh_config(&ssh_options).await;
+            let config = Self::build_ssh_config(&ssh_options, &parameters);
             let (event_tx, event_rx) = unbounded_channel();
             let handler = ClientHandler {
                 ssh_options: ssh_options.clone(),
@@ -928,7 +938,7 @@ impl Connector {
         ssh_options: &TargetSSHOptions,
         fut_connect: Fut,
         mut event_rx: UnboundedReceiver<ClientHandlerEvent>,
-        handshake_timeout: Duration,
+        handshake_timeout: Option<Duration>,
         stop_after_host_key: bool,
     ) -> Result<
         Option<(Handle<ClientHandler>, UnboundedReceiver<ClientHandlerEvent>)>,
@@ -939,7 +949,15 @@ impl Connector {
     {
         pin_mut!(fut_connect);
 
-        let deadline = tokio::time::sleep(handshake_timeout);
+        let deadline = async {
+            match handshake_timeout {
+                Some(timeout) => {
+                    tokio::time::sleep(timeout).await;
+                    timeout
+                }
+                None => std::future::pending().await,
+            }
+        };
         pin_mut!(deadline);
 
         // A host key prompt means the target has answered and shown its key, so
@@ -952,8 +970,8 @@ impl Connector {
                 // connection can resolve, so taking events first means a host key
                 // check always stops before authenticating.
                 biased;
-                () = &mut deadline, if !handshake_timeout.is_zero() && !host_key_prompted => {
-                    let error = ConnectionError::HandshakeTimeout { timeout: handshake_timeout };
+                timeout = &mut deadline, if !host_key_prompted => {
+                    let error = ConnectionError::HandshakeTimeout { timeout };
                     error!(?error, host=%ssh_options.host, port=ssh_options.port, "Connection error");
                     return Err(error);
                 }
@@ -1304,7 +1322,7 @@ impl Connector {
     }
 }
 
-impl RemoteClient {
+impl SshTargetClient {
     /// open a channel and run it in a separate task
     async fn open_channel(
         &mut self,
@@ -1497,7 +1515,7 @@ async fn run_forward_requests(
     Ok(())
 }
 
-impl Drop for RemoteClient {
+impl Drop for SshTargetClient {
     fn drop(&mut self) {
         if let Some(attempt) = self.connecting.take() {
             attempt.abort();

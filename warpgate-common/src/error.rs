@@ -5,10 +5,9 @@ use poem_openapi::ApiResponse;
 use uuid::Uuid;
 use warpgate_ca::CaError;
 use warpgate_ldap::LdapError;
-use warpgate_sso::SsoError;
 use warpgate_tls::RustlsSetupError;
 
-use crate::{AdminPermission, SecretError};
+use crate::{AdminPermission, SecretError, SsoError};
 
 /// The reason that login protection refused a login
 #[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +108,8 @@ pub enum WarpgateError {
     SessionNotApproved,
     #[error("cluster peer unreachable: {0}")]
     ClusterPeerUnreachable(String),
+    #[error("refusing to impersonate {0:?} on a Kubernetes target")]
+    ImpersonationRefused(String),
     #[error(transparent)]
     Encryption(#[from] crate::encryption::EncryptionError),
 }
@@ -156,6 +157,7 @@ impl UserFacingReason for WarpgateError {
             | Self::InvalidRequest(_)
             | Self::RequestBodyTooLarge
             | Self::RequestBodyTimeout
+            | Self::ImpersonationRefused(_)
             | Self::SessionEnd => self.to_string(),
 
             Self::Sso(e) => e.user_facing_reason(),
@@ -193,26 +195,6 @@ impl UserFacingReason for WarpgateError {
     }
 }
 
-impl UserFacingReason for SsoError {
-    fn user_facing_reason(&self) -> String {
-        match self {
-            Self::NotOidc | Self::Mitm | Self::LogoutNotSupported => self.to_string(),
-            Self::UrlParse(_)
-            | Self::ConfigError(_)
-            | Self::Configuration(_)
-            | Self::UnsupportedEndpointScheme { .. } => "SSO provider configuration error".into(),
-            Self::Discovery(_) => "provider discovery error".into(),
-            Self::Verification(_)
-            | Self::ClaimsVerification(_)
-            | Self::Signing(_)
-            | Self::Jwt(_)
-            | Self::SignatureVerification(_) => "SSO token verification failed".into(),
-            Self::Reqwest(_) | Self::Io(_) | Self::Tls(_) => "SSO provider request failed".into(),
-            Self::GoogleDirectory(_) => "Google Directory API error".into(),
-        }
-    }
-}
-
 impl UserFacingReason for LdapError {
     fn user_facing_reason(&self) -> String {
         match self {
@@ -246,7 +228,9 @@ impl ResponseError for WarpgateError {
                 poem::http::StatusCode::FORBIDDEN
             }
             Self::SessionLimitReached => poem::http::StatusCode::TOO_MANY_REQUESTS,
-            Self::SessionNotApproved => poem::http::StatusCode::FORBIDDEN,
+            Self::SessionNotApproved | Self::ImpersonationRefused(_) => {
+                poem::http::StatusCode::FORBIDDEN
+            }
             Self::ClusterPeerUnreachable(_) => poem::http::StatusCode::BAD_GATEWAY,
             _ => poem::http::StatusCode::INTERNAL_SERVER_ERROR,
         }

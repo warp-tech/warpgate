@@ -1,49 +1,41 @@
 use super::target::{
     Target, TargetHTTPOptions, TargetKubernetesOptions, TargetMySqlOptions, TargetOptions,
-    TargetPostgresOptions, TargetRdpOptions, TargetSSHOptions, TargetVncOptions,
+    TargetPostgresOptions, TargetRdpOptions, TargetSSHOptions, TargetTcpOptions, TargetVncOptions,
 };
-use crate::{PostQuantumPolicy, Protocol, WarpgateError};
+use crate::{PostQuantumPolicy, WarpgateError};
 
 /// [`TargetOptions`] or the inner value of one of its variants
 pub trait FromTargetOptions: Clone {
-    fn extract(options: &TargetOptions) -> Option<&Self>;
+    fn extract(options: &TargetOptions) -> Option<Self>;
 }
 
 impl FromTargetOptions for TargetOptions {
-    fn extract(options: &TargetOptions) -> Option<&Self> {
-        Some(options)
+    fn extract(options: &TargetOptions) -> Option<Self> {
+        Some(options.clone())
     }
 }
 
-/// Inner value of a [`TargetOptions`] variant
-pub trait TargetOptionsVariant: FromTargetOptions {
-    const PROTOCOL: Protocol;
-}
-
-macro_rules! target_options_variant {
-    ($variant:ident, $options:ty, $protocol:expr) => {
+macro_rules! from_target_options {
+    ($variant:ident, $options:ty) => {
         impl FromTargetOptions for $options {
-            fn extract(options: &TargetOptions) -> Option<&Self> {
+            fn extract(options: &TargetOptions) -> Option<Self> {
                 match options {
-                    TargetOptions::$variant(options) => Some(options),
+                    TargetOptions::$variant(options) => Some(options.clone()),
                     _ => None,
                 }
             }
         }
-
-        impl TargetOptionsVariant for $options {
-            const PROTOCOL: Protocol = $protocol;
-        }
     };
 }
 
-target_options_variant!(Ssh, TargetSSHOptions, Protocol::Ssh);
-target_options_variant!(Http, TargetHTTPOptions, Protocol::Http);
-target_options_variant!(Kubernetes, TargetKubernetesOptions, Protocol::Kubernetes);
-target_options_variant!(MySql, TargetMySqlOptions, Protocol::MySql);
-target_options_variant!(Postgres, TargetPostgresOptions, Protocol::Postgres);
-target_options_variant!(Vnc, TargetVncOptions, Protocol::Vnc);
-target_options_variant!(Rdp, TargetRdpOptions, Protocol::Rdp);
+from_target_options!(Ssh, TargetSSHOptions);
+from_target_options!(Http, TargetHTTPOptions);
+from_target_options!(Kubernetes, TargetKubernetesOptions);
+from_target_options!(MySql, TargetMySqlOptions);
+from_target_options!(Postgres, TargetPostgresOptions);
+from_target_options!(Vnc, TargetVncOptions);
+from_target_options!(Rdp, TargetRdpOptions);
+from_target_options!(Tcp, TargetTcpOptions);
 
 /// A [`Target`], optionally narrowed down to a specific protocol/type
 #[derive(Debug, Clone)]
@@ -66,9 +58,7 @@ impl<O> SpecificTarget<O> {
 impl<O: FromTargetOptions> SpecificTarget<O> {
     /// Narrows a freshly resolved target, fails when it is of another kind.
     pub fn try_new(target: Target) -> Result<Self, WarpgateError> {
-        let options = O::extract(&target.options)
-            .ok_or(WarpgateError::InvalidTarget)?
-            .clone();
+        let options = O::extract(&target.options).ok_or(WarpgateError::InvalidTarget)?;
         Ok(Self { target, options })
     }
 
@@ -76,13 +66,6 @@ impl<O: FromTargetOptions> SpecificTarget<O> {
     pub fn for_connection(mut self, policy: &PostQuantumPolicy) -> Result<Self, WarpgateError> {
         self.target.options = self.target.options.for_connection(policy);
         Self::try_new(self.target)
-    }
-}
-
-impl<O: TargetOptionsVariant> SpecificTarget<O> {
-    #[allow(clippy::unused_self)]
-    pub const fn protocol(&self) -> Protocol {
-        O::PROTOCOL
     }
 }
 
@@ -94,7 +77,7 @@ impl SpecificTarget<TargetOptions> {
         }
     }
 
-    pub fn narrow<O: TargetOptionsVariant>(self) -> Result<SpecificTarget<O>, WarpgateError> {
+    pub fn narrow<O: FromTargetOptions>(self) -> Result<SpecificTarget<O>, WarpgateError> {
         SpecificTarget::try_new(self.target)
     }
 }

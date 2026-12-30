@@ -13,7 +13,7 @@ path = "src/gitops_schema.rs"
 data-encoding.workspace = true
 # HTTPS comes from the workspace's reqwest (`rustls-no-provider`, provider
 # installed by the binary); gix's own TLS features would add aws-lc-rs
-gix = { version = "0.90", default-features = false, features = [
+gix = { version = "0.91", default-features = false, features = [
     "blocking-http-transport-reqwest",
     "worktree-mutation",
     "sha1",

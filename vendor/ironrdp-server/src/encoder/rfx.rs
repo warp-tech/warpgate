@@ -18,10 +18,18 @@ use crate::BitmapUpdate;
 pub(crate) struct RfxEncoder {
     entropy_algorithm: rfx::EntropyAlgorithm,
     quant: Quant,
+    /// [2.2.2.2.4] TS_RFX_CONTEXT `flags`: the operational mode the client's capabilities chose.
+    ///
+    /// [2.2.2.2.4]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdprfx/bde1ce78-5d9e-44c1-8a15-5843fa12270a
+    mode: OperatingMode,
+    /// [3.2.1.1] FrameIndex: in video mode, the index of the next frame since the start of the stream.
+    ///
+    /// [3.2.1.1]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdprfx/9a5ff4f0-ac3f-4ed4-a12a-8df52bd5fb81
+    frame_index: u32,
 }
 
 impl RfxEncoder {
-    pub(crate) fn new(entropy_bits: EntropyBits, quant: Quant) -> Self {
+    pub(crate) fn new(entropy_bits: EntropyBits, quant: Quant, mode: OperatingMode) -> Self {
         let entropy_algorithm = match entropy_bits {
             EntropyBits::Rlgr1 => rfx::EntropyAlgorithm::Rlgr1,
             EntropyBits::Rlgr3 => rfx::EntropyAlgorithm::Rlgr3,
@@ -29,7 +37,19 @@ impl RfxEncoder {
         Self {
             entropy_algorithm,
             quant,
+            mode,
+            frame_index: 0,
         }
+    }
+
+    /// Whether every frame needs its encode headers: [3.1.8.3.1] has image mode send them before every frame and
+    /// video mode at the start of the stream. The server's video mode also sends them again on the first frame after
+    /// a resize, with the new channel size (see [`UpdateEncoder::set_desktop_size`]).
+    ///
+    /// [`UpdateEncoder::set_desktop_size`]: super::UpdateEncoder::set_desktop_size
+    /// [3.1.8.3.1]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdprfx/028ed301-385c-4b17-84ec-0a158a22c1b2
+    pub(crate) fn is_image_mode(&self) -> bool {
+        self.mode.contains(OperatingMode::IMAGE_MODE)
     }
 
     pub(crate) fn encode(
@@ -47,7 +67,7 @@ impl RfxEncoder {
             let height = desktop_size.height;
             Block::Sync(SyncPdu).encode(&mut cursor)?;
             let context = rfx::ContextPdu {
-                flags: OperatingMode::IMAGE_MODE,
+                flags: self.mode,
                 entropy_algorithm,
             };
             Block::CodecChannel(CodecChannel::Context(context)).encode(&mut cursor)?;
@@ -62,8 +82,9 @@ impl RfxEncoder {
         }
 
         // data messages
+        // Image mode ignores the index (2.2.2.3.1), so it stays 0 there.
         let frame_begin = FrameBeginPdu {
-            index: 0,
+            index: self.frame_index,
             number_of_regions: 1,
         };
         Block::CodecChannel(CodecChannel::FrameBegin(frame_begin)).encode(&mut cursor)?;
@@ -96,6 +117,9 @@ impl RfxEncoder {
         let frame_end = FrameEndPdu;
         Block::CodecChannel(CodecChannel::FrameEnd(frame_end)).encode(&mut cursor)?;
 
+        if !self.is_image_mode() {
+            self.frame_index = self.frame_index.wrapping_add(1);
+        }
         Ok(cursor.pos())
     }
 }

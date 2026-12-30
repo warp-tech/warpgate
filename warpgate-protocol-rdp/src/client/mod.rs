@@ -20,11 +20,10 @@ use ironrdp_cliprdr::backend::ClipboardMessage;
 use ironrdp_connector::connection_activation::{
     ConnectionActivationFactory, ConnectionActivationState,
 };
-use ironrdp_connector::credssp::KerberosConfig;
+use ironrdp_connector::credssp::{CredsspAuth, CredsspSequence, KerberosConfig};
 use ironrdp_connector::{self as connector, ConnectionResult, Credentials, Sequence};
 use ironrdp_core::{MonotonicInstant, WriteBuf};
 use ironrdp_displaycontrol::client::DisplayControlClient;
-use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp_egfx::pdu::{Codec1Type, GfxPdu};
@@ -37,6 +36,7 @@ use ironrdp_pdu::rdp::capability_sets::{
     MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
 };
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
+use ironrdp_pdu::rdp::multitransport::MultitransportResponsePdu;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_tokio::{FramedWrite as _, TokioFramed};
@@ -99,18 +99,9 @@ pub async fn run(
         .ok();
 
     let RdpTargetAuth::Password(auth) = &options.auth;
-    // The viewer-supplied size is untrusted; bound it the same way the native viewer's is,
-    // then make it a size the layout PDU accepts (even width), as the resize path does.
     let (width, height) = bound_desktop_size(width, height);
-    let (width, height) =
-        MonitorLayoutEntry::adjust_display_size(u32::from(width), u32::from(height));
     let password = auth.password.resolve(&*secrets).await?;
-    let config = build_config(
-        &options,
-        password.expose_secret(),
-        width as u16,
-        height as u16,
-    );
+    let config = build_config(&options, password.expose_secret(), width, height);
 
     let (clipboard_tx, clipboard_rx) = unbounded_channel();
     let clipboard = Clipboard::deferred(ClientClipboardSink(clipboard_tx));
@@ -249,12 +240,8 @@ async fn active_loop(
                     }
                 }
                 if let Some((width, height)) = resize {
-                    // The layout PDU rejects odd widths and sizes outside 200..=8192.
                     let (width, height) = bound_desktop_size(width, height);
-                    let size = MonitorLayoutEntry::adjust_display_size(
-                        u32::from(width),
-                        u32::from(height),
-                    );
+                    let size = (u32::from(width), u32::from(height));
                     pending_resize = (size != requested_size).then_some(size);
                 }
                 if ops.is_empty() {
@@ -862,6 +849,7 @@ fn build_config(
                 lossy_compression: false,
                 color_depth: 32,
                 codecs,
+                drawing_orders: false,
             }),
         client_build: 0,
         client_name: "warpgate".to_owned(),
@@ -878,7 +866,12 @@ fn build_config(
         // server has nothing to log the session on with and shows its sign-in screen.
         autologon: !options.interactive_logon,
         credssp_credentialless: options.interactive_logon,
+        #[expect(deprecated)]
         enable_audio_playback: false,
+        audio_playback_mode: None,
+        redirect_multiple_audio_devices: false,
+        dynamic_time_zone: None,
+        rdp_version: ironrdp_pdu::gcc::RdpVersion::V5_PLUS,
         performance_flags: PerformanceFlags::default(),
         license_cache: None,
         timezone_info: TimezoneInfo::default(),
@@ -949,7 +942,7 @@ async fn connect(
         .kdc_url
         .clone()
         .filter(|url| !url.is_empty())
-        .map(|url| KerberosConfig::new(Some(url), config.client_name.clone()))
+        .map(|url| KerberosConfig::new_with_kdc_url(Some(url), config.client_name.clone()))
         .transpose()
         .map_err(|error| connector_error("kerberos_config", error))?;
 
@@ -997,12 +990,11 @@ async fn connect(
     .await
     .map_err(DesktopConnectionError::Tls)?;
 
-    let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
+    ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
     let mut upgraded_framed = TokioFramed::new(upgraded_stream);
 
     let mut network_client = KdcClient::new(options.crypto_level.unwrap_or_default());
-    let connection_result = ironrdp_tokio::connect_finalize(
-        upgraded,
+    let connection_result = finalize_connection(
         connector,
         &mut upgraded_framed,
         &mut network_client,
@@ -1023,6 +1015,53 @@ async fn connect(
     )?;
 
     Ok((connection_result, upgraded_framed))
+}
+
+/// `ironrdp_tokio::connect_finalize` without multitransport, which the client never advertises:
+/// the future of the upstream function goes through an async closure and can't be proven `Send`.
+async fn finalize_connection(
+    mut connector: connector::ClientConnector,
+    framed: &mut Framed,
+    network_client: &mut KdcClient,
+    server_name: connector::ServerName,
+    server_public_key: Vec<u8>,
+    kerberos_config: Option<KerberosConfig>,
+) -> connector::ConnectorResult<connector::ConnectionOutcome> {
+    let mut buf = WriteBuf::new();
+    if connector.should_perform_credssp() {
+        let (sequence, request) = CredsspSequence::init_for_connector(
+            &connector,
+            server_name,
+            server_public_key,
+            kerberos_config.map_or(CredsspAuth::Ntlm, |config| {
+                CredsspAuth::Negotiate(Some(config))
+            }),
+        )?;
+        let sequence = ironrdp_tokio::perform_credssp_with_context(
+            framed,
+            network_client,
+            &mut buf,
+            sequence,
+            request,
+        )
+        .await?;
+        connector.complete_credssp(sequence)?;
+    }
+    loop {
+        if connector.should_perform_multitransport() {
+            ironrdp_tokio::complete_multitransport(
+                &mut connector,
+                framed,
+                connector::MultitransportResult::Failure(MultitransportResponsePdu::E_ABORT),
+            )
+            .await?;
+            continue;
+        }
+        ironrdp_tokio::single_sequence_step(framed, &mut connector, &mut buf).await?;
+        if let Some(outcome) = connector.state.take_outcome() {
+            return Ok(outcome);
+        }
+    }
 }
 
 fn connector_error(step: &'static str, error: connector::ConnectorError) -> DesktopConnectionError {

@@ -5,8 +5,10 @@ import ssl
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
+from base64 import b64decode
 from uuid import uuid4
 
+import pyotp
 import requests
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -107,6 +109,34 @@ def _find_in_progress_terminal_recording_id(api):
     return None
 
 
+def in_progress_recording(processes, node, client_key, timeout):
+    """Opens an SSH session through `node` and leaves it running. Its terminal
+    recording stays in progress and only `node` has the data. Returns the
+    recording id and the marker that the session printed"""
+    user, ssh_target = setup_user_and_target(processes, node, client_key)
+    marker = f"cluster-{uuid4().hex}"
+    ssh_client = processes.start_ssh_client(
+        f"{user.username}:{ssh_target.name}@localhost",
+        "-p",
+        str(node.ssh_port),
+        "-tt",
+        *common_args,
+        f"echo {marker}; sleep 30",
+        password="123",
+    )
+    output = read_until(ssh_client.stdout, marker.encode(), time.monotonic() + timeout)
+    assert marker.encode() in output, "marker never appeared in session output"
+
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        with admin_client(f"https://localhost:{node.http_port}") as api:
+            recording_id = _find_in_progress_terminal_recording_id(api)
+        if recording_id is not None:
+            return recording_id, marker
+        time.sleep(0.5)
+    raise AssertionError("no in-progress terminal recording found")
+
+
 class Test:
     def test_cross_node_recording_proxy(
         self,
@@ -124,34 +154,9 @@ class Test:
 
         url_b = f"https://localhost:{node_b.http_port}"
 
-        user, ssh_target = setup_user_and_target(processes, node_a, wg_c_ed25519_pubkey)
-
-        # A session on node A that emits a marker and then stays open, so the
-        # recording is still in progress when we read it from node B.
-        marker = f"cluster-{uuid4().hex}"
-        ssh_client = processes.start_ssh_client(
-            f"{user.username}:{ssh_target.name}@localhost",
-            "-p",
-            str(node_a.ssh_port),
-            "-tt",
-            *common_args,
-            f"echo {marker}; sleep 30",
-            password="123",
+        recording_id, marker = in_progress_recording(
+            processes, node_a, wg_c_ed25519_pubkey, timeout
         )
-        output = read_until(
-            ssh_client.stdout, marker.encode(), time.monotonic() + timeout
-        )
-        assert marker.encode() in output, "marker never appeared in session output"
-
-        # The recording lives in the shared DB; find it while still in progress.
-        recording_id = None
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline and recording_id is None:
-            with admin_client(url_b) as api:
-                recording_id = _find_in_progress_terminal_recording_id(api)
-            if recording_id is None:
-                time.sleep(0.5)
-        assert recording_id is not None, "no in-progress terminal recording found"
 
         # Fetch the in-progress recording FROM NODE B. B holds no file for it, so a
         # 200 carrying the marker proves B proxied the read to node A.
@@ -194,3 +199,61 @@ class Test:
         assert (
             admin.status_code == 200
         ), f"admin token should reach /sessions: {admin.status_code}"
+
+    def test_forwarded_request_keeps_the_browser_session(
+        self,
+        processes: ProcessManager,
+        timeout,
+        wg_c_ed25519_pubkey,
+        otp_key_base32,
+        otp_key_base64,
+    ):
+        node_a = processes.start_wg()
+        wait_port(node_a.http_port, recv=False)
+        node_b = processes.start_wg(share_with=node_a)
+        wait_port(node_b.http_port, recv=False)
+        url_b = f"https://localhost:{node_b.http_port}"
+
+        recording_id, _ = in_progress_recording(
+            processes, node_a, wg_c_ed25519_pubkey, timeout
+        )
+
+        # MFA enforcement makes a node record a passed check in the browser
+        # session. A request that B forwards to A has no session cookie
+        with admin_client(url_b) as api:
+            admin = next(u for u in api.get_users() if u.username == "admin")
+            api.create_otp_credential(
+                admin.id,
+                sdk.NewOtpCredential(secret_key=list(b64decode(otp_key_base64))),
+            )
+            api.update_parameters(
+                sdk.ParameterUpdate(mfa_enforcement=sdk.MfaEnforcement.ENROLL)
+            )
+
+        session = requests.Session()
+        session.verify = False
+        session.post(
+            f"{url_b}/@warpgate/api/auth/login",
+            json={"username": "admin", "password": "123"},
+        )
+        response = session.post(
+            f"{url_b}/@warpgate/api/auth/otp",
+            json={"otp": pyotp.TOTP(otp_key_base32).now()},
+        )
+        assert response.status_code // 100 == 2, response.text
+
+        def stored_browser_sessions():
+            with open_wg_sqlite_db(node_a.config_path) as db:
+                return db.execute("SELECT COUNT(*) FROM http_sessions").fetchone()[0]
+
+        before = stored_browser_sessions()
+        response = session.get(
+            f"{url_b}/@warpgate/admin/api/recordings/{recording_id}/data",
+            timeout=timeout,
+        )
+        assert response.status_code == 200, response.text
+        assert "Set-Cookie" not in response.headers
+        assert stored_browser_sessions() == before, "node A stored a session of its own"
+
+        response = session.get(f"{url_b}/@warpgate/admin/api/sessions")
+        assert response.status_code == 200, "the forwarded request logged the user out"

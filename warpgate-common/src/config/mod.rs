@@ -1,5 +1,6 @@
 mod defaults;
 mod specific_target;
+mod sso;
 mod target;
 mod warnings;
 
@@ -11,18 +12,18 @@ use defaults::{
     _default_audit_retention, _default_cookie_max_age, _default_database_url, _default_false,
     _default_http_listen, _default_kubernetes_listen, _default_mysql_advertised_version,
     _default_mysql_listen, _default_postgres_listen, _default_rdp_listen, _default_recordings_path,
-    _default_retention, _default_session_max_age, _default_ssh_inactivity_timeout,
-    _default_ssh_listen, _default_ssh_target_handshake_timeout, _default_vnc_listen,
+    _default_retention, _default_session_max_age, _default_socks_listen, _default_ssh_listen,
+    _default_vnc_listen,
 };
 use poem::http::uri::Authority;
 use poem_openapi::{Object, Union};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use specific_target::*;
+pub use sso::*;
 pub use target::*;
 use uuid::Uuid;
 pub use warnings::{clear_config_warnings, emit_config_warning, emit_runtime_warning, warnings};
-use warpgate_sso::SsoProviderConfig;
 use warpgate_tls::IntoTlsCertificateRelativePaths;
 
 use crate::auth::CredentialKind;
@@ -70,9 +71,12 @@ pub struct UserTotpCredential {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Object)]
 pub struct UserSsoCredential {
-    pub provider: Option<String>,
-    pub email: Option<String>,
-    /// The IdP's `sub` claim, matched when the provider has `match_by: subject`
+    pub provider_id: Uuid,
+    /// A value of `bootstrap_claim` that identifies the user before the first login
+    pub bootstrap_value: Option<String>,
+    /// The claim that `bootstrap_value` is a value of
+    pub bootstrap_claim: Option<String>,
+    /// The IdP's `sub` claim. `None` until the first login
     pub subject: Option<String>,
 }
 
@@ -128,7 +132,7 @@ where
     }))
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone, Object, Default, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, Default, JsonSchema)]
 pub struct UserRequireCredentialsPolicy {
     #[serde(
         default,
@@ -172,6 +176,12 @@ pub struct UserRequireCredentialsPolicy {
         deserialize_with = "deserialize_credential_policy_entry"
     )]
     pub rdp: Option<Vec<Vec<CredentialKind>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "credential_entry_is_unset",
+        deserialize_with = "deserialize_credential_policy_entry"
+    )]
+    pub socks: Option<Vec<Vec<CredentialKind>>>,
 }
 
 impl UserRequireCredentialsPolicy {
@@ -308,6 +318,8 @@ pub struct AdminRole {
     pub ssh_keys_create: bool,
     pub ssh_keys_edit: bool,
     pub ssh_keys_delete: bool,
+
+    pub sso_providers_manage: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema, strum::EnumIter)]
@@ -336,6 +348,7 @@ pub enum AdminPermission {
     SshKeysCreate,
     SshKeysEdit,
     SshKeysDelete,
+    SsoProvidersManage,
 }
 
 impl AdminRole {
@@ -364,6 +377,7 @@ impl AdminRole {
             AdminPermission::SshKeysCreate => self.ssh_keys_create,
             AdminPermission::SshKeysEdit => self.ssh_keys_edit,
             AdminPermission::SshKeysDelete => self.ssh_keys_delete,
+            AdminPermission::SsoProvidersManage => self.sso_providers_manage,
         }
     }
 }
@@ -466,6 +480,7 @@ mod admin_permission_set_tests {
             ssh_keys_create: false,
             ssh_keys_edit: false,
             ssh_keys_delete: false,
+            sso_providers_manage: false,
         }
     }
 
@@ -563,25 +578,37 @@ pub struct SshConfig {
     /// Only seeds the `ssh_host_key_verification` parameter when the database
     /// row is first created; the admin UI owns the setting afterwards.
     #[serde(default)]
-    pub host_key_verification: SshHostKeyVerificationMode,
+    pub host_key_verification: Option<SshHostKeyVerificationMode>,
 
-    #[serde(default = "_default_ssh_inactivity_timeout", with = "humantime_serde")]
-    #[schemars(with = "String")]
-    pub inactivity_timeout: Duration,
+    /// Deprecated: the `ssh_inactivity_timeout_seconds` parameter replaces
+    /// it. Only seeds the parameter during the upgrade that adds it.
+    #[serde(
+        default,
+        with = "humantime_serde",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>", extend("deprecated" = true))]
+    pub inactivity_timeout: Option<Duration>,
 
-    #[serde(default, with = "humantime_serde")]
-    #[schemars(with = "Option<String>")]
+    /// Deprecated: the `ssh_keepalive_interval_seconds` parameter replaces
+    /// it. Only seeds the parameter during the upgrade that adds it.
+    #[serde(
+        default,
+        with = "humantime_serde",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>", extend("deprecated" = true))]
     pub keepalive_interval: Option<Duration>,
 
-    /// Deadline for a target to accept the connection and complete key exchange.
-    /// Covers the TCP connect (or the direct-tcpip hop through a jump host) and the
-    /// SSH handshake, but not authentication. Set to `0s` to wait forever.
+    /// Deprecated: the `ssh_target_handshake_timeout_seconds` parameter
+    /// replaces it. Only seeds the parameter during the upgrade that adds it.
     #[serde(
-        default = "_default_ssh_target_handshake_timeout",
-        with = "humantime_serde"
+        default,
+        with = "humantime_serde",
+        skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "String")]
-    pub target_handshake_timeout: Duration,
+    #[schemars(with = "Option<String>", extend("deprecated" = true))]
+    pub target_handshake_timeout: Option<Duration>,
 }
 
 impl Default for SshConfig {
@@ -594,9 +621,9 @@ impl Default for SshConfig {
             host_key_verification: <_>::default(),
             external_port: None,
             external_host: None,
-            inactivity_timeout: _default_ssh_inactivity_timeout(),
+            inactivity_timeout: None,
             keepalive_interval: None,
-            target_handshake_timeout: _default_ssh_target_handshake_timeout(),
+            target_handshake_timeout: None,
         }
     }
 }
@@ -927,6 +954,52 @@ impl VncConfig {
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
+pub struct SocksConfig {
+    #[serde(default = "_default_false")]
+    pub enable: bool,
+
+    #[serde(default = "_default_socks_listen")]
+    pub listen: ListenEndpoint,
+
+    /// Accept HAProxy PROXY protocol v1/v2 headers from the listener's peer.
+    #[serde(default)]
+    pub proxy_protocol: bool,
+
+    #[serde(default)]
+    pub external_port: Option<u16>,
+
+    #[serde(default)]
+    pub external_host: Option<String>,
+
+    /// Required to listen on anything except a loopback address
+    #[serde(default = "_default_false")]
+    pub allow_cleartext: bool,
+}
+
+impl Default for SocksConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            listen: _default_socks_listen(),
+            proxy_protocol: false,
+            external_port: None,
+            external_host: None,
+            allow_cleartext: false,
+        }
+    }
+}
+
+impl SocksConfig {
+    pub fn external_port(&self) -> u16 {
+        self.external_port.unwrap_or_else(|| self.listen.port())
+    }
+
+    pub const fn available(&self) -> bool {
+        self.enable && (self.allow_cleartext || self.listen.address().ip().is_loopback())
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 pub struct RdpConfig {
     #[serde(default = "_default_false")]
     pub enable: bool,
@@ -1023,7 +1096,8 @@ impl Default for LogConfig {
 
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 pub struct WarpgateConfigStore {
-    #[serde(default)]
+    /// Imported into the database once on upgrade and ignored afterwards
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sso_providers: Vec<SsoProviderConfig>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1062,6 +1136,9 @@ pub struct WarpgateConfigStore {
     pub rdp: RdpConfig,
 
     #[serde(default)]
+    pub socks: SocksConfig,
+
+    #[serde(default)]
     pub log: LogConfig,
 }
 
@@ -1078,6 +1155,7 @@ impl Default for WarpgateConfigStore {
             mysql: <_>::default(),
             postgres: <_>::default(),
             vnc: <_>::default(),
+            socks: <_>::default(),
             rdp: <_>::default(),
             log: <_>::default(),
         }
@@ -1114,6 +1192,14 @@ impl WarpgateConfig {
     }
 
     pub fn validate(&self) {
+        let socks = &self.store.socks;
+        if socks.enable && !socks.available() {
+            emit_config_warning(format!(
+                "The SOCKS listener is off: SOCKS is not encrypted, and `socks.listen` is set to the non-loopback address `{}`. Set `socks.allow_cleartext: true` to listen there.",
+                socks.listen.address()
+            ));
+        }
+
         let Some(ext) = self.store.external_host.as_deref() else {
             return;
         };
@@ -1136,6 +1222,28 @@ mod tests {
         CredentialKind, Secret, UserAuthCredential, UserPasswordCredential,
         UserPublicKeyCredential, UserRequireCredentialsPolicy, WarpgateConfig, WarpgateConfigStore,
     };
+
+    #[test]
+    fn socks_needs_allow_cleartext_off_loopback() {
+        let listens = |socks: serde_json::Value| {
+            let store: WarpgateConfigStore =
+                serde_json::from_value(serde_json::json!({ "socks": socks })).unwrap();
+            store.socks.available()
+        };
+        let json = |text: &str| serde_json::from_str(text).unwrap();
+        assert!(!listens(json("{}")));
+        assert!(listens(json(r#"{"enable": true}"#)));
+        assert!(listens(json(r#"{"enable": true, "listen": "[::1]:1080"}"#)));
+        assert!(!listens(json(
+            r#"{"enable": true, "listen": "0.0.0.0:1080"}"#
+        )));
+        assert!(listens(json(
+            r#"{"enable": true, "listen": "0.0.0.0:1080", "allow_cleartext": true}"#
+        )));
+        assert!(!listens(json(
+            r#"{"enable": false, "listen": "0.0.0.0:1080", "allow_cleartext": true}"#
+        )));
+    }
 
     #[test]
     fn default_config_store_omits_recordings() {

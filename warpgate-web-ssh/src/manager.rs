@@ -11,7 +11,8 @@ use warpgate_db_entities::Parameters;
 use warpgate_db_entities::Parameters::SshHostKeyVerificationMode;
 use warpgate_db_entities::Target::TargetKind;
 use warpgate_protocol_ssh::{
-    RCEvent, RCState, RemoteClient, RemoteClientHandles, SshClientError, resolve_approved_ssh_chain,
+    RCEvent, RCState, RemoteClientHandles, SshClientError, SshTargetClient,
+    resolve_approved_ssh_chain,
 };
 use warpgate_web_clients_common::{
     ClientManager, LiveSessionPhase, register_provisional_web_client_session,
@@ -64,7 +65,7 @@ impl WebSshClientManager {
             event_rx,
             command_tx,
             abort_tx,
-        } = RemoteClient::create(session_id, services.clone())?;
+        } = SshTargetClient::create(session_id, services.clone())?;
 
         let session = Arc::new(WebSshSession::new(
             session_id,
@@ -100,7 +101,7 @@ impl WebSshClientManager {
             .instrument(info_span!("WebSSH", session=%session_id)),
         );
 
-        debug!(session=%session_id, user=%username, target=%target_name, "Web-SSH session created");
+        debug!(session=%session_id, user=%username, target_name=%target_name, "Web-SSH session created");
 
         Ok(session_id)
     }

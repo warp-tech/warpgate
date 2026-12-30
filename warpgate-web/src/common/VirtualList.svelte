@@ -1,6 +1,7 @@
 <script lang="ts" generics="T">
     import { createWindowVirtualizer } from '@tanstack/svelte-virtual'
     import { type Snippet, untrack } from 'svelte'
+    import { fromAction } from 'svelte/attachments'
 
     interface Props {
         items: T[]
@@ -57,11 +58,11 @@
 >
     {@render before?.()}
     {#each rows as _row (_row.key)}
-        {@const _item = items[_row.index]}
+        {const _item = $derived(items[_row.index])}
         <!-- The row count trails the items by one render, so the tail can
         point past the end. -->
         {#if _item !== undefined}
-            <div data-index={_row.index} use:measureRow>
+            <div data-index={_row.index} {@attach fromAction(measureRow)}>
                 {@render row(_item)}
             </div>
         {/if}

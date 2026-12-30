@@ -32,6 +32,7 @@ pub struct PortsInfo {
     kubernetes: Option<u16>,
     vnc: Option<u16>,
     rdp: Option<u16>,
+    socks: Option<u16>,
 }
 
 #[derive(Serialize, Object)]
@@ -43,6 +44,7 @@ pub struct ExternalHostsInfo {
     kubernetes: Option<String>,
     vnc: Option<String>,
     rdp: Option<String>,
+    socks: Option<String>,
 }
 
 #[derive(Serialize, Object, Debug)]
@@ -91,6 +93,8 @@ pub struct AdminPermissions {
     ssh_keys_create: bool,
     ssh_keys_edit: bool,
     ssh_keys_delete: bool,
+
+    sso_providers_manage: bool,
 }
 
 impl From<AdminPermissionSet> for AdminPermissions {
@@ -119,6 +123,7 @@ impl From<AdminPermissionSet> for AdminPermissions {
             ssh_keys_create: set.contains(AdminPermission::SshKeysCreate),
             ssh_keys_edit: set.contains(AdminPermission::SshKeysEdit),
             ssh_keys_delete: set.contains(AdminPermission::SshKeysDelete),
+            sso_providers_manage: set.contains(AdminPermission::SsoProvidersManage),
         }
     }
 }
@@ -166,6 +171,8 @@ pub struct Info {
     show_session_menu: bool,
     logo_etag: Option<String>,
     config_warnings: Option<Vec<String>>,
+    /// For admins
+    ssh_inactivity_timeout_seconds: Option<i32>,
     /// For admins, while a GitOps source is configured or files are pushed
     /// through the API
     gitops_sync: Option<GitopsSyncInfo>,
@@ -206,18 +213,15 @@ impl Api {
         let parameters = ctx.parameters().await?;
 
         let setup_state = {
-            let (users, targets) = {
-                let p = &ctx.services().config_provider;
-                let users = p.list_users().await?;
-                let targets = p.list_targets().await?;
-                (users, targets)
-            };
             let user_is_admin = if let Some(ctx) = &auth_ctx {
                 is_user_admin(ctx).await?
             } else {
                 false
             };
             if user_is_admin {
+                let p = &ctx.services().config_provider;
+                let users = p.list_users().await?;
+                let targets = p.list_targets().await?;
                 let state = SetupState {
                     has_targets: !targets.is_empty(),
                     has_users: users.len() > 1,
@@ -304,6 +308,12 @@ impl Api {
                     .external_host
                     .clone()
                     .or_else(|| fallback_host.clone()),
+                socks: config
+                    .store
+                    .socks
+                    .external_host
+                    .clone()
+                    .or_else(|| fallback_host.clone()),
             })
         } else {
             None
@@ -333,6 +343,9 @@ impl Api {
         };
 
         let can_edit_config = admin_permissions.as_ref().is_some_and(|p| p.config_edit);
+        let ssh_inactivity_timeout_seconds = admin_permissions
+            .is_some()
+            .then_some(parameters.ssh_inactivity_timeout_seconds);
 
         let should_prompt_analytics = {
             let instance_older_than_a_week = time::OffsetDateTime::now_utc()
@@ -360,7 +373,7 @@ impl Api {
             authorized_via_sso_with_single_logout: session
                 .get_sso_login_state()
                 .is_some_and(|state| state.supports_single_logout),
-            local_logout_disabled: local_logout_disabled(session, &config),
+            local_logout_disabled: local_logout_disabled(session, &ctx.services().db).await?,
             external_hosts: protocol_external_hosts,
             ports: if auth_ctx.is_some() {
                 PortsInfo {
@@ -395,6 +408,11 @@ impl Api {
                     } else {
                         None
                     },
+                    socks: config
+                        .store
+                        .socks
+                        .available()
+                        .then(|| config.store.socks.external_port()),
                 }
             } else {
                 PortsInfo {
@@ -405,6 +423,7 @@ impl Api {
                     kubernetes: None,
                     vnc: None,
                     rdp: None,
+                    socks: None,
                 }
             },
             control_plane_host: config
@@ -435,6 +454,7 @@ impl Api {
             logo_etag: parameters.logo_etag(),
             show_session_menu: parameters.show_session_menu,
             config_warnings: can_edit_config.then(warnings),
+            ssh_inactivity_timeout_seconds,
             gitops_sync,
         })))
     }

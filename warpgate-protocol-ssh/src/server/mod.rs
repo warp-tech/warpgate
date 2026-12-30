@@ -6,7 +6,6 @@ mod exec_recording;
 mod russh_handler;
 mod service_output;
 mod session;
-mod session_handle;
 mod target_menu;
 mod target_phase;
 use std::borrow::Cow;
@@ -28,12 +27,11 @@ use tokio_util::task::AbortOnDropHandle;
 use tracing::*;
 use warpgate_common::helpers::net::{PreAuth, accept_loop};
 use warpgate_common::{ListenEndpoint, Protocol};
-use warpgate_core::{Services, State, UserSessionStateInit};
+use warpgate_core::{AbortSessionHandle, Services, State, UserSessionStateInit};
 use warpgate_db_entities::Parameters;
 
 use crate::keys::load_host_keys;
 use crate::post_quantum_only_algorithms;
-use crate::server::session_handle::SSHSessionHandle;
 
 const CLASSICAL_HOST_KEY_ALGORITHMS: &[Algorithm] = &[
     Algorithm::Ed25519,
@@ -119,7 +117,7 @@ async fn _handle_connection(
     remote_address: SocketAddr,
     pre_auth: PreAuth,
 ) -> Result<()> {
-    let (session_handle, session_handle_rx) = SSHSessionHandle::new();
+    let (session_handle, session_handle_rx) = AbortSessionHandle::new();
 
     let (server_handle, wrapped_stream) = State::register_user_session_with_stream(
         &services.state,
@@ -146,37 +144,32 @@ async fn _handle_connection(
 
     let handler = ServerHandler { event_tx, banner };
 
-    let russh_config = {
-        let config = services.config.lock().await;
-
-        russh::server::Config {
-            auth_rejection_time: Duration::from_secs(1),
-            auth_rejection_time_initial: Some(Duration::from_secs(0)),
-            inactivity_timeout: Some(
-                config.store.ssh.inactivity_timeout
-                // There is no traffic during admin approval hold that would
-                // reset the inactivity timer, so the timeout needs to be at least that long
-                + services.admin_approval_timeout().await?
-                // Extra time for the "closing due to inactivity" message to be sent
-                + Duration::from_secs(10),
-            ),
-            keepalive_interval: config.store.ssh.keepalive_interval,
-            methods: get_allowed_auth_methods(&services).await?,
-            keys: russh_config_init.keys.clone(),
-            event_buffer_size: 100,
-            nodelay: true,
-            preferred: Preferred {
-                key: host_key_algorithms(parameters.ssh_post_quantum_host_key_enabled),
-                ..algorithms_for_clients(
-                    services
-                        .post_quantum_policy()
-                        .await?
-                        .clients
-                        .contains(Protocol::Ssh),
-                )
-            },
-            ..<_>::default()
-        }
+    let mut russh_config = russh::server::Config::default();
+    russh_config.auth_rejection_time = Duration::from_secs(1);
+    russh_config.auth_rejection_time_initial = Some(Duration::from_secs(0));
+    russh_config.inactivity_timeout = Some(
+        parameters.ssh_inactivity_timeout()
+            // There is no traffic during admin approval hold that would
+            // reset the inactivity timer, so the timeout needs to be at least that long
+            + services.admin_approval_timeout().await?
+            // Extra time for the "closing due to inactivity" message to be sent
+            + Duration::from_secs(10),
+    );
+    russh_config.keepalive_interval = parameters.ssh_keepalive_interval();
+    let allowed_methods = get_allowed_auth_methods(&parameters);
+    russh_config.methods = allowed_methods.clone();
+    russh_config.keys = russh_config_init.keys.clone();
+    russh_config.event_buffer_size = 100;
+    russh_config.nodelay = true;
+    russh_config.preferred = Preferred {
+        key: host_key_algorithms(parameters.ssh_post_quantum_host_key_enabled),
+        ..algorithms_for_clients(
+            services
+                .post_quantum_policy()
+                .await?
+                .clients
+                .contains(Protocol::Ssh),
+        )
     };
 
     let russh_config = Arc::new(russh_config);
@@ -197,6 +190,8 @@ async fn _handle_connection(
         event_rx,
         protocol_task,
         pre_auth,
+        parameters.ssh_inactivity_timeout(),
+        allowed_methods,
     )
     .await
     {
@@ -242,12 +237,7 @@ where
     ret
 }
 
-pub async fn get_allowed_auth_methods(services: &Services) -> Result<MethodSet> {
-    let parameters = {
-        let db = &services.db;
-        Parameters::Entity::get(db).await?
-    };
-
+pub fn get_allowed_auth_methods(parameters: &Parameters::Model) -> MethodSet {
     let mut methods_vec: Vec<MethodKind> = Vec::new();
     if parameters.ssh_client_auth_publickey {
         methods_vec.push(MethodKind::PublicKey);
@@ -270,7 +260,7 @@ pub async fn get_allowed_auth_methods(services: &Services) -> Result<MethodSet> 
         ];
     }
 
-    Ok(MethodSet::from(&methods_vec[..]))
+    MethodSet::from(&methods_vec[..])
 }
 
 #[cfg(test)]
@@ -309,15 +299,13 @@ mod tests {
     async fn handshake(server: Preferred, client: Preferred) -> Result<Algorithm, russh::Error> {
         let keys = [SshHostKeyKind::Ed25519, SshHostKeyKind::MlDsa44Ed25519]
             .map(|kind| decode_secret_key(&kind.generate_openssh().unwrap(), None).unwrap());
-        let server = Arc::new(russh::server::Config {
-            keys: keys.into(),
-            preferred: server,
-            ..<_>::default()
-        });
-        let client = Arc::new(russh::client::Config {
-            preferred: client,
-            ..<_>::default()
-        });
+        let mut server_config = russh::server::Config::default();
+        server_config.keys = keys.into();
+        server_config.preferred = server;
+        let server = Arc::new(server_config);
+        let mut client_config = russh::client::Config::default();
+        client_config.preferred = client;
+        let client = Arc::new(client_config);
 
         let (client_stream, server_stream) = tokio::io::duplex(65536);
         tokio::spawn(async move {

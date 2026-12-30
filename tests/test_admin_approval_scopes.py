@@ -273,4 +273,4 @@ class Test:
                 (entry.values or {}).get("_type")
                 for entry in api.get_logs(sdk.GetLogsRequest(limit=500))
             }
-        assert "SessionApprovalTimedOut1" in events
+        assert "SessionApprovalTimedOut2" in events

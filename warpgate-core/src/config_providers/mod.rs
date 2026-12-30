@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::ops::Deref;
 
@@ -7,10 +7,10 @@ use warpgate_common::{TargetId, UserId};
 mod db;
 mod sso_user;
 
-pub use db::DatabaseConfigProvider;
+pub use db::{DatabaseConfigProvider, role_key};
 use enum_dispatch::enum_dispatch;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
-pub use sso_user::resolve_and_map_sso_user;
+pub use sso_user::{SsoRolePreview, preview_sso_roles, resolve_and_map_sso_user};
 use time::OffsetDateTime;
 use tracing::warn;
 use uuid::Uuid;
@@ -20,11 +20,10 @@ use warpgate_common::auth::{
 };
 use warpgate_common::helpers::hash::hash_secret;
 use warpgate_common::{
-    FromTargetOptions, PostQuantumPolicy, Protocol, Secret, SpecificTarget, Target, TargetOptions,
-    TargetOptionsVariant, User, WarpgateError,
+    FromTargetOptions, PostQuantumPolicy, Protocol, Secret, SpecificTarget, SsoProviderConfig,
+    Target, TargetKind, TargetOptions, User, WarpgateError,
 };
 use warpgate_db_entities as e;
-use warpgate_sso::SsoProviderConfig;
 
 use crate::login_protection::LoginProtectionService;
 
@@ -37,6 +36,9 @@ pub enum ConfigProviderEnum {
 #[allow(async_fn_in_trait)]
 pub trait ConfigProvider {
     async fn list_users(&self) -> Result<Vec<User>, WarpgateError>;
+
+    /// Usernames match case-insensitively
+    async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, WarpgateError>;
 
     async fn list_targets(&self) -> Result<Vec<Target>, WarpgateError>;
 
@@ -67,11 +69,14 @@ pub trait ConfigProvider {
         sso_config: SsoProviderConfig,
     ) -> Result<Option<String>, WarpgateError>;
 
+    /// Grants the user the roles in `granted` and revokes the other roles in
+    /// `managed_role_names` (all roles when `None`). Each granted role is
+    /// recorded with the provider's groups that map to it
     async fn apply_sso_role_mappings(
         &self,
         username: &str,
         managed_role_names: Option<Vec<String>>,
-        active_role_names: Vec<String>,
+        granted: HashMap<String, BTreeSet<String>>,
     ) -> Result<(), WarpgateError>;
 
     /// Similar to `apply_sso_role_mappings` but operates on *admin* roles.
@@ -209,8 +214,9 @@ impl TargetAuthorization {
         }
     }
 
-    pub fn narrow<O: TargetOptionsVariant>(self) -> Result<TargetAuthorization<O>, WarpgateError> {
-        if O::PROTOCOL != self.protocol {
+    /// Fails for a target that the authorizing protocol does not serve
+    pub fn narrow<O: FromTargetOptions>(self) -> Result<TargetAuthorization<O>, WarpgateError> {
+        if !self.protocol.serves(TargetKind::from(&self.target.options)) {
             return Err(WarpgateError::InvalidTarget);
         }
         Ok(TargetAuthorization {
@@ -255,7 +261,7 @@ impl<O> TargetAuthorization<O> {
 impl ApprovedTarget {
     /// Narrows the capability to one protocol's options variant. The admission
     /// is unchanged — only the type gets more precise.
-    pub fn narrow<O: TargetOptionsVariant>(self) -> Result<ApprovedTarget<O>, WarpgateError> {
+    pub fn narrow<O: FromTargetOptions>(self) -> Result<ApprovedTarget<O>, WarpgateError> {
         Ok(ApprovedTarget(self.0.narrow()?))
     }
 }
@@ -445,12 +451,11 @@ pub async fn validate_ticket(
 
         let target = connectable_target(ticket_target, policy)?;
 
-        if target.options.protocol() != protocol {
+        let kind = TargetKind::from(&target.options);
+        if !protocol.serves(kind) {
             warn!(
-                "Ticket {} is for a {:?} target, presented over {:?}",
+                "Ticket {} is for a {kind:?} target, presented over {protocol:?}",
                 &ticket.id,
-                target.options.protocol(),
-                protocol
             );
             return Ok(None);
         }
@@ -486,7 +491,9 @@ pub async fn validate_ticket(
 mod tests {
     use tokio::sync::broadcast;
     use warpgate_common::auth::CredentialPolicyResponse;
-    use warpgate_common::{TargetHTTPOptions, TargetSSHOptions, Tls, UserSessionId};
+    use warpgate_common::{
+        TargetHTTPOptions, TargetSSHOptions, TargetTcpOptions, Tls, UserSessionId,
+    };
 
     use super::*;
 
@@ -532,6 +539,36 @@ mod tests {
         let wrong_protocol = TargetAuthorization::new(user, http_target(), Protocol::Ssh, None)
             .narrow::<TargetHTTPOptions>();
         assert!(wrong_protocol.is_err());
+    }
+
+    #[test]
+    fn a_tcp_target_narrows_over_ssh_and_socks_only() {
+        let user = AuthStateUserInfo {
+            id: UserId(Uuid::new_v4()),
+            username: "alice".into(),
+        };
+        let tcp_target = || Target {
+            options: TargetOptions::Tcp(TargetTcpOptions {
+                host: "db".into(),
+                port: 5432,
+                inactivity_timeout_seconds: None,
+            }),
+            ..http_target()
+        };
+
+        for protocol in Protocol::all() {
+            let narrowed = TargetAuthorization::new(user.clone(), tcp_target(), protocol, None)
+                .narrow::<TargetTcpOptions>();
+            assert_eq!(
+                narrowed.is_ok(),
+                matches!(protocol, Protocol::Ssh | Protocol::Socks),
+                "{protocol}"
+            );
+        }
+
+        let other_kind = TargetAuthorization::new(user, http_target(), Protocol::Socks, None)
+            .narrow::<TargetTcpOptions>();
+        assert!(other_kind.is_err());
     }
 
     /// A migrated database holding one user, one HTTP target and one ticket for
@@ -795,6 +832,7 @@ mod tests {
             granted_at: Set(None),
             expires_at: Set(None),
             revoked_at: Set(None),
+            sso_groups: Set(None),
         })
         .exec(&db)
         .await

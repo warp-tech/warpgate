@@ -53,9 +53,9 @@ enum ChannelWriteOperation {
 /// flushing by hand, and runs the writes in the background so a stalled client
 /// window never parks the session event loop.
 ///
-/// The queue is unbounded because enqueueing must not block; what bounds it is
-/// [`OUTBOUND_DATA_SLOTS`] on the one operation with unbounded rate. The rest
-/// are one per client request or per channel.
+/// The queue is unbounded because enqueueing must not block. A write with an
+/// unbounded rate holds a slot, and [`OUTBOUND_DATA_SLOTS`] bounds the target
+/// output among them. The rest are one per client request or per channel.
 ///
 /// A write is dropped while there is no client to send it to: before the
 /// client has authenticated and after [`ClientLink::close`]
@@ -140,10 +140,9 @@ impl ClientLink {
             .map_err(|_| anyhow!("Client write queue has stopped"))
     }
 
-    /// `slot` is the budget claimed for target output. Warpgate's own output
-    /// (service messages, the target menu) passes `None`: it is emitted per
-    /// user interaction, not per target byte, so it needs no budget and must
-    /// never wait for one.
+    /// `slot` is the budget claimed for the write. Output that Warpgate emits
+    /// per user interaction (service messages, the target menu) passes `None`:
+    /// it needs no budget and must never wait for one.
     pub fn write<D: Into<Vec<u8>>>(
         &self,
         channel: ChannelId,

@@ -52,6 +52,13 @@
     } from './lib/store'
     import { openWebDesktopSession, openWebSshSession } from './lib/webSessions'
 
+    interface Props {
+        // Called right before this tab leaves for a target
+        onnavigation?: () => void
+    }
+
+    let { onnavigation }: Props = $props()
+
     let instructionsTarget: TargetSnapshot | undefined = $state()
     // The target an in-browser session is being opened for. Opening one can
     // take as long as an administrator takes to approve it, and until then
@@ -204,6 +211,7 @@
         if (get(openTargetsInNewTab)) {
             window.open(url, '_blank')
         } else {
+            onnavigation?.()
             location.href = url
         }
     }
@@ -243,7 +251,7 @@
 {/snippet}
 
 {#snippet actionCell(target: TargetSnapshot)}
-    {const kind = defaultTargetAction(target).kind}
+    {const kind = $derived(defaultTargetAction(target).kind)}
     <div class="d-flex align-items-center gap-1">
         {#if kind === 'instructions'}
             <Fa icon={faClipboard} fw />
@@ -415,7 +423,7 @@
         <CollapsibleGroupHeader {group} {state} />
     {/snippet}
     {#snippet item(target, cells)}
-        {@const url = urlForTarget(target)}
+        {const url = $derived(urlForTarget(target))}
         <a
             class="list-group-item list-group-item-action target-item gap-3"
             href={url}
@@ -470,7 +478,7 @@
     </ModalBody>
     <ModalFooter>
         {#if instructionsTarget?.kind === TargetKind.Ssh && webClientsEnabled}
-            {@const sshTarget = instructionsTarget}
+            {const sshTarget = $derived(instructionsTarget)}
             <Button
                 color="primary"
                 class="d-flex align-items-center justify-content-center gap-2 modal-button"
@@ -487,7 +495,7 @@
             color="secondary"
             class="modal-button"
             block
-            on:click={() => {
+            onclick={() => {
                 instructionsTarget = undefined
             }}
         >

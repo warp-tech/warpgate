@@ -1,8 +1,6 @@
 //! Handlers for what the target sends: connection state, channel output and
 //! channel opens, and its answers to the client's channel opens
 
-use std::net::Ipv4Addr;
-use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -217,7 +215,7 @@ impl ServerSession {
                         debug!(%channel, ?error, "Target closed a channel already gone from the registry");
                     }
                 }
-                self.channels.close(channel);
+                self.remove_channel(channel);
             }
             RCEvent::Eof(channel) => {
                 let held = self
@@ -264,7 +262,6 @@ impl ServerSession {
             }
             RCEvent::ForwardedTcpIp(id, params) => {
                 if let Some(session) = self.client.handle() {
-                    #[allow(clippy::unwrap_used)]
                     let recording = (
                         TrafficRecorderKey::Tcp(
                             params.originator_address.clone(),
@@ -274,12 +271,10 @@ impl ServerSession {
                             host: params.originator_address.clone(),
                             port: params.originator_port as u16,
                         },
-                        TrafficConnectionParams::Tcp {
-                            dst_addr: Ipv4Addr::from_str("2.2.2.2").unwrap(),
-                            dst_port: params.connected_port as u16,
-                            src_addr: Ipv4Addr::from_str("1.1.1.1").unwrap(),
-                            src_port: params.originator_port as u16,
-                        },
+                        TrafficConnectionParams::tcp(
+                            params.originator_port as u16,
+                            params.connected_port as u16,
+                        ),
                     );
                     self.open_forwarded_channel(id, recording, async move {
                         session
@@ -422,7 +417,7 @@ impl ServerSession {
         // its open
         if self.target.is_closed() {
             debug!(channel=%id, "Channel open resolved after the session closed");
-            self.channels.close(id);
+            self.remove_channel(id);
             return Ok(());
         }
 
@@ -449,6 +444,7 @@ impl ServerSession {
                     None => None,
                 };
                 if let Some(deferred) = self.channels.accept_client_open(id, recorder).await {
+                    self.log_connection_opened(id);
                     self.replay_deferred(deferred).await?;
                 } else {
                     debug!(channel=%id, "Open resolved for an already-closed channel");
@@ -462,7 +458,8 @@ impl ServerSession {
             }
             Err(error) => {
                 error!(channel=%id, ?error, "Failed to open a channel to the target");
-                self.channels.close(id);
+                self.log_connection_failed(id, &error);
+                self.remove_channel(id);
             }
         }
         Ok(())

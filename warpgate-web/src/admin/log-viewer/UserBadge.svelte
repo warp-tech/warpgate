@@ -4,8 +4,7 @@
     import { adminPermissions } from 'admin/lib/store'
     import Fa from 'svelte-fa'
 
-    export let id: string | undefined
-    export let name: string
+    let { id, name }: { id: string | undefined; name: string } = $props()
 </script>
 
 <Badge

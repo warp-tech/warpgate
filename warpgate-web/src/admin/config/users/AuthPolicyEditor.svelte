@@ -45,6 +45,7 @@
         { id: 'kubernetes', name: 'Kubernetes' },
         { id: 'vnc', name: 'VNC' },
         { id: 'rdp', name: 'RDP' },
+        { id: 'socks', name: 'SOCKS' },
     ]
 
     const possibleCredentialsByProtocol = $derived(
@@ -80,6 +81,7 @@
         ]),
         http: new Map(),
         mysql: new Map(),
+        socks: new Map(),
         ssh: new Map(),
         vnc: new Map([
             [
@@ -357,8 +359,8 @@
 
 <div class="list-group list-group-flush mb-3">
     {#each protocols as protocol (protocol.id)}
-        {@const combos = getCombinations(protocol.id)}
-        {@const tips = activeTipsFor(protocol)}
+        {const combos = $derived(getCombinations(protocol.id))}
+        {const tips = $derived(activeTipsFor(protocol))}
         <div class="list-group-item">
             <div class="d-flex align-items-center">
                 <strong>{protocol.name}</strong>
@@ -370,7 +372,7 @@
                         class="mb-0 ms-auto"
                         label="Any credential"
                         checked={!combos}
-                        on:change={() => toggleAny(protocol)}
+                        onchange={() => toggleAny(protocol)}
                     />
                 {:else}
                     <span class="text-muted ms-auto">
@@ -378,7 +380,6 @@
                     </span>
                 {/if}
             </div>
-
             {#if combos}
                 <div class="mt-2 mb-2 d-flex flex-column gap-2">
                     {#each combos as combo, comboIndex (comboIndex)}
@@ -406,15 +407,19 @@
                             </span>
 
                             {#each combo as kind, factorIndex (`${comboIndex}-${factorIndex}-${kind}`)}
-                                {@const mandatory =
+                                {const mandatory = $derived(
                                     requiresPassword(protocol.id) &&
-                                    kind === CredentialKind.Password}
-                                {@const missingCredential =
-                                    availableKinds && !availableKinds.has(kind)}
-                                {@const unsupported = !possibleCredentials(
-                                    protocol.id,
-                                ).has(kind)}
-                                {@const factorId = `factor-${protocol.id}-${comboIndex}-${factorIndex}`}
+                                        kind === CredentialKind.Password,
+                                )}
+                                {const missingCredential = $derived(
+                                    availableKinds && !availableKinds.has(kind),
+                                )}
+                                {const unsupported = $derived(
+                                    !possibleCredentials(protocol.id).has(kind),
+                                )}
+                                {const factorId = $derived(
+                                    `factor-${protocol.id}-${comboIndex}-${factorIndex}`,
+                                )}
 
                                 {#if factorIndex > 0}
                                     <span
@@ -549,7 +554,7 @@
                                     class="text-danger p-1"
                                     disabled={combos.length <= 1}
                                     title="Delete combination"
-                                    on:click={() =>
+                                    onclick={() =>
                                         removeCombination(
                                             protocol.id,
                                             comboIndex,
@@ -567,7 +572,7 @@
                             outline
                             size="sm"
                             class="d-inline-flex align-items-center gap-1 mt-1"
-                            on:click={() => addCombination(protocol.id)}
+                            onclick={() => addCombination(protocol.id)}
                         >
                             <Fa icon={faPlus} />
                             <span>Add combination</span>

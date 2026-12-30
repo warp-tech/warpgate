@@ -143,10 +143,7 @@ impl Api {
         let Some(user) = (if let Some(user_id) = body.user_id {
             User::Entity::find_by_id(user_id).one(db).await?
         } else if let Some(username) = &body.username {
-            User::Entity::find()
-                .filter(User::Entity::username_eq_ci(username))
-                .one(db)
-                .await?
+            User::Entity::find_by_username(username).one(db).await?
         } else {
             return Ok(CreateTicketResponse::BadRequest(bad_request(
                 "user_id or username is required",
@@ -189,7 +186,7 @@ impl Api {
             ticket_id: ticket.id,
             user_id: user.id,
             username: user.username.clone(),
-            target: target.name.clone(),
+            target_name: target.name.clone(),
             actor_user_id: admin.auth.user_id(),
         }
         .emit();

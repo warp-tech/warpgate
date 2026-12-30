@@ -38,3 +38,7 @@ def admin_client(host, token="token-value"):
     config.verify_ssl = False
     with sdk.ApiClient(config) as api_client:
         yield sdk.DefaultApi(api_client)
+
+
+def sso_provider_id(api, name="test-oidc"):
+    return next(p.id for p in api.get_sso_providers() if p.name == name)

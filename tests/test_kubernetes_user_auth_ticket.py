@@ -164,6 +164,8 @@ def test_impersonation_modes(shared_wg, ticket_setup, echo_server_port):
         (modes.OFF, {}),
         (modes.ALLOWALL, {"impersonate-user": "root", "impersonate-group": "devs"}),
         (modes.WARPGATEUSERNAME, {"impersonate-user": user.username}),
+        # No SSO login granted this user's role. It has no recorded groups
+        (modes.WARPGATEUSERNAMEANDSSOGROUPS, {"impersonate-user": user.username}),
     ]:
         api.update_target(target.id, target_request(target.name, echo_server_port, impersonation=mode))
         response = requests.get(
@@ -178,6 +180,35 @@ def test_impersonation_modes(shared_wg, ticket_setup, echo_server_port):
         assert response.status_code == 200, response.text
         sent = {k.lower(): v for k, v in response.json()["headers"]}
         assert {k: v for k, v in sent.items() if k.startswith("impersonate-")} == expected
+
+
+def test_impersonation_with_roles(shared_wg, ticket_setup, echo_server_port):
+    api, user, target = ticket_setup
+    role, token = role_access_token(shared_wg, api, user, target)
+    # A role without access to this target is forwarded too. The cluster's
+    # RBAC decides what the group may do there
+    elsewhere = api.create_role(sdk.RoleDataRequest(name=f"k8s-other-{uuid4()}"))
+    api.add_user_role(user.id, elsewhere.id)
+    api.update_target(target.id, target_request(
+        target.name, echo_server_port,
+        impersonation=sdk.KubernetesImpersonation.WARPGATEUSERNAMEANDROLES,
+    ))
+    response = requests.get(
+        f"https://localhost:{shared_wg.kubernetes_port}/{target.name}/api",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Impersonate-User": "root",
+            "Impersonate-Group": "system:masters",
+        },
+        verify=False, timeout=10,
+    )
+    assert response.status_code == 200, response.text
+    # The echo server is WSGI, which joins repeated headers with a comma
+    sent = {k.lower(): sorted(v.split(",")) for k, v in response.json()["headers"] if k.lower().startswith("impersonate-")}
+    assert sent == {
+        "impersonate-group": sorted([role.name, elsewhere.name]),
+        "impersonate-user": [user.username],
+    }
 
 
 def test_ticket_revocation_applies_to_cached_session(shared_wg, ticket_setup):
@@ -271,9 +302,15 @@ def test_api_recording_index_locates_each_exchange(shared_wg, ticket_setup):
     with ThreadPoolExecutor(max_workers=8) as pool:
         for response in pool.map(lambda path: request(shared_wg, ticket.secret, path), paths):
             assert response.status_code == 200, response.text
-    (session,) = api.get_sessions(username=user.username).items
+    # A concurrent first request can open a session of its own, which is deleted
+    # once it finds that another request has claimed the ticket
+    def only_session():
+        sessions = api.get_sessions(username=user.username).items
+        return len(sessions) == 1 and sessions
+
+    (session,) = poll(only_session)
     (recording,) = api.get_session_recordings(session.id)
-    url = f"https://localhost:{shared_wg.http_port}/@warpgate/admin/api/recordings/{recording.id}"
+    url =f"https://localhost:{shared_wg.http_port}/@warpgate/admin/api/recordings/{recording.id}"
 
     def get(file, **headers):
         return requests.get(

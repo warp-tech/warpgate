@@ -209,6 +209,7 @@ class WarpgateProcess:
     kubernetes_port: int
     vnc_port: int
     rdp_port: int
+    socks_port: int
     # Everything the gateway wrote, for asserting on its log; unset when the
     # caller redirected its output elsewhere.
     log_path: Optional[Path] = None
@@ -989,8 +990,21 @@ class ProcessManager:
         database_url=None,
         env=None,
         import_host_keys=True,
+        import_sso_from_config=False,
     ) -> WarpgateProcess:
         args = args or ["run", "--enable-admin-token"]
+
+        # SSO providers are stored in the database, and the config section is
+        # only imported on upgrade. Tests describe them in the config's shape.
+        # They are created through the API unless a test asks for the upgrade
+        sso_providers = []
+        if (
+            config_patch
+            and "sso_providers" in config_patch
+            and not import_sso_from_config
+        ):
+            config_patch = dict(config_patch)
+            sso_providers = config_patch.pop("sso_providers")
 
         if share_with:
             import yaml
@@ -1004,6 +1018,7 @@ class ProcessManager:
             kubernetes_port = alloc_port()
             vnc_port = alloc_port()
             rdp_port = alloc_port()
+            socks_port = alloc_port()
 
             config = yaml.safe_load(share_with.config_path.open())
             for section, port in [
@@ -1017,6 +1032,7 @@ class ProcessManager:
             ]:
                 if isinstance(config.get(section), dict):
                     config[section]["listen"] = f"0.0.0.0:{port}"
+            config["socks"]["listen"] = f"127.0.0.1:{socks_port}"
             if config_patch:
                 always_merger.merge(config, config_patch)
             # Same directory as the shared config so relative DB/cert paths resolve.
@@ -1040,6 +1056,7 @@ class ProcessManager:
             kubernetes_port = alloc_port()
             vnc_port = alloc_port()
             rdp_port = alloc_port()
+            socks_port = alloc_port()
 
             data_dir = self.ctx.tmpdir / f"wg-data-{uuid.uuid4()}"
             data_dir.mkdir(parents=True)
@@ -1136,10 +1153,32 @@ class ProcessManager:
                 "certificate": "tls.certificate.pem",
                 "key": "tls.key.pem",
             }
+            # Without `allow_cleartext` the SOCKS listener stays off on a
+            # non-loopback address
+            config["socks"] = {
+                "enable": True,
+                "listen": f"127.0.0.1:{socks_port}",
+            }
             if config_patch:
                 always_merger.merge(config, config_patch)
             with config_path.open("w") as f:
                 yaml.safe_dump(config, f)
+
+            if import_sso_from_config:
+                # Setup already ran every migration. Without the record of the
+                # provider import, the start below is an upgrade from a version
+                # that read the providers from the config
+                import sqlite3
+
+                assert not database_url, "the import rewind only knows SQLite"
+                db = sqlite3.connect(data_dir / "db" / "db.sqlite3")
+                [(version,)] = db.execute(
+                    "SELECT version FROM seaql_migrations WHERE version LIKE '%_sso_providers'"
+                ).fetchall()
+                db.execute("DELETE FROM seaql_migrations WHERE version = ?", (version,))
+                db.execute("DROP TABLE sso_providers")
+                db.commit()
+                db.close()
 
         log_path = None
         if stdout is None and stderr is None:
@@ -1166,8 +1205,34 @@ class ProcessManager:
             kubernetes_port,
             vnc_port,
             rdp_port,
+            socks_port,
         ):
             port_owners[port] = p
+        if sso_providers:
+            wait_port(http_port, for_process=p, recv=False)
+            for provider in sso_providers:
+                # The config file migration does the same to this older shape
+                provider = {**provider, "provider": dict(provider["provider"])}
+                for key in ("role_mappings", "admin_role_mappings"):
+                    mappings = provider["provider"].pop(key, None)
+                    if mappings is not None:
+                        provider[key] = {
+                            group: [roles] if isinstance(roles, str) else roles
+                            for group, roles in mappings.items()
+                        }
+                response = requests.post(
+                    f"https://127.0.0.1:{http_port}/@warpgate/admin/api/sso-providers",
+                    json={
+                        "return_url_domain": "external_host",
+                        "return_url_prefix": "@",
+                        "bootstrap_claim": "email",
+                        **provider,
+                        "skip_verification": True,
+                    },
+                    headers={"X-Warpgate-Token": "token-value"},
+                    verify=False,
+                )
+                assert response.status_code == 201, response.text
         return WarpgateProcess(
             process=p,
             config_path=config_path,
@@ -1178,6 +1243,7 @@ class ProcessManager:
             kubernetes_port=kubernetes_port,
             vnc_port=vnc_port,
             rdp_port=rdp_port,
+            socks_port=socks_port,
             log_path=log_path,
         )
 

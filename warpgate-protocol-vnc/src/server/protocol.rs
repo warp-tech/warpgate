@@ -135,7 +135,7 @@ pub fn pack_bgra(pixel_format: &PixelFormat, bgra: &[u8]) -> Vec<u8> {
 pub enum ClientEvent {
     PixelFormat(PixelFormat),
     Encodings { desktop_size: bool, tight: bool },
-    WantsFrame,
+    WantsFrame { incremental: bool },
     Key { down: bool, keysym: u32 },
     Pointer { x: u16, y: u16, buttons: u8 },
     Clipboard(String),
@@ -343,7 +343,10 @@ where
                 // FramebufferUpdateRequest: incremental + x + y + w + h.
                 let mut rest = [0u8; 9];
                 reader.read_exact(&mut rest).await?;
-                ClientEvent::WantsFrame
+                let [incremental, ..] = rest;
+                ClientEvent::WantsFrame {
+                    incremental: incremental != 0,
+                }
             }
             4 => {
                 // KeyEvent: down-flag(1) + padding(2) + keysym(4).
