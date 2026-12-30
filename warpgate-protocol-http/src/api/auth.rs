@@ -1,3 +1,4 @@
+use std::future::ready;
 use std::sync::Arc;
 
 use anyhow::bail;
@@ -749,12 +750,14 @@ pub fn api_get_web_auth_requests_stream(
     Ok(refresh_notification_stream(
         ws,
         ctx.services().cluster.subscribe(),
-        move |msg| match msg {
-            ClusterNotification::WebAuthRequested {
-                session_id,
-                user_id: requester,
-            } if requester == user_id => Some(session_id.to_string()),
-            _ => None,
+        move |msg| {
+            ready(match msg {
+                ClusterNotification::WebAuthRequested {
+                    session_id,
+                    user_id: requester,
+                } if requester == user_id => Some(session_id.to_string()),
+                _ => None,
+            })
         },
     ))
 }

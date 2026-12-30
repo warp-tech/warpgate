@@ -1,16 +1,25 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use poem::web::Data;
+use poem::web::websocket::WebSocket;
+use poem::{IntoResponse, handler};
 use poem_openapi::param::Query;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
-use sea_orm::EntityTrait;
+use sea_orm::{DatabaseConnection, EntityTrait};
 use serde::Serialize;
-use warpgate_common::{Target as TargetConfig, TargetOptions, WarpgateError};
-use warpgate_common_http::{RequestAuthorization, SessionAuthorization};
+use tokio::sync::Mutex;
+use tracing::warn;
+use warpgate_common::{Target as TargetConfig, TargetId, TargetOptions, WarpgateError};
+use warpgate_common_http::{
+    AuthenticatedRequestContext, RequestAuthorization, SessionAuthorization,
+};
 use warpgate_core::ConfigProvider;
+use warpgate_core::cluster::{ClusterNotification, refresh_notification_stream};
 use warpgate_db_entities::Target::fuzzy_filter_targets;
 use warpgate_db_entities::TargetGroup::BootstrapThemeColor;
-use warpgate_db_entities::{Target, TargetGroup};
+use warpgate_db_entities::{Target, TargetGroup, TargetSession};
 
 use crate::api::auth_scheme::AuthedSession;
 
@@ -34,6 +43,8 @@ pub struct TargetSnapshot {
     pub default_http_path: Option<String>,
     pub group: Option<GroupInfo>,
     pub default_database_name: Option<String>,
+    /// Sessions currently open through Warpgate, only reported for RDP targets.
+    pub active_session_count: Option<i64>,
 }
 
 #[derive(ApiResponse)]
@@ -65,21 +76,8 @@ impl Api {
         let mut targets =
             fuzzy_filter_targets(&all_targets, &groups, search.as_deref().unwrap_or_default());
 
-        match &ctx.auth {
-            RequestAuthorization::Session(SessionAuthorization::Ticket { target_id, .. }) => {
-                targets.retain(|t| t.id == *target_id);
-            }
-            RequestAuthorization::AdminToken => {
-                targets.clear();
-            }
-            auth => {
-                let authorized_ids = services
-                    .config_provider
-                    .authorized_target_ids(auth.user_id())
-                    .await?;
-                targets.retain(|t| authorized_ids.contains(&t.id));
-            }
-        }
+        retain_authorized_targets(&ctx, &mut targets).await?;
+        let active_sessions = count_active_rdp_sessions(&services.db, &targets).await?;
 
         let result: Vec<TargetSnapshot> = targets
             .into_iter()
@@ -107,12 +105,94 @@ impl Api {
                         .default_database_name()
                         .map(ToString::to_string),
                     group,
+                    active_session_count: active_sessions.get(&t.id).copied(),
                 }
             })
             .collect();
 
         Ok(GetTargetsResponse::Ok(Json(result)))
     }
+}
+
+async fn retain_authorized_targets(
+    ctx: &AuthenticatedRequestContext,
+    targets: &mut Vec<&TargetConfig>,
+) -> Result<(), WarpgateError> {
+    match &ctx.auth {
+        RequestAuthorization::Session(SessionAuthorization::Ticket { target_id, .. }) => {
+            targets.retain(|t| t.id == *target_id);
+        }
+        RequestAuthorization::AdminToken => {
+            targets.clear();
+        }
+        auth => {
+            let authorized_ids = ctx
+                .services()
+                .config_provider
+                .authorized_target_ids(auth.user_id())
+                .await?;
+            targets.retain(|t| authorized_ids.contains(&t.id));
+        }
+    }
+    Ok(())
+}
+
+/// Has an entry for every RDP target in `targets`, and for no other target
+async fn count_active_rdp_sessions(
+    db: &DatabaseConnection,
+    targets: &[&TargetConfig],
+) -> Result<HashMap<TargetId, i64>, WarpgateError> {
+    let mut counts: HashMap<_, _> = targets
+        .iter()
+        .filter(|t| matches!(t.options, TargetOptions::Rdp(_)))
+        .map(|t| (t.id, 0))
+        .collect();
+    if !counts.is_empty() {
+        let open = TargetSession::count_open_by_target(db, counts.keys().copied()).await?;
+        counts.extend(open);
+    }
+    Ok(counts)
+}
+
+async fn count_visible_rdp_sessions(
+    ctx: &AuthenticatedRequestContext,
+) -> Result<HashMap<TargetId, i64>, WarpgateError> {
+    let all_targets = ctx.services().config_provider.list_targets().await?;
+    let mut targets = all_targets.iter().collect();
+    retain_authorized_targets(ctx, &mut targets).await?;
+    count_active_rdp_sessions(&ctx.services().db, &targets).await
+}
+
+/// `SessionsChanged` covers every session in the cluster. Only a change in the
+/// counts the user can see is passed on, so as not to reveal other activity
+#[handler]
+pub async fn api_get_targets_changes_stream(
+    ws: WebSocket,
+    Data(ctx): Data<&AuthenticatedRequestContext>,
+) -> Result<impl IntoResponse, WarpgateError> {
+    let ctx = ctx.clone();
+    let rx = ctx.services().cluster.subscribe();
+    let last_counts = Arc::new(Mutex::new(Some(count_visible_rdp_sessions(&ctx).await?)));
+
+    Ok(refresh_notification_stream(ws, rx, move |msg| {
+        let ctx = ctx.clone();
+        let last_counts = last_counts.clone();
+        async move {
+            if !matches!(msg, ClusterNotification::SessionsChanged) {
+                return None;
+            }
+            let counts = count_visible_rdp_sessions(&ctx)
+                .await
+                .inspect_err(|error| warn!(%error, "Failed to count active RDP sessions"))
+                .ok();
+            let mut last_counts = last_counts.lock().await;
+            if *last_counts == counts {
+                return None;
+            }
+            *last_counts = counts;
+            Some(String::new())
+        }
+    }))
 }
 
 fn default_http_path(url: &str) -> Option<String> {
@@ -127,7 +207,77 @@ fn default_http_path(url: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::default_http_path;
+    use sea_orm::ActiveValue::Set;
+    use sea_orm::{ActiveModelTrait, Database};
+    use serde_json::json;
+    use time::OffsetDateTime;
+    use uuid::Uuid;
+    use warpgate_common::{TargetSessionId, UserSessionId};
+    use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
+    use warpgate_db_migrations::migrate_database;
+
+    use super::*;
+
+    fn target(kind: &str, options: serde_json::Value) -> TargetConfig {
+        serde_json::from_value(json!({
+            "id": Uuid::new_v4(),
+            "name": kind,
+            "description": "",
+            "ticket_requests_disabled": false,
+            "ticket_require_approval": false,
+            "require_approval": false,
+            kind: options,
+        }))
+        .unwrap()
+    }
+
+    async fn add_session(db: &DatabaseConnection, target: &TargetConfig, ended: bool) {
+        let now = OffsetDateTime::now_utc();
+        TargetSession::ActiveModel {
+            id: Set(TargetSessionId(Uuid::new_v4())),
+            user_session_id: Set(UserSessionId(Uuid::new_v4())),
+            target_snapshot: Set("{}".into()),
+            target_id: Set(target.id),
+            started: Set(now),
+            ended: Set(ended.then_some(now)),
+            ticket_id: Set(None),
+            node_id: Set(None),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn counts_open_sessions_of_the_given_rdp_targets() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+
+        let idle = target("rdp", json!({}));
+        let ended = target("rdp", json!({}));
+        let one = target("rdp", json!({}));
+        let several = target("rdp", json!({}));
+        let not_listed = target("rdp", json!({}));
+        let http = target("http", json!({ "url": "http://target" }));
+
+        add_session(&db, &ended, true).await;
+        add_session(&db, &one, false).await;
+        add_session(&db, &one, true).await;
+        for _ in 0..3 {
+            add_session(&db, &several, false).await;
+        }
+        add_session(&db, &not_listed, false).await;
+        add_session(&db, &http, false).await;
+
+        let counts = count_active_rdp_sessions(&db, &[&idle, &ended, &one, &several, &http])
+            .await
+            .unwrap();
+        assert_eq!(
+            counts,
+            HashMap::from([(idle.id, 0), (ended.id, 0), (one.id, 1), (several.id, 3)])
+        );
+    }
 
     #[test]
     fn extracts_default_http_path() {

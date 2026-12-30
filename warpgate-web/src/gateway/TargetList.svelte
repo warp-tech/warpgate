@@ -4,6 +4,7 @@
     import { faClipboard } from '@fortawesome/free-regular-svg-icons'
     import {
         faArrowRight,
+        faCircle,
         faDesktop,
         faEllipsisV,
         faTerminal,
@@ -41,9 +42,25 @@
         TargetKind,
         type TargetSnapshot,
     } from 'gateway/lib/api'
-    import { from, map, type Observable } from 'rxjs'
+    import {
+        catchError,
+        from,
+        map,
+        type Observable,
+        of,
+        Subject,
+        startWith,
+        switchMap,
+        tap,
+        throwError,
+    } from 'rxjs'
+    import { onDestroy } from 'svelte'
     import { get } from 'svelte/store'
     import Fa from 'svelte-fa'
+    import {
+        ReconnectingWebSocket,
+        SocketState,
+    } from './lib/ReconnectingWebSocket.svelte'
     import {
         openTargetsInNewTab,
         openTargetsInNewTabForced,
@@ -71,10 +88,40 @@
     )
     const webClientsEnabled = $derived($serverInfo?.webClientsEnabled ?? true)
 
+    const sessionChanges$ = new Subject<void>()
+    const changesSocket = new ReconnectingWebSocket({
+        url: `wss://${location.host}/@warpgate/api/targets/changes`,
+        // Changes made while disconnected were not reported
+        onOpen: () => sessionChanges$.next(),
+        onMessage: () => sessionChanges$.next(),
+    })
+    changesSocket.connect()
+    onDestroy(() => changesSocket.close())
+
     function loadTargets(
         options: LoadOptions,
     ): Observable<PaginatedResponse<TargetSnapshot>> {
-        return from(api.getTargets({ search: options.search })).pipe(
+        let loaded: TargetSnapshot[] | undefined
+        return sessionChanges$.pipe(
+            startWith(undefined),
+            switchMap(() =>
+                from(api.getTargets({ search: options.search })).pipe(
+                    tap(result => {
+                        loaded = result
+                    }),
+                    // A failed refresh keeps the list, but not its counts
+                    catchError(err =>
+                        loaded
+                            ? of(
+                                  loaded.map(t => ({
+                                      ...t,
+                                      activeSessionCount: undefined,
+                                  })),
+                              )
+                            : throwError(() => err),
+                    ),
+                ),
+            ),
             map(result => {
                 const items = orderForGroupedList(result, options.search, {
                     groupId: t => t.group?.id,
@@ -239,7 +286,39 @@
     ]
 </script>
 
+{#snippet sessionStatus(count: number | undefined)}
+    <small
+        class="d-flex align-items-center gap-1 text-muted"
+        title="Only includes sessions opened through Warpgate"
+    >
+        <Fa
+            icon={faCircle}
+            size="xs"
+            class={count === undefined
+                ? ''
+                : count
+                  ? 'text-danger'
+                  : 'text-success'}
+        />
+        {#if count === undefined}
+            Active sessions unknown
+        {:else if count === 0}
+            No active sessions
+        {:else}
+            {count}
+            active {count === 1 ? 'session' : 'sessions'}
+        {/if}
+    </small>
+{/snippet}
+
 {#snippet nameCell(target: TargetSnapshot)}
+    {#if target.kind === TargetKind.Rdp}
+        {@render sessionStatus(
+            changesSocket.state === SocketState.Connected
+                ? target.activeSessionCount
+                : undefined,
+        )}
+    {/if}
     <div class="d-flex align-items-center gap-2">
         {target.name}
     </div>

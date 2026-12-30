@@ -249,6 +249,10 @@ impl ProtocolServer for HTTPProtocolServer {
                     endpoint_auth(api::auth::api_get_web_auth_requests_stream),
                 )
                 .at(
+                    "/api/targets/changes",
+                    endpoint_auth(api::targets_list::api_get_targets_changes_stream),
+                )
+                .at(
                     "/api/web-ssh/sessions/:session_id/stream",
                     endpoint_auth(forward_ws_to_session_owner(ssh_web_client_ws_handler)),
                 )

@@ -78,6 +78,9 @@ impl Services {
     /// Closes the live handles of already-ended sessions on every node.
     async fn close_everywhere(&self, scope: &SessionsFilter) {
         State::close_local_sessions(&self.state, scope).await;
+        // The handles report the change only once they drop, and a dead node's never do
+        self.cluster
+            .notify_global(ClusterNotification::SessionsChanged);
         self.cluster.close_sessions_on_peers(scope).await;
     }
 

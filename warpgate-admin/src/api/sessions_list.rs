@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::future::ready;
 
 use poem::session::Session;
 use poem::web::Data;
@@ -224,7 +225,7 @@ pub async fn api_get_sessions_changes_stream(
     Ok(refresh_notification_stream(
         ws,
         ctx.services().cluster.subscribe(),
-        |msg| matches!(msg, ClusterNotification::SessionsChanged).then(String::new),
+        |msg| ready(matches!(msg, ClusterNotification::SessionsChanged).then(String::new)),
     ))
 }
 

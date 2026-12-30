@@ -2851,6 +2851,11 @@
           },
           "default_database_name": {
             "type": "string"
+          },
+          "active_session_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sessions currently open through Warpgate, only reported for RDP targets."
           }
         }
       },
