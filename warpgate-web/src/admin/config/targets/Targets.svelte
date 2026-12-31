@@ -25,7 +25,6 @@
     import ListOverflowMenu from 'common/ListOverflowMenu.svelte'
     import { link } from 'common/link'
     import { TARGET_KIND_LABELS } from 'common/targetKinds'
-    import { compare as naturalCompareFactory } from 'natural-orderby'
     import { from, map, type Observable } from 'rxjs'
     import Fa from 'svelte-fa'
     import { adminPermissions } from '../../lib/store'
@@ -37,10 +36,7 @@
     const groupsPromise = api
         .listTargetGroups()
         .then(result => {
-            const natural = naturalCompareFactory()
-            groups = result.sort((a, b) =>
-                natural(a.name.toLowerCase(), b.name.toLowerCase()),
-            )
+            groups = result
         })
         .catch(async err => {
             error = await stringifyError(err)

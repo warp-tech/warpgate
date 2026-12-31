@@ -1,6 +1,6 @@
 use sea_orm::entity::prelude::*;
 use sea_orm::{ColumnTrait, QueryFilter, QueryOrder};
-use warpgate_common::{MaybeSecretRef, ProviderId, SshClientKeyId};
+use warpgate_common::{MaybeSecretRef, ProviderId, SshClientKeyId, natural_cmp};
 
 /// An SSH private key Warpgate uses to authenticate against targets.
 /// The secret key is intentionally not serializable — API responses use
@@ -28,18 +28,25 @@ pub enum Relation {}
 impl ActiveModelBehavior for ActiveModel {}
 
 impl Entity {
-    /// All keys with the default ones first, then by label — used for display.
-    pub fn find_ordered() -> Select<Self> {
-        Self::find()
-            .order_by_desc(Column::IsDefault)
-            .order_by_asc(Column::Label)
+    /// All keys for display, with defaults first and labels in natural order.
+    pub async fn list_for_display(db: &impl ConnectionTrait) -> Result<Vec<Model>, DbErr> {
+        let mut keys = Self::find().all(db).await?;
+        keys.sort_by(|a, b| {
+            b.is_default
+                .cmp(&a.is_default)
+                .then_with(|| natural_cmp(&a.label, &b.label))
+        });
+        Ok(keys)
     }
 
-    /// The default-flagged keys, ordered by label — offered to a target that
+    /// Every key in the order it is offered to a target.
+    pub fn find_ordered() -> Select<Self> {
+        Self::find().order_by_asc(Column::Label)
+    }
+
+    /// The default-flagged keys in offer order — offered to a target that
     /// authenticates without a specific key selected.
     pub fn find_default() -> Select<Self> {
-        Self::find()
-            .filter(Column::IsDefault.eq(true))
-            .order_by_asc(Column::Label)
+        Self::find_ordered().filter(Column::IsDefault.eq(true))
     }
 }

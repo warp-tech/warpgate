@@ -1,11 +1,11 @@
 use poem_openapi::param::{Path, Query};
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, OpenApi};
-use sea_orm::{ColumnTrait, EntityTrait, ExprTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, EntityTrait, ExprTrait, QueryFilter};
 use tracing::warn;
 use warpgate_common::{
     AdminPermission, Role as RoleConfig, RoleId, StoredSecrets, Target as TargetConfig,
-    TargetGroupId, TargetId, TargetOptions, WarpgateError,
+    TargetGroupId, TargetId, TargetOptions, WarpgateError, natural_cmp,
 };
 use warpgate_common_http::errors::invalid_field;
 use warpgate_core::resources::targets::{self as store, TargetDataRequest};
@@ -58,12 +58,13 @@ impl ListApi {
 
         let groups: Vec<TargetGroup::Model> = TargetGroup::Entity::find().all(db).await?;
 
-        let mut targets = Target::Entity::find().order_by_asc(Target::Column::Name);
+        let mut targets = Target::Entity::find();
         if let Some(group_id) = *group_id {
             targets = targets.filter(Target::Column::GroupId.eq(group_id));
         }
 
-        let all_targets = targets.all(db).await.map_err(WarpgateError::from)?;
+        let mut all_targets = targets.all(db).await.map_err(WarpgateError::from)?;
+        all_targets.sort_by(|a, b| natural_cmp(&a.name, &b.name));
 
         let targets =
             fuzzy_filter_targets(&all_targets, &groups, search.as_deref().unwrap_or_default());

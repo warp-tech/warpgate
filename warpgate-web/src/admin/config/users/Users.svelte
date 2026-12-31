@@ -12,7 +12,6 @@
         type PaginatedResponse,
     } from 'common/ItemList.svelte'
     import { link } from 'common/link'
-    import { compare as naturalCompareFactory } from 'natural-orderby'
     import { from, map, type Observable } from 'rxjs'
     import { onMount } from 'svelte'
     import { push } from 'svelte-spa-router'
@@ -27,20 +26,11 @@
                 search: options.search,
             }),
         ).pipe(
-            map(users => {
-                const sorted = users.sort((a, b) =>
-                    naturalCompareFactory()(
-                        a.username.toLowerCase(),
-                        b.username.toLowerCase(),
-                    ),
-                )
-
-                return {
-                    items: sorted,
-                    offset: 0,
-                    total: sorted.length,
-                }
-            }),
+            map(users => ({
+                items: users,
+                offset: 0,
+                total: users.length,
+            })),
         )
     }
 

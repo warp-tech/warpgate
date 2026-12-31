@@ -20,7 +20,7 @@ use warpgate_common::helpers::otp::verify_totp;
 use warpgate_common::{
     PostQuantumPolicy, PostQuantumService, Protocol, SsoProviderConfig, Target, TargetId, User,
     UserAuthCredential, UserId, UserPublicKeyCredential, UserRequireCredentialsPolicy,
-    UserSsoCredential, WarpgateError,
+    UserSsoCredential, WarpgateError, natural_cmp,
 };
 use warpgate_db_entities as entities;
 use warpgate_db_entities::UserRoleAssignment::GroupNames;
@@ -496,14 +496,14 @@ impl ConfigProvider for DatabaseConfigProvider {
     async fn list_users(&self) -> Result<Vec<User>, WarpgateError> {
         let db = &self.db;
 
-        let users = entities::User::Entity::find()
-            .order_by_asc(entities::User::Column::Username)
+        let mut users = entities::User::Entity::find()
             .all(db)
-            .await?;
-
-        let users: Result<Vec<User>, _> = users.into_iter().map(TryInto::try_into).collect();
-
-        users
+            .await?
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<Vec<User>, _>>()?;
+        users.sort_by(|a, b| natural_cmp(&a.username, &b.username));
+        Ok(users)
     }
 
     async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, WarpgateError> {
@@ -517,12 +517,11 @@ impl ConfigProvider for DatabaseConfigProvider {
     async fn list_targets(&self) -> Result<Vec<Target>, WarpgateError> {
         let db = &self.db;
 
-        let targets = entities::Target::Entity::find()
-            .order_by_asc(entities::Target::Column::Name)
-            .all(db)
-            .await?;
+        let targets = entities::Target::Entity::find().all(db).await?;
 
-        self.connectable(targets).await
+        let mut targets: Vec<Target> = self.connectable(targets).await?;
+        targets.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+        Ok(targets)
     }
 
     async fn get_target_by_name(&self, name: &str) -> Result<Option<Target>, WarpgateError> {

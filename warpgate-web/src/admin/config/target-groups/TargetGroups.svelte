@@ -12,7 +12,6 @@
     import ListOverflowMenu from 'common/ListOverflowMenu.svelte'
     import { link } from 'common/link'
     import OnboardingHint from 'common/OnboardingHint.svelte'
-    import { compare as naturalCompareFactory } from 'natural-orderby'
     import { from, map, type Observable } from 'rxjs'
 
     function getTargetGroups(
@@ -25,17 +24,10 @@
                 const matching = search
                     ? groups.filter(g => g.name.toLowerCase().includes(search))
                     : groups
-                const sorted = matching.sort((a, b) =>
-                    naturalCompareFactory()(
-                        a.name.toLowerCase(),
-                        b.name.toLowerCase(),
-                    ),
-                )
-
                 return {
-                    items: sorted,
+                    items: matching,
                     offset: 0,
-                    total: sorted.length,
+                    total: matching.length,
                 }
             }),
         )

@@ -4,12 +4,14 @@ use poem_openapi::Object;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, ModelTrait, PaginatorTrait,
-    QueryFilter, QueryOrder,
+    QueryFilter,
 };
 use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::auth::{SsoBootstrap, SsoIdentity};
-use warpgate_common::{EMAIL_CLAIM, PostQuantumService, SsoProviderConfig, WarpgateError};
+use warpgate_common::{
+    EMAIL_CLAIM, PostQuantumService, SsoProviderConfig, WarpgateError, natural_cmp,
+};
 use warpgate_db_entities::{SsoCredential, SsoProvider, User};
 use warpgate_sso::SsoClient;
 
@@ -18,13 +20,14 @@ use crate::Services;
 pub async fn list_enabled_models(
     db: &DatabaseConnection,
 ) -> Result<Vec<SsoProvider::Model>, WarpgateError> {
-    Ok(SsoProvider::Entity::find()
-        .order_by_asc(SsoProvider::Column::Name)
+    let mut providers: Vec<_> = SsoProvider::Entity::find()
         .all(db)
         .await?
         .into_iter()
         .filter(|provider| provider.config.enabled)
-        .collect())
+        .collect();
+    providers.sort_by(|a, b| natural_cmp(a.config.label(), b.config.label()));
+    Ok(providers)
 }
 
 pub async fn list_enabled(
