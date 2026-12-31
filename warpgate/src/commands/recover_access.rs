@@ -1,10 +1,12 @@
 use anyhow::Result;
 use dialoguer::theme::ColorfulTheme;
-use sea_orm::{ActiveModelTrait, EntityTrait, QueryOrder, Set};
+use sea_orm::{ActiveModelTrait, EntityTrait, Set};
 use tracing::info;
 use uuid::Uuid;
 use warpgate_common::auth::CredentialKind;
-use warpgate_common::{GlobalParams, Secret, User as UserConfig, UserPasswordCredential};
+use warpgate_common::{
+    GlobalParams, Secret, User as UserConfig, UserPasswordCredential, natural_cmp,
+};
 use warpgate_core::Services;
 use warpgate_db_entities::{PasswordCredential, User};
 
@@ -23,31 +25,30 @@ pub async fn command(params: &GlobalParams, username: Option<&String>) -> Result
     let theme = ColorfulTheme::default();
     let db = &services.db;
 
-    let users = User::Entity::find()
-        .order_by_asc(User::Column::Username)
+    let mut users = User::Entity::find()
         .all(db)
-        .await?;
-
-    let users: Result<Vec<UserConfig>, _> = users
+        .await?
         .into_iter()
         .map(std::convert::TryInto::try_into)
-        .collect();
-    let mut users = users?;
-    let usernames = users.iter().map(|x| x.username.clone()).collect::<Vec<_>>();
-
+        .collect::<Result<Vec<UserConfig>, _>>()?;
+    users.sort_by(|a, b| natural_cmp(&a.username, &b.username));
     let user = match username {
         Some(username) => users
             .iter_mut()
             .find(|x| x.username.to_lowercase() == username.to_lowercase())
             .ok_or_else(|| anyhow::anyhow!("User not found"))?,
-        None =>
-        {
-            #[allow(clippy::indexing_slicing)]
-            &mut users[dialoguer::Select::with_theme(&theme)
+        None => {
+            let usernames = users
+                .iter()
+                .map(|user| user.username.as_str())
+                .collect::<Vec<_>>();
+            let selected_index = dialoguer::Select::with_theme(&theme)
                 .with_prompt("Select a user to recover access for")
                 .items(&usernames)
                 .default(0)
-                .interact()?]
+                .interact()?;
+            #[allow(clippy::indexing_slicing)]
+            &mut users[selected_index]
         }
     };
 

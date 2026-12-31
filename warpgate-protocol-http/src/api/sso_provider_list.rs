@@ -278,9 +278,8 @@ impl Api {
                 .contains(AdminPermission::UsersEdit),
             None => false,
         };
-        let mut providers =
+        let providers =
             warpgate_core::sso_providers::list_enabled_models(&ctx.services().db).await?;
-        providers.sort_by(|a, b| a.config.label().cmp(b.config.label()));
         Ok(GetSsoProvidersResponse::Ok(Json(
             providers
                 .into_iter()
@@ -612,8 +611,7 @@ impl Api {
         if ctx.auth.as_full_user().is_none() {
             return Ok(GetSsoKubernetesConfigsResponse::Forbidden);
         }
-        let mut providers = warpgate_core::sso_providers::list_enabled(&ctx.services().db).await?;
-        providers.sort_by(|a, b| a.label().cmp(b.label()));
+        let providers = warpgate_core::sso_providers::list_enabled(&ctx.services().db).await?;
         let configs = providers
             .iter()
             .filter_map(|p| {

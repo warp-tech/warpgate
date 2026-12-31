@@ -6,13 +6,13 @@ use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::{
-    ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, ModelTrait, QueryOrder,
-    QuerySelect, Set,
+    ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, ModelTrait, QuerySelect,
+    Set,
 };
 use uuid::Uuid;
 use warpgate_common::{
     AdminPermission, GoogleProviderConfig, MaybeSecretRef, RoleMappings, SsoInternalProviderConfig,
-    SsoProviderConfig, StoredSecrets, WarpgateConfig, WarpgateError,
+    SsoProviderConfig, StoredSecrets, WarpgateConfig, WarpgateError, natural_cmp,
 };
 use warpgate_common_http::ext::{construct_external_url, sso_return_url};
 use warpgate_core::logging::CredentialChange;
@@ -391,10 +391,10 @@ impl Api {
     ) -> Result<GetSsoProvidersResponse, WarpgateError> {
         admin.require(AdminPermission::SsoProvidersManage)?;
 
-        let providers = SsoProvider::Entity::find()
-            .order_by_asc(SsoProvider::Column::Name)
+        let mut providers = SsoProvider::Entity::find()
             .all(&admin.services().db)
             .await?;
+        providers.sort_by(|a, b| natural_cmp(&a.name, &b.name));
         let mut models = Vec::with_capacity(providers.len());
         for provider in providers {
             models.push(SsoProviderModel::new(provider, req, admin.services()).await?);

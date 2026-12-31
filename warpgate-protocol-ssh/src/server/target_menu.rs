@@ -16,7 +16,9 @@ use tokio::task::JoinHandle;
 use tui_input::{Input, InputRequest};
 use warpgate_common::eventhub::{EventSender, EventSubscription};
 use warpgate_common::fuzzy::fuzzy_rank;
-use warpgate_common::{Target, TargetId, TargetSSHOptions, UserSessionId, WarpgateError};
+use warpgate_common::{
+    Target, TargetId, TargetSSHOptions, UserSessionId, WarpgateError, natural_cmp,
+};
 
 use crate::server::session::Event;
 
@@ -163,7 +165,7 @@ impl<T: Clone> TargetMenu<T> {
         terminal_width: u16,
         terminal_height: u16,
     ) -> Result<Self, WarpgateError> {
-        entries.sort_by(|a, b| natord::compare_ignore_case(&a.label, &b.label));
+        entries.sort_by(|a, b| natural_cmp(&a.label, &b.label));
         let terminal = Terminal::with_options(
             VirtualTerminalBackend::new(Size::new(terminal_width, terminal_height)),
             TerminalOptions {

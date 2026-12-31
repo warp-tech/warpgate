@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use uuid::Uuid;
 use warpgate_common::encryption::EncryptionError;
-use warpgate_common::{ProviderId, TargetOptions};
+use warpgate_common::{ProviderId, TargetOptions, natural_cmp};
 use warpgate_db_entities::ProviderSync::{PlanAction, PlannedChange, PlannedField, SyncPlan};
 use warpgate_resources::{
     Comparable, ComparableValues, FieldChange, ResourceKind, RoleSpec, Row, SshClientKeySpec,
@@ -334,7 +334,7 @@ pub fn plan(provider: ProviderId, desired: &[Resource], current: &Current, prune
     changes.sort_by(|a, b| {
         apply_order(a.kind())
             .cmp(&apply_order(b.kind()))
-            .then_with(|| a.name().cmp(b.name()))
+            .then_with(|| natural_cmp(a.name(), b.name()))
     });
     Plan { changes, prune }
 }
@@ -864,6 +864,20 @@ mod tests {
         );
         assert!(plan.has_pending());
         assert!(!plan.has_errors());
+    }
+
+    #[test]
+    fn orders_names_naturally_within_a_kind() {
+        let desired = [role("role10"), role("Role2"), role("role1")];
+        let plan = plan(GITOPS, &desired, &Current::default(), Prune::Off);
+        assert_eq!(
+            summary(&plan),
+            [
+                "create Role role1",
+                "create Role Role2",
+                "create Role role10"
+            ]
+        );
     }
 
     #[test]

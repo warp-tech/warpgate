@@ -1,9 +1,9 @@
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, OpenApi};
-use sea_orm::{EntityTrait, QueryOrder};
+use sea_orm::EntityTrait;
 use tracing::warn;
-use warpgate_common::{AdminPermission, TargetGroupId, WarpgateError};
+use warpgate_common::{AdminPermission, TargetGroupId, WarpgateError, natural_cmp};
 use warpgate_common_http::errors::invalid_field;
 use warpgate_core::resources::target_groups::{self as store, TargetGroupDataRequest};
 use warpgate_core::resources::{Actor, ResourceError};
@@ -41,10 +41,8 @@ impl ListApi {
         admin: AdminContext,
     ) -> Result<GetTargetGroupsResponse, WarpgateError> {
         let db = &admin.services().db;
-        let groups = TargetGroup::Entity::find()
-            .order_by_asc(TargetGroup::Column::Name)
-            .all(db)
-            .await?;
+        let mut groups = TargetGroup::Entity::find().all(db).await?;
+        groups.sort_by(|a, b| natural_cmp(&a.name, &b.name));
 
         Ok(GetTargetGroupsResponse::Ok(Json(groups)))
     }

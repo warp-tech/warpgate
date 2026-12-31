@@ -6,7 +6,6 @@
         type PaginatedResponse,
     } from 'common/ItemList.svelte'
     import { link } from 'common/link'
-    import { compare as naturalCompareFactory } from 'natural-orderby'
     import { from, map, type Observable } from 'rxjs'
     import { adminPermissions } from '../lib/store'
 
@@ -18,20 +17,11 @@
                 search: options.search,
             }),
         ).pipe(
-            map(roles => {
-                const sorted = roles.sort((a, b) =>
-                    naturalCompareFactory()(
-                        a.name.toLowerCase(),
-                        b.name.toLowerCase(),
-                    ),
-                )
-
-                return {
-                    items: sorted,
-                    offset: 0,
-                    total: sorted.length,
-                }
-            }),
+            map(roles => ({
+                items: roles,
+                offset: 0,
+                total: roles.length,
+            })),
         )
     }
 </script>

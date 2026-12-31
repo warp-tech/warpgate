@@ -30,6 +30,7 @@ jsonwebtoken = { version = "10", default-features = false, features = [
     "use_pem",
     "aws_lc_rs",
 ] }
+natord = { version = "1.0", default-features = false }
 nucleo-matcher = "0.3.1"
 openidconnect = { version = "4.0", default-features = false, features = [
     "accept-string-booleans",
