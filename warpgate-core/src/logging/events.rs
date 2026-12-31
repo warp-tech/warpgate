@@ -182,14 +182,14 @@ pub enum AuditEvent {
         ticket_id: Uuid,
         user_id: UserId,
         username: String,
-        target: String,
+        target_name: String,
         actor_user_id: UserId,
     },
     TicketDeleted {
         ticket_id: Uuid,
         user_id: UserId,
         username: String,
-        target: String,
+        target_name: String,
         actor_user_id: UserId,
     },
     SecretResolved {
@@ -668,15 +668,15 @@ impl AuditEvent {
                 ticket_id,
                 user_id,
                 username,
-                target,
+                target_name,
                 actor_user_id,
             } => {
                 info!(
                     target: "audit",
-                    _type = "TicketCreated1",
+                    _type = "TicketCreated2",
                     ticket_id = %ticket_id,
                     username = %username,
-                    target = %target,
+                    target_name = %target_name,
                     related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Created ticket"
                 );
@@ -685,15 +685,15 @@ impl AuditEvent {
                 ticket_id,
                 user_id,
                 username,
-                target,
+                target_name,
                 actor_user_id,
             } => {
                 info!(
                     target: "audit",
-                    _type = "TicketDeleted1",
+                    _type = "TicketDeleted2",
                     ticket_id = %ticket_id,
                     username = %username,
-                    target = %target,
+                    target_name = %target_name,
                     related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Deleted ticket"
                 );
@@ -1019,14 +1019,14 @@ impl AuditEvent {
             } => {
                 let (event, message) = match step {
                     SessionApprovalStep::Requested => (
-                        "SessionApprovalRequested1",
+                        "SessionApprovalRequested2",
                         "Session is awaiting administrator approval",
                     ),
                     SessionApprovalStep::TimedOut => {
-                        ("SessionApprovalTimedOut1", "Session approval timed out")
+                        ("SessionApprovalTimedOut2", "Session approval timed out")
                     }
                     SessionApprovalStep::Bypassed => (
-                        "AdminApprovalBypassed1",
+                        "AdminApprovalBypassed2",
                         "Administrator approval bypassed within grace period",
                     ),
                 };
@@ -1038,7 +1038,7 @@ impl AuditEvent {
                     user_id = %user_id,
                     username = %username,
                     protocol = %protocol,
-                    target = %target_name,
+                    target_name = %target_name,
                     related_users = %format_related_ids(&[*user_id]),
                     "{message}",
                 );
@@ -1062,13 +1062,13 @@ impl AuditEvent {
                 }
                 info!(
                     target: "audit",
-                    _type = "SessionApprovalResolved1",
+                    _type = "SessionApprovalResolved2",
                     session = %session_id,
                     client_ip = %client_ip,
                     user_id = %user_id,
                     username = %username,
                     protocol = %protocol,
-                    target = %target_name,
+                    target_name = %target_name,
                     kind = ?kind,
                     resolved_by = %resolved_by,
                     approved = approved,

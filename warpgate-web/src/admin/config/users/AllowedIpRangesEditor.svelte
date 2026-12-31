@@ -42,9 +42,9 @@
                 <Input
                     placeholder="e.g. 192.168.1.0/24"
                     value={range}
-                    on:input={e => {
+                    oninput={e => {
                         if (ranges) {
-                            ranges[index] = e.target.value
+                            ranges[index] = e.currentTarget.value
                             ranges = [...ranges]
                         }
                     }}
@@ -53,7 +53,7 @@
                 <Button
                     color="link"
                     size="sm"
-                    on:click={() => removeIpRange(index)}
+                    onclick={() => removeIpRange(index)}
                 >
                     <Fa icon={faTrash} />
                 </Button>
@@ -73,7 +73,7 @@
         class="d-flex align-items-center gap-2"
         color="secondary"
         size="sm"
-        on:click={addIpRange}
+        onclick={addIpRange}
     >
         <Fa icon={faPlus} class="me-1" />
         <div>Add IP range</div>

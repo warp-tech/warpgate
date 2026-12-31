@@ -151,8 +151,10 @@
                             {#each VALID_CHOICES as value (value)}
                                 <button
                                     type="button"
-                                    class="btn btn-secondary gap-2 d-flex align-items-center"
-                                    class:active={color === value}
+                                    class={[
+                                        'btn btn-secondary gap-2 d-flex align-items-center',
+                                        { active: color === value },
+                                    ]}
                                     disabled={saving}
                                     onclick={e => {
                                         e.preventDefault()

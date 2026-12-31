@@ -202,7 +202,7 @@
             {#each getRecordingsForSession(
                 targetSession,
             ) as recording (recording.id)}
-                {@const metadata = JSON.parse(recording.metadata)}
+                {const metadata = $derived(JSON.parse(recording.metadata))}
                 <div class="list-group-item">
                     <div class="indent">·</div>
 

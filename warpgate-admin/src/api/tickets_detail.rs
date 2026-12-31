@@ -50,7 +50,7 @@ impl Api {
                 ticket_id: ticket.id,
                 user_id: user.id,
                 username: user.username,
-                target: target.name,
+                target_name: target.name,
                 actor_user_id: admin.auth.user_id(),
             }
             .emit();

@@ -5,7 +5,6 @@
         Form,
         FormGroup,
         Input,
-        Modal,
         ModalBody,
         ModalFooter,
     } from '@sveltestrap/sveltestrap'
@@ -18,6 +17,7 @@
         SecretBackendRequest,
     } from 'admin/lib/api'
     import InfoBox from 'common/InfoBox.svelte'
+    import Modal from 'common/Modal.svelte'
     import FilterListEditor from './FilterListEditor.svelte'
     import SecretBackendPreview from './SecretBackendPreview.svelte'
 
@@ -123,10 +123,10 @@
     }
 </script>
 
-<Modal toggle={_cancel} {isOpen} on:open={reset}>
+<Modal toggle={_cancel} {isOpen} onopen={reset}>
     <Form
         {validated}
-        on:submit={e => {
+        onsubmit={e => {
             _save()
             e.preventDefault()
         }}
@@ -302,11 +302,11 @@
                 type="submit"
                 color="primary"
                 class="modal-button"
-                on:click={() => (validated = true)}
+                onclick={() => (validated = true)}
             >
                 Save
             </Button>
-            <Button class="modal-button" color="secondary" on:click={_cancel}>
+            <Button class="modal-button" color="secondary" onclick={_cancel}>
                 Cancel
             </Button>
         </ModalFooter>

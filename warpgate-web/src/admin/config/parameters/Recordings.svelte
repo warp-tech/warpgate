@@ -178,7 +178,7 @@
                 </HelpText>
 
                 {#if parameters.recordingsStorage.kind === 'Disk'}
-                    {@const disk = parameters.recordingsStorage}
+                    {const disk = $derived(parameters.recordingsStorage)}
                     <FormGroup floating label="Recordings path">
                         <input
                             type="text"
@@ -187,7 +187,7 @@
                         >
                     </FormGroup>
                 {:else if parameters.recordingsStorage.kind === 'S3'}
-                    {@const s3 = parameters.recordingsStorage}
+                    {const s3 = $derived(parameters.recordingsStorage)}
                     <FormGroup floating label="Bucket">
                         <input
                             type="text"
@@ -256,7 +256,7 @@
                     </FormGroup>
 
                     {#if s3.credentials.mode === 'Static'}
-                        {@const creds = s3.credentials}
+                        {const creds = $derived(s3.credentials)}
                         <FormGroup floating label="Access key ID">
                             <input
                                 type="text"
@@ -277,7 +277,7 @@
                         </FormGroup>
                     {/if}
                 {:else if parameters.recordingsStorage.kind === 'Azure'}
-                    {@const azure = parameters.recordingsStorage}
+                    {const azure = $derived(parameters.recordingsStorage)}
                     <FormGroup floating label="Storage account">
                         <input
                             type="text"
@@ -327,7 +327,7 @@
                 {/if}
 
                 {#if parameters.recordingsStorage.kind !== 'Disk'}
-                    {@const remote = parameters.recordingsStorage}
+                    {const remote = $derived(parameters.recordingsStorage)}
                     <FormGroup floating label="Local scratch directory">
                         <input
                             type="text"

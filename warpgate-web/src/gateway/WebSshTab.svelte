@@ -44,6 +44,7 @@
     import { Unicode11Addon } from '@xterm/addon-unicode11'
     import { Terminal } from '@xterm/xterm'
     import { onDestroy } from 'svelte'
+    import { fromAction } from 'svelte/attachments'
     import * as Zmodem from 'zmodem.js'
 
     enum ZmodemFeedResult {
@@ -347,9 +348,11 @@
 </script>
 
 <div
-    class="position-absolute top-0 start-0 w-100 h-100"
-    class:d-none={!active}
-    use:mountTerminal
+    class={[
+        'position-absolute top-0 start-0 w-100 h-100',
+        { 'd-none': !active },
+    ]}
+    {@attach fromAction(mountTerminal)}
 ></div>
 
 <Modal isOpen={zmodem.confirmPending} backdrop="static" keyboard={false}>

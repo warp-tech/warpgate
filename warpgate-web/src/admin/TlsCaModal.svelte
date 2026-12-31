@@ -2,11 +2,11 @@
     import {
         Button,
         FormGroup,
-        Modal,
         ModalBody,
         ModalFooter,
         ModalHeader,
     } from '@sveltestrap/sveltestrap'
+    import Modal from 'common/Modal.svelte'
 
     interface Props {
         isOpen: boolean
@@ -32,7 +32,7 @@
     }
 </script>
 
-<Modal toggle={close} {isOpen} size="lg" on:open={() => (draft = value ?? '')}>
+<Modal toggle={close} {isOpen} size="lg" onopen={() => (draft = value ?? '')}>
     <ModalBody>
         <FormGroup>
             <textarea
@@ -49,15 +49,15 @@
         </small>
     </ModalBody>
     <ModalFooter>
-        <Button class="modal-button" color="primary" on:click={save}>
+        <Button class="modal-button" color="primary" onclick={save}>
             Save
         </Button>
         {#if value}
-            <Button class="modal-button" color="danger" on:click={clear}>
+            <Button class="modal-button" color="danger" onclick={clear}>
                 Clear
             </Button>
         {/if}
-        <Button class="modal-button" color="secondary" on:click={close}>
+        <Button class="modal-button" color="secondary" onclick={close}>
             Cancel
         </Button>
     </ModalFooter>

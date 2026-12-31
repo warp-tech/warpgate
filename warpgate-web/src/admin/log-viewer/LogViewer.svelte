@@ -9,10 +9,11 @@
     import AsyncButton from 'common/AsyncButton.svelte'
     import { stringifyError } from 'common/errors'
     import { downloadBlob } from 'common/helpers'
+    import { link } from 'common/link'
     import { onDestroy, onMount, untrack } from 'svelte'
+    import { fromAction } from 'svelte/attachments'
     import Fa from 'svelte-fa'
     import IntersectionObserver from 'svelte-intersection-observer'
-    import { link } from 'svelte-spa-router'
     import { firstBy } from 'thenby'
     import AccessRoleBadge from './AccessRoleBadge.svelte'
     import AdminRoleBadge from './AdminRoleBadge.svelte'
@@ -341,11 +342,25 @@
         target: string
     }
 
+    interface TicketCreated2 {
+        _type: 'TicketCreated2'
+        ticket_id: string
+        username: string
+        target_name: string
+    }
+
     interface TicketDeleted1 {
         _type: 'TicketDeleted1'
         ticket_id: string
         username: string
         target: string
+    }
+
+    interface TicketDeleted2 {
+        _type: 'TicketDeleted2'
+        ticket_id: string
+        username: string
+        target_name: string
     }
 
     interface WebApprovalBypassed1 {
@@ -356,6 +371,16 @@
         username: string
         protocol: string
         target: string
+    }
+
+    interface WebApprovalBypassed2 {
+        _type: 'WebApprovalBypassed2'
+        session: string
+        client_ip: string
+        user_id: string
+        username: string
+        protocol: string
+        target_name: string
     }
 
     /** Identity every Kubernetes audit event carries. */
@@ -450,8 +475,11 @@
         | SocksConnectionClosed1
         | CredentialChanged1
         | TicketCreated1
+        | TicketCreated2
         | TicketDeleted1
+        | TicketDeleted2
         | WebApprovalBypassed1
+        | WebApprovalBypassed2
         | KubernetesExecStarted1
         | KubernetesAttachStarted1
         | KubernetesPortForwardStarted1
@@ -482,7 +510,11 @@
         'CredentialUpdated1',
         'CredentialDeleted1',
         'TicketCreated1',
+        'TicketCreated2',
         'TicketDeleted1',
+        'TicketDeleted2',
+        'WebApprovalBypassed1',
+        'WebApprovalBypassed2',
         'KubernetesExecStarted1',
         'KubernetesAttachStarted1',
         'KubernetesPortForwardStarted1',
@@ -504,6 +536,18 @@
         return richLogTypes.has(richLogType(entry))
             ? (entry.values as RichLogEntry)
             : null
+    }
+
+    function eventTargetName(
+        entry:
+            | TicketCreated1
+            | TicketCreated2
+            | TicketDeleted1
+            | TicketDeleted2
+            | WebApprovalBypassed1
+            | WebApprovalBypassed2,
+    ): string {
+        return 'target_name' in entry ? entry.target_name : entry.target
     }
 
     /**
@@ -585,8 +629,10 @@
     <div class="table-wrapper">
         <div class="log-scroll" bind:this={scrollEl}>
             <div
-                class="virtual-inner"
-                class:session-context={!!filters?.sessionId}
+                class={[
+                    'virtual-inner',
+                    { 'session-context': !!filters?.sessionId },
+                ]}
             >
                 <div class="log-header">
                     <div class="timestamp">Time</div>
@@ -601,13 +647,13 @@
                     style="height: {virtualItems[0]?.start ?? 0}px"
                 ></div>
                 {#each virtualItems as row (row.key)}
-                    {@const item = visibleItems[row.index]}
+                    {const item = $derived(visibleItems[row.index])}
                     {#if item}
-                        {@const richEntry = parseRichLogEntry(item)}
+                        {const richEntry = $derived(parseRichLogEntry(item))}
                         <div
                             class="log-row"
                             data-index={row.index}
-                            use:rowMeasure
+                            {@attach fromAction(rowMeasure)}
                         >
                             <div class="timestamp">
                                 {stringifyDate(item.timestamp)}
@@ -624,7 +670,7 @@
                                         <a
                                             href="/status/sessions/{item.sessionId}"
                                             title={item.sessionId}
-                                            use:link
+                                            {@attach link}
                                         >
                                             {item.sessionId.slice(0, 8)}
                                         </a>
@@ -815,10 +861,11 @@
                                     'CredentialCreated1' ||
                                     richEntry?._type === 'CredentialUpdated1' ||
                                     richEntry?._type === 'CredentialDeleted1'}
-                                    {@const [verb, preposition] =
+                                    {const [verb, preposition] = $derived(
                                         credentialChangeWording[
                                             richEntry._type
-                                        ]}
+                                        ],
+                                    )}
                                     <div class="rich-entry">
                                         {verb}
                                         {richEntry.credential_type}
@@ -846,22 +893,31 @@
                                             entry={richEntry}
                                         />
                                     </div>
-                                {:else if richEntry?._type === 'TicketCreated1'}
+                                {:else if richEntry?._type ===
+                                    'TicketCreated1' ||
+                                    richEntry?._type === 'TicketCreated2'}
                                     <div class="rich-entry">
                                         Created ticket for
                                         <strong>{richEntry.username}</strong>
                                         to target
-                                        <strong>{richEntry.target}</strong>
+                                        <strong>
+                                            {eventTargetName(richEntry)}
+                                        </strong>
                                     </div>
-                                {:else if richEntry?._type === 'TicketDeleted1'}
+                                {:else if richEntry?._type ===
+                                    'TicketDeleted1' ||
+                                    richEntry?._type === 'TicketDeleted2'}
                                     <div class="rich-entry">
                                         Deleted ticket for
                                         <strong>{richEntry.username}</strong>
                                         targeting
-                                        <strong>{richEntry.target}</strong>
+                                        <strong>
+                                            {eventTargetName(richEntry)}
+                                        </strong>
                                     </div>
                                 {:else if richEntry?._type ===
-                                    'WebApprovalBypassed1'}
+                                    'WebApprovalBypassed1' ||
+                                    richEntry?._type === 'WebApprovalBypassed2'}
                                     <div class="rich-entry">
                                         Web approval bypassed for
                                         <UserBadge
@@ -869,7 +925,9 @@
                                             name={richEntry.username}
                                         />
                                         on
-                                        <strong>{richEntry.target}</strong>
+                                        <strong>
+                                            {eventTargetName(richEntry)}
+                                        </strong>
                                     </div>
                                 {:else if richEntry?._type ===
                                     'KubernetesExecStarted1'}

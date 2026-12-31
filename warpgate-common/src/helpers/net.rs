@@ -180,7 +180,7 @@ pub fn raise_open_files_limit() {
     };
     if target > soft {
         match setrlimit(Resource::RLIMIT_NOFILE, target, hard) {
-            Ok(()) => debug!(soft, target, "Raised the open files limit"),
+            Ok(()) => debug!(from = soft, to = target, "Raised the open files limit"),
             Err(error) => warn!(%error, soft, "Could not raise the open files limit"),
         }
     }

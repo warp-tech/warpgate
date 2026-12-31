@@ -74,7 +74,7 @@
                 }}
             >
                 {#if item.stats}
-                    {@const stats = item.stats}
+                    {const stats = $derived(item.stats)}
                     {#if stats.create}
                         <Badge
                             color="success"

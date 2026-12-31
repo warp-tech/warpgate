@@ -9,9 +9,9 @@
     import AsyncButton from 'common/AsyncButton.svelte'
     import ConnectionInstructions from 'common/ConnectionInstructions.svelte'
     import { stringifyError } from 'common/errors'
+    import { link } from 'common/link'
     import { handleReauthError } from 'common/reauth'
     import { TargetKind } from 'gateway/lib/api'
-    import { link } from 'svelte-spa-router'
     import { firstBy } from 'thenby'
 
     let error: string | null = $state(null)
@@ -93,7 +93,9 @@
             />
         {/if}
 
-        <a class="btn btn-secondary" href="/manage/tickets" use:link>Done</a>
+        <a class="btn btn-secondary" href="/manage/tickets" {@attach link}>
+            Done
+        </a>
     {:else}
         <div class="narrow-page">
             <div class="page-summary-bar">

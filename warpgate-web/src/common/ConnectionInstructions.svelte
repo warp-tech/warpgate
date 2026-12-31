@@ -14,6 +14,7 @@
     import {
         makeCommonSelectorUsername,
         makeExampleKubectlCommand,
+        makeExampleMariaDBCommand,
         makeExampleMySQLCommand,
         makeExampleMySQLURI,
         makeExamplePostgreSQLCommand,
@@ -255,8 +256,12 @@
 
 {#if targetKind === TargetKind.MySql}
     <CopyableTextArea
-        label="Example MySQL command"
+        label="Example MySQL client command"
         value={makeExampleMySQLCommand(opts)}
+    />
+    <CopyableTextArea
+        label="Example MariaDB client command"
+        value={makeExampleMariaDBCommand(opts)}
     />
     <CollapsibleBlock
         label="Advanced"
@@ -279,8 +284,8 @@
     </CollapsibleBlock>
 
     <Alert color="info" class="mt-3">
-        Make sure you've set your client to require TLS and allowed cleartext
-        password authentication.
+        Other clients must be set to require TLS and allow cleartext password
+        authentication.
     </Alert>
 {/if}
 

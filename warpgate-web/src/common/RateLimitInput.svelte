@@ -122,7 +122,7 @@
         min="0"
         step="any"
         bind:value={displayValue}
-        on:change={handleChange}
+        onchange={handleChange}
         {placeholder}
         invalid={!isValid}
     />

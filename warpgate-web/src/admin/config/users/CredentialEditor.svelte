@@ -323,14 +323,14 @@
         <Button
             size="sm"
             color="link"
-            on:click={() => (creatingPassword = true)}
+            onclick={() => (creatingPassword = true)}
         >
             Add password
         </Button>
         <Button
             size="sm"
             color="link"
-            on:click={() => {
+            onclick={() => {
                 editingCertificateCredential = true
             }}
         >
@@ -340,7 +340,7 @@
             id="addPublicKeyCredentialButton"
             size="sm"
             color="link"
-            on:click={() => {
+            onclick={() => {
                 if (ldapLinked) {
                     return
                 }
@@ -355,13 +355,13 @@
             Public key credentials will be loaded from LDAP
         </Tooltip>
 
-        <Button size="sm" color="link" on:click={() => (creatingOtp = true)}>
+        <Button size="sm" color="link" onclick={() => (creatingOtp = true)}>
             Add OTP
         </Button>
         <Button
             size="sm"
             color="link"
-            on:click={() => {
+            onclick={() => {
                 editingSsoCredentialInstance = null
                 editingSsoCredential = true
             }}

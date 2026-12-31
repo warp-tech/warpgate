@@ -5,12 +5,12 @@
         Form,
         FormGroup,
         Input,
-        Modal,
         ModalBody,
         ModalFooter,
     } from '@sveltestrap/sveltestrap'
     import HelpText from 'admin/lib/HelpText.svelte'
     import Loadable from 'common/Loadable.svelte'
+    import Modal from 'common/Modal.svelte'
     import { api, type SsoProviderDescription } from 'gateway/lib/api'
     import type { ExistingSsoCredential } from './lib/api'
 
@@ -68,7 +68,7 @@
 <Modal
     toggle={_cancel}
     {isOpen}
-    on:open={() => {
+    onopen={() => {
         if (instance) {
             providerId = instance.providerId
             bootstrapValue = instance.bootstrapValue ?? ''
@@ -78,7 +78,7 @@
 >
     <Form
         {validated}
-        on:submit={e => {
+        onsubmit={e => {
             _save()
             e.preventDefault()
         }}
@@ -144,12 +144,12 @@
                 type="submit"
                 color="primary"
                 class="modal-button"
-                on:click={() => (validated = true)}
+                onclick={() => (validated = true)}
             >
                 Save
             </Button>
 
-            <Button class="modal-button" color="secondary" on:click={_cancel}>
+            <Button class="modal-button" color="secondary" onclick={_cancel}>
                 Cancel
             </Button>
         </ModalFooter>

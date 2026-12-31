@@ -10,7 +10,7 @@
     import { reloadServerInfo } from 'gateway/lib/store'
     import Fa from 'svelte-fa'
 
-    export let setupState: SetupState
+    let { setupState }: { setupState: SetupState } = $props()
 
     async function dismiss() {
         if (

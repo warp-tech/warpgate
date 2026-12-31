@@ -22,6 +22,7 @@
     import WebClientStatus from 'common/WebClientStatus.svelte'
     import { reloadServerInfo, serverInfo } from 'gateway/lib/store'
     import { onDestroy, onMount, tick } from 'svelte'
+    import { fromAction } from 'svelte/attachments'
     import { SvelteMap } from 'svelte/reactivity'
     import Fa from 'svelte-fa'
     import { loadTheme } from 'theme'
@@ -319,12 +320,12 @@
 
 <div
     class="ssh-web-client d-flex flex-column"
-    use:observeResize
+    {@attach fromAction(observeResize)}
     style={`background-color: ${THEME.background}`}
 >
     <div class="terminal-area flex-grow-1 position-relative">
         {#each channelOrder as id (id)}
-            {@const channel = channels.get(id)}
+            {const channel = $derived(channels.get(id))}
             {#if channel}
                 <SshTerminalTab
                     bind:this={tabs[id]}
@@ -354,12 +355,14 @@
     <div class="toolbar d-flex align-items-center gap-2 p-2">
         <div class="tab-bar d-flex align-items-stretch gap-2 flex-grow-1">
             {#each channelOrder as id (id)}
-                {@const ch = channels.get(id)}
+                {const ch = $derived(channels.get(id))}
                 {#if ch}
                     <!-- biome-ignore lint/a11y/useSemanticElements: nested -->
                     <div
-                        class="tab btn btn-secondary d-flex align-items-center"
-                        class:active={id === activeChannelId}
+                        class={[
+                            'tab btn btn-secondary d-flex align-items-center',
+                            { active: id === activeChannelId },
+                        ]}
                         tabindex="0"
                         role="button"
                         onclick={() => switchToChannel(id)}

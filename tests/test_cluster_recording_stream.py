@@ -8,17 +8,12 @@ certificate and runs it as the user in the forwarded identity headers, so
 the upgrade must carry those headers just like an HTTP hop.
 """
 
-import time
-from uuid import uuid4
-
 import aiohttp
 import pytest
 
-from .api_client import admin_client
 from .conftest import ProcessManager
-from .test_cluster_recordings import _find_in_progress_terminal_recording_id
-from .test_ssh_proto import common_args, setup_user_and_target
-from .util import read_until, wait_port
+from .test_cluster_recordings import in_progress_recording
+from .util import wait_port
 
 
 class Test:
@@ -35,29 +30,9 @@ class Test:
         wait_port(node_b.http_port, recv=False)
         url_b = f"https://localhost:{node_b.http_port}"
 
-        user, ssh_target = setup_user_and_target(processes, node_a, wg_c_ed25519_pubkey)
-
-        # A session on node A, still open so its recording is in progress.
-        marker = f"cluster-{uuid4().hex}"
-        client = processes.start_ssh_client(
-            f"{user.username}:{ssh_target.name}@localhost",
-            "-p",
-            str(node_a.ssh_port),
-            "-tt",
-            *common_args,
-            f"echo {marker}; sleep 30",
-            password="123",
+        recording_id, _ = in_progress_recording(
+            processes, node_a, wg_c_ed25519_pubkey, timeout
         )
-        read_until(client.stdout, marker.encode(), time.monotonic() + timeout)
-
-        recording_id = None
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline and recording_id is None:
-            with admin_client(url_b) as api:
-                recording_id = _find_in_progress_terminal_recording_id(api)
-            if recording_id is None:
-                time.sleep(0.5)
-        assert recording_id is not None, "no in-progress terminal recording found"
 
         # Node B holds no file for this recording and no live subscription for
         # it, so an upgrade that completes and yields the owner's stream preamble

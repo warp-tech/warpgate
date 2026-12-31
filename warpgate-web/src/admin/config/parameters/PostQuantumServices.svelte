@@ -32,7 +32,7 @@
     </thead>
     <tbody>
         {#each Object.values(PostQuantumService) as service (service)}
-            {@const label = SERVICE_LABELS[service]}
+            {const label = $derived(SERVICE_LABELS[service])}
             <tr>
                 <th scope="row" class="fw-normal pe-5">{label}</th>
                 <td>
