@@ -143,8 +143,10 @@ def require_web_approval(api, user):
             username=user.username,
             credential_policy=sdk.UserRequireCredentialsPolicy(
                 postgres=[
-                    sdk.CredentialKind.PASSWORD,
-                    sdk.CredentialKind.WEBUSERAPPROVAL,
+                    [
+                        sdk.CredentialKind.PASSWORD,
+                        sdk.CredentialKind.WEBUSERAPPROVAL,
+                    ],
                 ],
             ),
         ),

@@ -973,7 +973,10 @@
             "null"
           ],
           "items": {
-            "$ref": "#/$defs/CredentialKind"
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CredentialKind"
+            }
           }
         },
         "kubernetes": {
@@ -982,7 +985,10 @@
             "null"
           ],
           "items": {
-            "$ref": "#/$defs/CredentialKind"
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CredentialKind"
+            }
           }
         },
         "mysql": {
@@ -991,7 +997,10 @@
             "null"
           ],
           "items": {
-            "$ref": "#/$defs/CredentialKind"
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CredentialKind"
+            }
           }
         },
         "postgres": {
@@ -1000,7 +1009,10 @@
             "null"
           ],
           "items": {
-            "$ref": "#/$defs/CredentialKind"
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CredentialKind"
+            }
           }
         },
         "rdp": {
@@ -1009,7 +1021,10 @@
             "null"
           ],
           "items": {
-            "$ref": "#/$defs/CredentialKind"
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CredentialKind"
+            }
           }
         },
         "socks": {
@@ -1018,7 +1033,10 @@
             "null"
           ],
           "items": {
-            "$ref": "#/$defs/CredentialKind"
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CredentialKind"
+            }
           }
         },
         "ssh": {
@@ -1027,7 +1045,10 @@
             "null"
           ],
           "items": {
-            "$ref": "#/$defs/CredentialKind"
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CredentialKind"
+            }
           }
         },
         "vnc": {
@@ -1036,7 +1057,10 @@
             "null"
           ],
           "items": {
-            "$ref": "#/$defs/CredentialKind"
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CredentialKind"
+            }
           }
         }
       }
