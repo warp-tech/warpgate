@@ -467,6 +467,17 @@ struct InputHandler {
 }
 
 impl InputHandler {
+    fn wheel(&self, vertical: bool, rotation: i16) {
+        if rotation != 0 {
+            let _ = self.out.send(Event::Input(DesktopInput::Wheel {
+                x: self.x,
+                y: self.y,
+                vertical,
+                rotation,
+            }));
+        }
+    }
+
     fn emit_pointer(&self) {
         let _ = self.out.send(Event::Input(DesktopInput::Pointer {
             x: self.x,
@@ -540,25 +551,11 @@ impl RdpServerInputHandler for InputHandler {
                 self.y = self.y.saturating_add_signed(clamp_to_i16(y));
                 self.set_button(button_bit(button), pressed);
             }
-            MouseEvent::VerticalScroll { value } => {
-                let _ = self.out.send(Event::Input(DesktopInput::Wheel {
-                    x: self.x,
-                    y: self.y,
-                    vertical: true,
-                    delta: wheel_notches(value),
-                }));
-            }
+            MouseEvent::VerticalScroll { value } => self.wheel(true, value),
+            MouseEvent::HorizontalScroll { value } => self.wheel(false, value),
             MouseEvent::Scroll { x, y } => {
-                // High-resolution (ainput) 2D scroll: prefer the vertical axis.
-                let (vertical, magnitude) = if y != 0 { (true, y) } else { (false, x) };
-                if magnitude != 0 {
-                    let _ = self.out.send(Event::Input(DesktopInput::Wheel {
-                        x: self.x,
-                        y: self.y,
-                        vertical,
-                        delta: i16::try_from(magnitude.signum()).unwrap_or(0),
-                    }));
-                }
+                self.wheel(true, ainput_wheel_rotation(y));
+                self.wheel(false, ainput_wheel_rotation(x));
             }
             MouseEvent::RelMove { x, y } => {
                 self.x = self.x.saturating_add_signed(clamp_to_i16(x));
@@ -571,20 +568,13 @@ impl RdpServerInputHandler for InputHandler {
     }
 }
 
-/// RDP carries wheel rotation in units of 120 per detent; Warpgate's shared `Wheel` input
-/// is a notch count (re-multiplied by 120 downstream), so divide, preserving sign for
-/// sub-detent high-resolution wheels.
-const fn wheel_notches(value: i16) -> i16 {
-    let notches = value / 120;
-    if notches == 0 {
-        value.signum()
-    } else {
-        notches
-    }
+/// Wheel rotation on the ainput channel is 16.16 fixed point. FreeRDP sends the classic
+/// rotation units shifted left by 16 bits
+fn ainput_wheel_rotation(value: i32) -> i16 {
+    clamp_to_i16(value / 0x1_0000)
 }
 
-/// Bit index of `button` in the viewer-side button mask (matches the browser's
-/// `MouseEvent.buttons` order).
+/// Bit index of `button` in the `DesktopInput::Pointer` button mask
 const fn button_bit(button: MouseButton) -> u8 {
     match button {
         MouseButton::Left => 0,
@@ -907,6 +897,63 @@ mod tls_tests {
                 .unwrap()
                 .name(),
             rustls::NamedGroup::X25519MLKEM768
+        );
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+
+    /// (vertical, rotation) of each wheel input that the handler forwards for `events`
+    fn forwarded(events: impl IntoIterator<Item = MouseEvent>) -> Vec<(bool, i16)> {
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let mut handler = InputHandler {
+            out,
+            x: 0,
+            y: 0,
+            buttons: 0,
+        };
+        for event in events {
+            handler.mouse(event);
+        }
+        let mut wheels = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let Event::Input(DesktopInput::Wheel {
+                vertical, rotation, ..
+            }) = event
+            {
+                wheels.push((vertical, rotation));
+            }
+        }
+        wheels
+    }
+
+    #[test]
+    fn rotation_is_forwarded_exactly() {
+        assert_eq!(
+            forwarded([
+                MouseEvent::VerticalScroll { value: 15 },
+                MouseEvent::VerticalScroll { value: -240 },
+                MouseEvent::HorizontalScroll { value: 120 },
+                MouseEvent::VerticalScroll { value: 0 },
+            ]),
+            [(true, 15), (true, -240), (false, 120)]
+        );
+    }
+
+    #[test]
+    fn ainput_rotation_is_scaled_down_on_both_axes() {
+        assert_eq!(
+            forwarded([
+                MouseEvent::Scroll { x: 0, y: 120 << 16 },
+                MouseEvent::Scroll {
+                    x: -(15 << 16),
+                    y: 30 << 16
+                },
+                MouseEvent::Scroll { x: 0, y: 0 },
+            ]),
+            [(true, 120), (true, 30), (false, -15)]
         );
     }
 }
