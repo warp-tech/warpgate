@@ -13,7 +13,7 @@ use super::{Error, Recorder, Result};
 use crate::protocols::framebuffer::{Framebuffer, Rect, encode_png_rgba};
 use crate::recordings::RecordingWriterOpener;
 use crate::recordings::writer::NDJsonRecordingWriter;
-use crate::{DesktopEvent, DesktopInput, DesktopRect, LogonState};
+use crate::{DesktopEvent, DesktopInput, DesktopRect, LogonState, WheelNotches};
 
 const MAX_GOP_BYTES: usize = 2_000_000;
 const MAX_GOP_SECONDS: f32 = 10.0;
@@ -132,7 +132,8 @@ pub enum DesktopRecordingItem {
         extended: bool,
         down: bool,
     },
-    /// A viewer mouse-wheel scroll (client -> server), captured for audit.
+    /// A viewer mouse-wheel scroll (client -> server), captured for audit. `delta` is in
+    /// whole notches. Positive is up or right
     WheelInput {
         time: f32,
         x: u16,
@@ -202,6 +203,7 @@ struct RecorderState {
     /// Oldest first
     pending: Vec<Pending>,
     flush_scheduled: bool,
+    wheel: WheelNotches,
     // reusable scratch buffers (cleared + refilled, never reallocated per frame)
     rgba_scratch: Vec<u8>,
     png_out: Vec<u8>,
@@ -225,6 +227,7 @@ impl RecorderState {
             duration: 0.0,
             pending: Vec::new(),
             flush_scheduled: false,
+            wheel: WheelNotches::default(),
             rgba_scratch: Vec::new(),
             png_out: Vec::new(),
         }
@@ -572,15 +575,22 @@ impl DesktopRecorder {
                 x,
                 y,
                 vertical,
-                delta,
-                ..
-            } => DesktopRecordingItem::WheelInput {
-                time,
-                x: *x,
-                y: *y,
-                vertical: *vertical,
-                delta: *delta,
-            },
+                rotation,
+            } => {
+                // A touchpad gesture is hundreds of events. One item per notch keeps
+                // the audit track short
+                let delta = st.wheel.add(*vertical, *rotation);
+                if delta == 0 {
+                    return Ok(());
+                }
+                DesktopRecordingItem::WheelInput {
+                    time,
+                    x: *x,
+                    y: *y,
+                    vertical: *vertical,
+                    delta,
+                }
+            }
             DesktopInput::Clipboard(text) => DesktopRecordingItem::ClipboardInput {
                 time,
                 text: text.clone(),

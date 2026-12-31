@@ -120,8 +120,6 @@ where
         x: 0,
         y: 0,
         buttons: 0,
-        wheel_v: 0,
-        wheel_h: 0,
     };
     let validator: Arc<dyn CredentialValidator> = Arc::new(Validator {
         out: out_tx.clone(),
@@ -466,41 +464,18 @@ struct InputHandler {
     x: u16,
     y: u16,
     buttons: u8,
-    /// Wheel rotation units received but not yet forwarded (less than one notch).
-    wheel_v: i32,
-    wheel_h: i32,
 }
 
 impl InputHandler {
-    /// Forward wheel movement. High-resolution wheels and touchpads send a fraction of a
-    /// notch per event (e.g. 15 of 120 units). The exact rotation goes along in `units`
-    /// for targets that take it; `delta` counts whole notches, with the remainder carried
-    /// over, so eight 15-unit events add up to one notch instead of eight.
-    fn wheel(&mut self, vertical: bool, value: i16) {
-        let acc = if vertical {
-            &mut self.wheel_v
-        } else {
-            &mut self.wheel_h
-        };
-        // A change of direction drops what was left over from the other way.
-        if (*acc > 0 && value < 0) || (*acc < 0 && value > 0) {
-            *acc = 0;
+    fn wheel(&self, vertical: bool, rotation: i16) {
+        if rotation != 0 {
+            let _ = self.out.send(Event::Input(DesktopInput::Wheel {
+                x: self.x,
+                y: self.y,
+                vertical,
+                rotation,
+            }));
         }
-        *acc += i32::from(value);
-        let notches = *acc / WHEEL_UNITS_PER_NOTCH;
-        tracing::trace!(vertical, value, notches, "wheel");
-        if value == 0 {
-            return;
-        }
-        *acc -= notches * WHEEL_UNITS_PER_NOTCH;
-        let delta = i16::try_from(notches).unwrap_or(if notches > 0 { i16::MAX } else { i16::MIN });
-        let _ = self.out.send(Event::Input(DesktopInput::Wheel {
-            x: self.x,
-            y: self.y,
-            vertical,
-            delta,
-            units: Some(value),
-        }));
     }
 
     fn emit_pointer(&self) {
@@ -579,17 +554,8 @@ impl RdpServerInputHandler for InputHandler {
             MouseEvent::VerticalScroll { value } => self.wheel(true, value),
             MouseEvent::HorizontalScroll { value } => self.wheel(false, value),
             MouseEvent::Scroll { x, y } => {
-                // High-resolution (ainput) 2D scroll: prefer the vertical axis.
-                let (vertical, magnitude) = if y != 0 { (true, y) } else { (false, x) };
-                if magnitude != 0 {
-                    let _ = self.out.send(Event::Input(DesktopInput::Wheel {
-                        x: self.x,
-                        y: self.y,
-                        vertical,
-                        delta: i16::try_from(magnitude.signum()).unwrap_or(0),
-                        units: None,
-                    }));
-                }
+                self.wheel(true, ainput_wheel_rotation(y));
+                self.wheel(false, ainput_wheel_rotation(x));
             }
             MouseEvent::RelMove { x, y } => {
                 self.x = self.x.saturating_add_signed(clamp_to_i16(x));
@@ -602,12 +568,13 @@ impl RdpServerInputHandler for InputHandler {
     }
 }
 
-/// RDP carries wheel rotation in units of 120 per detent; Warpgate's shared `Wheel` input
-/// is a notch count (re-multiplied by 120 downstream).
-const WHEEL_UNITS_PER_NOTCH: i32 = 120;
+/// Wheel rotation on the ainput channel is 16.16 fixed point. FreeRDP sends the classic
+/// rotation units shifted left by 16 bits
+fn ainput_wheel_rotation(value: i32) -> i16 {
+    clamp_to_i16(value / 0x1_0000)
+}
 
-/// Bit index of `button` in the viewer-side button mask (matches the browser's
-/// `MouseEvent.buttons` order).
+/// Bit index of `button` in the `DesktopInput::Pointer` button mask
 const fn button_bit(button: MouseButton) -> u8 {
     match button {
         MouseButton::Left => 0,
@@ -938,83 +905,55 @@ mod tls_tests {
 mod wheel_tests {
     use super::*;
 
-    fn handler() -> (InputHandler, mpsc::UnboundedReceiver<Event>) {
-        let (out, rx) = mpsc::unbounded_channel();
-        let h = InputHandler {
+    /// (vertical, rotation) of each wheel input that the handler forwards for `events`
+    fn forwarded(events: impl IntoIterator<Item = MouseEvent>) -> Vec<(bool, i16)> {
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let mut handler = InputHandler {
             out,
             x: 0,
             y: 0,
             buttons: 0,
-            wheel_v: 0,
-            wheel_h: 0,
         };
-        (h, rx)
-    }
-
-    /// (vertical, whole notches, exact units) per forwarded wheel event.
-    fn wheels(rx: &mut mpsc::UnboundedReceiver<Event>) -> Vec<(bool, i16, Option<i16>)> {
-        let mut v = Vec::new();
-        while let Ok(e) = rx.try_recv() {
+        for event in events {
+            handler.mouse(event);
+        }
+        let mut wheels = Vec::new();
+        while let Ok(event) = rx.try_recv() {
             if let Event::Input(DesktopInput::Wheel {
-                vertical,
-                delta,
-                units,
-                ..
-            }) = e
+                vertical, rotation, ..
+            }) = event
             {
-                v.push((vertical, delta, units));
+                wheels.push((vertical, rotation));
             }
         }
-        v
+        wheels
     }
 
     #[test]
-    fn whole_notches_pass_through() {
-        let (mut h, mut rx) = handler();
-        h.mouse(MouseEvent::VerticalScroll { value: 120 });
-        h.mouse(MouseEvent::VerticalScroll { value: -240 });
+    fn rotation_is_forwarded_exactly() {
         assert_eq!(
-            wheels(&mut rx),
-            vec![(true, 1, Some(120)), (true, -2, Some(-240))]
+            forwarded([
+                MouseEvent::VerticalScroll { value: 15 },
+                MouseEvent::VerticalScroll { value: -240 },
+                MouseEvent::HorizontalScroll { value: 120 },
+                MouseEvent::VerticalScroll { value: 0 },
+            ]),
+            [(true, 15), (true, -240), (false, 120)]
         );
     }
 
     #[test]
-    fn fractions_keep_their_units_and_add_up_to_one_notch() {
-        let (mut h, mut rx) = handler();
-        for _ in 0..8 {
-            h.mouse(MouseEvent::VerticalScroll { value: 15 });
-        }
-        let events = wheels(&mut rx);
-        assert_eq!(events.len(), 8);
-        assert!(events.iter().all(|&(v, _, u)| v && u == Some(15)));
-        assert_eq!(events.iter().map(|&(_, d, _)| d).sum::<i16>(), 1);
-        assert_eq!(events[7].1, 1);
-        for _ in 0..7 {
-            h.mouse(MouseEvent::VerticalScroll { value: -15 });
-        }
-        assert!(
-            wheels(&mut rx)
-                .iter()
-                .all(|&(_, d, u)| d == 0 && u == Some(-15))
-        );
-    }
-
-    #[test]
-    fn direction_change_drops_the_remainder() {
-        let (mut h, mut rx) = handler();
-        h.mouse(MouseEvent::VerticalScroll { value: 100 });
-        h.mouse(MouseEvent::VerticalScroll { value: -120 });
+    fn ainput_rotation_is_scaled_down_on_both_axes() {
         assert_eq!(
-            wheels(&mut rx),
-            vec![(true, 0, Some(100)), (true, -1, Some(-120))]
+            forwarded([
+                MouseEvent::Scroll { x: 0, y: 120 << 16 },
+                MouseEvent::Scroll {
+                    x: -(15 << 16),
+                    y: 30 << 16
+                },
+                MouseEvent::Scroll { x: 0, y: 0 },
+            ]),
+            [(true, 120), (true, 30), (false, -15)]
         );
-    }
-
-    #[test]
-    fn horizontal_is_forwarded() {
-        let (mut h, mut rx) = handler();
-        h.mouse(MouseEvent::HorizontalScroll { value: 120 });
-        assert_eq!(wheels(&mut rx), vec![(false, 1, Some(120))]);
     }
 }

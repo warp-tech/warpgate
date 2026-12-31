@@ -22,7 +22,7 @@ use warpgate_tls::TlsCryptoLevel;
 use super::storage::{RecordingSink, RemoteUpload};
 use super::*;
 use crate::protocols::framebuffer::{Framebuffer, encode_png_rgba};
-use crate::{DesktopEvent, DesktopRect};
+use crate::{DesktopEvent, DesktopInput, DesktopRect};
 
 /// A recording made of two files, like a terminal recording's data + index.
 struct TwoFiles {
@@ -873,6 +873,33 @@ async fn a_burst_is_recorded_as_one_frame_without_a_later_event() {
     };
     // A frame written by `Drop` would carry the time of the last event
     assert!(first >= 0.19 && second >= 0.79, "{frames:?}");
+}
+
+#[tokio::test]
+async fn a_wheel_is_recorded_once_per_completed_notch() {
+    let h = Harness::new(None).await;
+    let recorder = h.desktop_recorder(5).await;
+    for rotation in [15, 60, 60, -240] {
+        let input = DesktopInput::Wheel {
+            x: 1,
+            y: 2,
+            vertical: true,
+            rotation,
+        };
+        recorder.write_input(&input).await.unwrap();
+    }
+    drop(recorder);
+
+    let deltas: Vec<i16> = h
+        .items()
+        .await
+        .iter()
+        .filter_map(|item| match item {
+            DesktopRecordingItem::WheelInput { delta, .. } => Some(*delta),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deltas, [1, -2]);
 }
 
 /// Dropping and merging held updates must not change the replayed image
