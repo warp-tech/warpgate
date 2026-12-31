@@ -48,7 +48,7 @@
 {/if}
 
 {#if credentials.mode === 'ManagedIdentity'}
-    {@const creds = credentials}
+    {const creds = $derived(credentials)}
     <FormGroup floating label="Client ID (blank = system-assigned)">
         <input
             type="text"
@@ -65,7 +65,7 @@
         AZURE_FEDERATED_TOKEN_FILE.
     </HelpText>
 {:else if credentials.mode === 'ServicePrincipal'}
-    {@const creds = credentials}
+    {const creds = $derived(credentials)}
     <FormGroup floating label="Tenant ID">
         <input
             type="text"

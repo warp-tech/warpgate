@@ -30,8 +30,8 @@
                 {pattern}
                 maxlength={1024}
                 {value}
-                on:input={e => {
-                    values[index] = e.target.value
+                oninput={e => {
+                    values[index] = e.currentTarget.value
                     values = [...values]
                 }}
             />
@@ -40,7 +40,7 @@
                 color="link"
                 size="sm"
                 title="Remove"
-                on:click={() => (values = values.filter((_, i) => i !== index))}
+                onclick={() => (values = values.filter((_, i) => i !== index))}
             >
                 <Fa icon={faTrash} />
             </Button>
@@ -52,7 +52,7 @@
         color="secondary"
         size="sm"
         disabled={values.length >= 256}
-        on:click={() => (values = [...values, ''])}
+        onclick={() => (values = [...values, ''])}
     >
         <Fa icon={faPlus} class="me-1" />
         <div>{addLabel}</div>
