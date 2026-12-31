@@ -22,7 +22,7 @@ use futures::future::BoxFuture;
 use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional};
 use tokio::sync::mpsc::{Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel};
 use tracing::{Instrument, debug, error, info, info_span, warn};
-use warpgate_common::helpers::net::accept_loop;
+use warpgate_common::helpers::net::{SpeaksFirst, accept_loop};
 use warpgate_common::{ListenEndpoint, Protocol, TargetRdpOptions, WarpgateError};
 use warpgate_core::recordings::DesktopRecorder;
 use warpgate_core::{
@@ -99,6 +99,7 @@ pub async fn bind_server(
             "RDP connection",
             listener,
             proxy_protocol,
+            SpeaksFirst::Client,
             services.login_protection.clone(),
             move |stream, remote_address, pre_auth| {
                 let services = services.clone();

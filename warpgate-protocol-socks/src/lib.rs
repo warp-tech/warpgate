@@ -7,7 +7,9 @@ use anyhow::{Context, Result};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use tracing::{Instrument, error, info, info_span, warn};
-use warpgate_common::helpers::net::{ConnectionCloseWatcher, accept_loop, enable_tcp_keepalive};
+use warpgate_common::helpers::net::{
+    ConnectionCloseWatcher, SpeaksFirst, accept_loop, enable_tcp_keepalive,
+};
 use warpgate_common::{ListenEndpoint, Protocol};
 use warpgate_core::{AbortSessionHandle, ProtocolServer, Services, State, UserSessionStateInit};
 use warpgate_tls::TlsCertificateAndPrivateKey;
@@ -41,6 +43,7 @@ impl ProtocolServer for SocksProtocolServer {
                 "SOCKS connection",
                 listener,
                 proxy_protocol,
+                SpeaksFirst::Client,
                 services.login_protection.clone(),
                 move |stream, remote_address, pre_auth| {
                     let services = services.clone();

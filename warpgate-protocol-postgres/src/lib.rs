@@ -11,7 +11,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use session::PostgresSession;
 use tracing::{Instrument, error, info, warn};
-use warpgate_common::helpers::net::{accept_loop, enable_tcp_keepalive};
+use warpgate_common::helpers::net::{SpeaksFirst, accept_loop, enable_tcp_keepalive};
 use warpgate_common::{ListenEndpoint, Protocol};
 use warpgate_core::{AbortSessionHandle, ProtocolServer, Services, State, UserSessionStateInit};
 use warpgate_tls::{PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey};
@@ -56,6 +56,7 @@ impl ProtocolServer for PostgresProtocolServer {
                 "PostgreSQL connection",
                 listener,
                 proxy_protocol,
+                SpeaksFirst::Client,
                 services.login_protection.clone(),
                 move |stream, remote_address, pre_auth| {
                     let tls_config = tls_config.clone();
