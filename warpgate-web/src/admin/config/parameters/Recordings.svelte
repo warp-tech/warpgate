@@ -6,6 +6,7 @@
         type ParameterValues,
         PostQuantumService,
         Protocol,
+        type RecordingsStorageConfig,
     } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
     import Section from 'admin/lib/Section.svelte'
@@ -20,6 +21,55 @@
                 parameters.postQuantumOnlyServices.includes(
                     PostQuantumService.RecordingStorage,
                 )),
+    )
+
+    // The server only reuses the stored secret while none of these change
+    function secretDestination(storage: RecordingsStorageConfig): string {
+        const { kind } = storage
+        if (kind === 'S3') {
+            const { bucket, region, endpoint, pathStyle, credentials } = storage
+            return JSON.stringify([
+                kind,
+                bucket,
+                region,
+                endpoint,
+                pathStyle,
+                credentials.mode === 'Static' && credentials.accessKeyId,
+            ])
+        }
+        if (kind === 'Azure') {
+            const { account, container, endpoint, credentials } = storage
+            return JSON.stringify([
+                kind,
+                account,
+                container,
+                endpoint,
+                credentials.mode === 'ServicePrincipal' && [
+                    credentials.tenantId,
+                    credentials.clientId,
+                ],
+            ])
+        }
+        return kind
+    }
+
+    let savedDestination: string | undefined = $state()
+
+    function rememberDestination(): void {
+        savedDestination =
+            parameters && secretDestination(parameters.recordingsStorage)
+    }
+
+    $effect(() => {
+        if (parameters && savedDestination === undefined) {
+            rememberDestination()
+        }
+    })
+
+    const secretStored = $derived(
+        !!parameters &&
+            secretDestination(parameters.recordingsStorage) ===
+                savedDestination,
     )
 
     // Switching the storage kind / credential mode replaces the object with a
@@ -95,6 +145,7 @@
         'recordingsStorage',
     ]}
     bind:parameters
+    onsaved={rememberDestination}
 >
     {#snippet children(parameters)}
         <label for="recordingsEnable" class="d-flex align-items-center mb-4">
@@ -219,7 +270,8 @@
                                 type="password"
                                 class="form-control"
                                 autocomplete="off"
-                                placeholder="********"
+                                required={!secretStored}
+                                placeholder={secretStored ? 'Unchanged' : ''}
                                 bind:value={creds.secretAccessKey}
                             >
                         </FormGroup>
@@ -269,6 +321,7 @@
                     <AzureCredentialsForm
                         id="recordingsAzureCredentialMode"
                         bind:credentials={azure.credentials}
+                        {secretStored}
                         help="A storage account key cannot be used: the Azure SDK authenticates with Entra ID only."
                     />
                 {/if}

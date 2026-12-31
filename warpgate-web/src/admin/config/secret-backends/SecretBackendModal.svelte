@@ -176,8 +176,7 @@
                 <div class="mt-4">
                     <AzureCredentialsForm
                         bind:credentials={azureCredentials}
-                        secretRequired={!secretStored}
-                        {secretPlaceholder}
+                        {secretStored}
                     />
                 </div>
             {:else}

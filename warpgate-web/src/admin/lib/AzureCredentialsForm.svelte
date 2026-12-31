@@ -6,19 +6,12 @@
     interface Props {
         credentials: AzureCredentials
         id?: string
-        // The API returns a stored client secret as blank
-        secretRequired?: boolean
-        secretPlaceholder?: string
+        // The server keeps its stored client secret if the field is left blank
+        secretStored: boolean
         help?: string
     }
 
-    let {
-        credentials = $bindable(),
-        id,
-        secretRequired = false,
-        secretPlaceholder = '********',
-        help,
-    }: Props = $props()
+    let { credentials = $bindable(), id, secretStored, help }: Props = $props()
 
     // Each mode has different fields. A switch replaces the whole object
     function setMode(mode: string): void {
@@ -96,8 +89,8 @@
             type="password"
             class="form-control"
             autocomplete="off"
-            required={secretRequired}
-            placeholder={secretPlaceholder}
+            required={!secretStored}
+            placeholder={secretStored ? 'Unchanged' : ''}
             bind:value={creds.clientSecret}
         >
     </FormGroup>
