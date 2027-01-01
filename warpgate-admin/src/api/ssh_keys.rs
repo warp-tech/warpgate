@@ -96,8 +96,7 @@ struct GenerateSSHClientKeyRequest {
 struct ImportSshClientKeyReferenceRequest {
     #[oai(validator(max_length = 255))]
     label: String,
-    /// A `secret://` reference that must resolve to
-    /// a private key in OpenSSH or PKCS#8 PEM format.
+    /// A `secret://` reference to a private key in OpenSSH or PKCS#8 PEM format
     #[oai(validator(max_length = 1024))]
     reference: String,
     is_default: bool,

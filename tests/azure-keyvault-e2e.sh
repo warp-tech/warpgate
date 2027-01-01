@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 #
-# Creates a temporary Azure key vault, runs the Key Vault secret backend tests
-# against it and deletes everything again. There is no Key Vault emulator.
+# Runs the Key Vault backend tests against a temporary Azure key vault and deletes
+# it afterwards. There is no Key Vault emulator.
 #
-# All resources share one random suffix and one resource group. The vault's
-# firewall only allows the public IP of this machine. Teardown also purges the
-# vault, because a soft-deleted vault keeps its name reserved.
+# The vault's firewall only allows the public IP of this machine. Teardown purges
+# the vault, because a soft-deleted vault keeps its name reserved.
 #
-# SSH_E2E=1 also creates a small Linux VM that trusts the vault's signing key as
-# a user CA, and logs in to it through a Warpgate SSH target.
+# SSH_E2E=1 also creates a Linux VM that trusts the vault's signing key as a user
+# CA, and logs in to it through Warpgate.
 #
 # Usage:   SUBSCRIPTION=<name or id> tests/azure-keyvault-e2e.sh [pytest args...]
 #          KEEP=1 ... tests/azure-keyvault-e2e.sh    # leave the resources up
@@ -16,8 +15,7 @@
 #
 set -euo pipefail
 
-# No default: the account's current subscription may be the wrong place for
-# temporary resources
+# No default, because the current subscription may not be meant for temporary resources
 SUBSCRIPTION="${SUBSCRIPTION:?set SUBSCRIPTION to the subscription name or id to provision in}"
 LOCATION="${LOCATION:-westeurope}"
 SUFFIX="$(python3 -c 'import secrets, string; print("".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(8)))')"
@@ -91,8 +89,7 @@ az group create --name "$RG" --location "$LOCATION" \
     --tags purpose=warpgate-kv-e2e ephemeral=true -o none
 
 echo "==> Creating key vault $VAULT"
-# Purge protection stays unset because teardown purges the vault. Azure rejects
-# an explicit false
+# Purge protection would block the teardown. Azure rejects an explicit false
 az keyvault create \
     --name "$VAULT" \
     --resource-group "$RG" \
@@ -108,8 +105,8 @@ VAULT_SCOPE="$(az keyvault show --name "$VAULT" --query id -o tsv)"
 VAULT_URL="$(az keyvault show --name "$VAULT" --query properties.vaultUri -o tsv)"
 
 echo "==> Granting the signed-in user secret and key access"
-# The seeding below and the DeveloperTools tests run as the signed-in user.
-# Owning the vault does not grant access to its contents
+# The signed-in user seeds the vault and runs the DeveloperTools tests. Owning the vault
+# does not grant access to its contents
 CURRENT_USER_ID="$(az ad signed-in-user show --query id -o tsv)"
 for role in "Key Vault Secrets Officer" "Key Vault Crypto Officer"; do
     az role assignment create \
@@ -120,7 +117,7 @@ for role in "Key Vault Secrets Officer" "Key Vault Crypto Officer"; do
 done
 
 echo "==> Creating service principal $SP_NAME"
-# The minimum that the backend needs: read secrets, sign with keys
+# The backend only has to read secrets and sign with keys
 SP_JSON="$(az ad sp create-for-rbac \
     --name "$SP_NAME" \
     --role "Key Vault Secrets User" \
@@ -134,7 +131,7 @@ az role assignment create \
     --scope "$VAULT_SCOPE" -o none
 
 echo "==> Waiting for the role assignments to propagate"
-# Entra role assignments take a while to apply. Until then requests fail with 403
+# New role assignments take a while to apply. Requests fail with 403 until then
 sleep 45
 
 echo "==> Writing the test secrets"
@@ -162,15 +159,15 @@ if [ "$SSH_E2E" = "1" ]; then
     az keyvault key create --vault-name "$VAULT" --name "$CA_KEY" --kty EC --curve P-256 \
         --ops sign verify -o none
     SSH_TMP="$(mktemp -d)"
-    # The CA's public key in the one-line format that sshd reads
+    # sshd reads CA keys in the one-line OpenSSH format
     az keyvault key download --vault-name "$VAULT" --name "$CA_KEY" --encoding PEM \
         --file "$SSH_TMP/ca.pem"
     ssh-keygen -i -m PKCS8 -f "$SSH_TMP/ca.pem" > "$SSH_TMP/ca.pub"
     ssh-keygen -lf "$SSH_TMP/ca.pub"
 
     echo "==> Creating the VM $VM_NAME"
-    # Only this machine may connect to port 22. The tests log in with certificates,
-    # not with this key
+    # Port 22 only accepts this machine. The tests log in with certificates, not with
+    # this key
     ssh-keygen -q -t ed25519 -N "" -f "$SSH_TMP/vm_key"
     az network nsg create --resource-group "$RG" --name "$VM_NAME-nsg" -o none
     az network nsg rule create --resource-group "$RG" --nsg-name "$VM_NAME-nsg" \
@@ -184,8 +181,8 @@ if [ "$SSH_E2E" = "1" ]; then
         --query publicIpAddress -o tsv)"
 
     echo "==> Trusting the vault key as a user CA on the VM"
-    # sshd uses the first value it finds, and Ubuntu includes sshd_config.d first.
-    # A drop-in therefore overrides any later TrustedUserCAKeys
+    # sshd keeps the first value that it finds. Ubuntu reads sshd_config.d before the
+    # rest of sshd_config
     CA_PUB="$(cat "$SSH_TMP/ca.pub")"
     ca_install_output="$(az vm run-command invoke --resource-group "$RG" --name "$VM_NAME" \
         --command-id RunShellScript --query 'value[0].message' -o tsv --scripts "

@@ -1,8 +1,7 @@
 """End-to-end tests for the Azure Key Vault secret backend.
 
-These need a real key vault: there is no Key Vault emulator. Set the
-environment below to run them; without it the whole module is skipped, which
-is what CI does.
+These need a real key vault, because there is no emulator. The module is skipped
+unless this environment is set:
 
     WARPGATE_AZURE_TEST_KEYVAULT_URL   https://<name>.vault.azure.net
     WARPGATE_AZURE_TEST_SECRET_NAME    a secret holding "hunter2"
@@ -21,8 +20,8 @@ is what CI does.
     WARPGATE_AZURE_TEST_SSH_USER
     WARPGATE_AZURE_TEST_SSH_CA_KEY
 
-`tests/azure-keyvault-e2e.sh` provisions all of this against a temporary
-resource group and removes it afterwards.
+`tests/azure-keyvault-e2e.sh` creates all of this in a temporary resource group
+and deletes it afterwards.
 """
 
 import os
@@ -67,7 +66,7 @@ def _credentials(mode):
             "client_secret": CLIENT_SECRET,
         }
     if mode == "DeveloperTools":
-        # Needs an `az login` in the environment that runs the tests
+        # Requires an `az login` on the machine that runs the tests
         return {"mode": "DeveloperTools"}
     raise AssertionError(f"unsupported mode {mode}")
 
@@ -136,17 +135,17 @@ class TestSecretBackendAzureKeyVault:
 
     def test_bad_references_are_refused(self, processes: ProcessManager):
         _, url, _ = _start(processes, "ServicePrincipal")
-        # A field of a secret that is not JSON
+        # The secret is not JSON
         assert _resolve_status(url, f"secret://{BACKEND}/{SECRET_NAME}#password") == 400
         if JSON_SECRET:
-            # A field the JSON secret does not have
+            # The JSON secret has no such field
             assert _resolve_status(url, f"secret://{BACKEND}/{JSON_SECRET}#user") == 404
-        # A version that does not exist
+        # No such version
         assert (
             _resolve_status(url, f"secret://{BACKEND}/{SECRET_NAME}/{'0' * 32}") == 404
         )
         if OTHER_SECRET:
-            # Exists and is readable, but not on the backend's allowed list
+            # Exists but is not on the backend's allowed list
             assert _resolve_status(url, f"secret://{BACKEND}/{OTHER_SECRET}") == 403
 
     def test_client_secret_is_never_returned(self, processes: ProcessManager):
@@ -158,7 +157,7 @@ class TestSecretBackendAzureKeyVault:
 
     def test_a_blank_secret_keeps_the_stored_one(self, processes: ProcessManager):
         _, url, created = _start(processes, "ServicePrincipal")
-        # The UI also sends the redacted form back
+        # The UI sends the redacted secret back
         request = {
             k: created[k]
             for k in ("name", "backend_type", "address", "auth", "allowed_paths")

@@ -19,8 +19,8 @@ pub struct Model {
     #[sea_orm(column_type = "Json")]
     pub auth: SecretBackendAuth,
     pub tls_skip_verify: bool,
-    /// One path prefix per line: `mount/path`, `mount/sign/role` for SSH signing,
-    /// or an exact name for Azure Key Vault. Empty allows every path
+    /// One path prefix per line: `mount/path` for KV secrets, `mount/sign/role` for SSH
+    /// signing, an exact name for Azure Key Vault. Empty allows any
     #[sea_orm(column_type = "Text")]
     pub allowed_paths: String,
     /// One tag filter per line, `key=value` or `key` for any value
@@ -42,8 +42,7 @@ impl Model {
         lines(&self.allowed_tags)
     }
 
-    /// Whether the filters refuse every SSH certificate. Vault and OpenBao signing
-    /// roles have no tags and can only be allowed by a path prefix
+    /// Signing roles have no tags. Only a path prefix can allow them
     pub fn refuses_signing(&self) -> bool {
         self.backend_type != BackendType::AzureKeyVault
             && self.allowed_paths().is_empty()

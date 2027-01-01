@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.32.0-54-gd5831cd05-modified"
+    "version": "v0.32.0-67-g32a39dd84-modified"
   },
   "servers": [
     {
@@ -5226,14 +5226,14 @@
         "operationId": "check_secret_backend_health"
       }
     },
-    "/secret-backends/preview": {
+    "/secret-backends/test": {
       "post": {
-        "summary": "Lists the items that an unsaved configuration gives access to. Secret\nvalues are never returned",
+        "summary": "Lists the items of an unsaved configuration, without secret values",
         "requestBody": {
           "content": {
             "application/json; charset=utf-8": {
               "schema": {
-                "$ref": "#/components/schemas/PreviewRequest"
+                "$ref": "#/components/schemas/SecretBackendTestRequest"
               }
             }
           },
@@ -5262,12 +5262,12 @@
             "CookieSecurityScheme": []
           }
         ],
-        "operationId": "preview_secret_backend"
+        "operationId": "test_secret_backend"
       }
     },
     "/secret-backends/{id}/items": {
       "get": {
-        "summary": "Lists the enabled items of a saved backend that its filters allow",
+        "summary": "Lists the enabled items that the filters allow, without secret values",
         "parameters": [
           {
             "name": "id",
@@ -5309,7 +5309,7 @@
     },
     "/secret-backends/{id}/item-details": {
       "get": {
-        "summary": "Lists the versions of a secret and, with `fields`, the names of the keys\nof its JSON value. Secret values are never returned",
+        "summary": "Lists the versions of a secret. With `fields`, also lists the keys of its JSON\nvalue",
         "parameters": [
           {
             "name": "id",
@@ -5342,7 +5342,7 @@
               "pattern": "^[A-Za-z0-9]+$"
             },
             "in": "query",
-            "description": "The version to read `fields` from, the current one by default. Azure Key\nVault only",
+            "description": "Azure Key Vault only. The version to read `fields` from, the newest by\ndefault",
             "required": false,
             "deprecated": false,
             "explode": true
@@ -6462,7 +6462,7 @@
       },
       "AzureCredentials": {
         "type": "object",
-        "description": "How a client authenticates to Azure Storage or Key Vault.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "description": "Entra ID credentials for Azure Storage and Key Vault. The storage SDK has no\nshared-key support",
         "oneOf": [
           {
             "$ref": "#/components/schemas/AzureCredentials_ManagedIdentityCredentials"
@@ -6488,7 +6488,7 @@
         }
       },
       "AzureCredentials_DeveloperToolsCredentials": {
-        "description": "How a client authenticates to Azure Storage or Key Vault.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "description": "Entra ID credentials for Azure Storage and Key Vault. The storage SDK has no\nshared-key support",
         "allOf": [
           {
             "type": "object",
@@ -6511,7 +6511,7 @@
         ]
       },
       "AzureCredentials_ManagedIdentityCredentials": {
-        "description": "How a client authenticates to Azure Storage or Key Vault.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "description": "Entra ID credentials for Azure Storage and Key Vault. The storage SDK has no\nshared-key support",
         "allOf": [
           {
             "type": "object",
@@ -6534,7 +6534,7 @@
         ]
       },
       "AzureCredentials_ServicePrincipalCredentials": {
-        "description": "How a client authenticates to Azure Storage or Key Vault.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "description": "Entra ID credentials for Azure Storage and Key Vault. The storage SDK has no\nshared-key support",
         "allOf": [
           {
             "type": "object",
@@ -6557,7 +6557,7 @@
         ]
       },
       "AzureCredentials_WorkloadIdentityCredentials": {
-        "description": "How a client authenticates to Azure Storage or Key Vault.\n\nEvery mode is Entra ID, because that is all the SDK has: `azure_storage_blob`\n1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key\ncredential, so a storage-account key cannot be used to authenticate here.\n`ServicePrincipal` is the way to hand Warpgate explicit credentials.",
+        "description": "Entra ID credentials for Azure Storage and Key Vault. The storage SDK has no\nshared-key support",
         "allOf": [
           {
             "type": "object",
@@ -6582,7 +6582,6 @@
       "AzureKeyVaultAuth": {
         "type": "object",
         "title": "AzureKeyVaultAuth",
-        "description": "Entra ID sign-in for an Azure Key Vault backend",
         "required": [
           "credentials"
         ],
@@ -6648,7 +6647,7 @@
           },
           "tags": {
             "type": "object",
-            "description": "Also empty if the backend did not have to read the tags",
+            "description": "Also empty if the tags are unreadable",
             "additionalProperties": {
               "type": "string"
             }
@@ -6724,7 +6723,7 @@
           },
           "warning": {
             "type": "string",
-            "description": "The server accepts the credentials, but does not let them list its contents"
+            "description": "The credentials work but may not list anything"
           }
         }
       },
@@ -7483,7 +7482,7 @@
           },
           "reference": {
             "type": "string",
-            "description": "A `secret://` reference that must resolve to\na private key in OpenSSH or PKCS#8 PEM format.",
+            "description": "A `secret://` reference to a private key in OpenSSH or PKCS#8 PEM format",
             "maxLength": 1024
           },
           "is_default": {
@@ -7594,7 +7593,6 @@
       },
       "ItemKind": {
         "type": "string",
-        "description": "The kinds of items in a backend",
         "enum": [
           "secret",
           "key",
@@ -7912,7 +7910,7 @@
           },
           "skipped": {
             "type": "array",
-            "description": "Parts of the backend that Warpgate may not list",
+            "description": "Parts of the backend that Warpgate has no permission to list",
             "items": {
               "type": "string"
             }
@@ -8013,7 +8011,7 @@
         "properties": {
           "client_id": {
             "type": "string",
-            "description": "Client ID of a user-assigned identity; `None` selects the system-assigned one."
+            "description": "Client ID of a user-assigned identity. `None` selects the system-assigned one"
           }
         }
       },
@@ -8926,24 +8924,6 @@
           "3.2"
         ]
       },
-      "PreviewRequest": {
-        "type": "object",
-        "title": "PreviewRequest",
-        "description": "An unsaved backend configuration to preview",
-        "required": [
-          "backend"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "description": "The saved backend that is being edited. Its login secret is used if the\ndraft has none and the address is unchanged"
-          },
-          "backend": {
-            "$ref": "#/components/schemas/SecretBackendRequest"
-          }
-        }
-      },
       "Protocol": {
         "type": "string",
         "enum": [
@@ -9654,7 +9634,7 @@
       },
       "SecretBackendAuth": {
         "type": "object",
-        "description": "Sign-in settings of a backend. `Azure` is for Azure Key Vault, the others are\nfor Vault / OpenBao",
+        "description": "`Azure` is for Azure Key Vault, the other methods are for Vault / OpenBao",
         "oneOf": [
           {
             "$ref": "#/components/schemas/SecretBackendAuth_VaultTokenAuth"
@@ -9680,7 +9660,7 @@
         }
       },
       "SecretBackendAuth_AzureKeyVaultAuth": {
-        "description": "Sign-in settings of a backend. `Azure` is for Azure Key Vault, the others are\nfor Vault / OpenBao",
+        "description": "`Azure` is for Azure Key Vault, the other methods are for Vault / OpenBao",
         "allOf": [
           {
             "type": "object",
@@ -9703,7 +9683,7 @@
         ]
       },
       "SecretBackendAuth_VaultAppRoleAuth": {
-        "description": "Sign-in settings of a backend. `Azure` is for Azure Key Vault, the others are\nfor Vault / OpenBao",
+        "description": "`Azure` is for Azure Key Vault, the other methods are for Vault / OpenBao",
         "allOf": [
           {
             "type": "object",
@@ -9726,7 +9706,7 @@
         ]
       },
       "SecretBackendAuth_VaultKubernetesAuth": {
-        "description": "Sign-in settings of a backend. `Azure` is for Azure Key Vault, the others are\nfor Vault / OpenBao",
+        "description": "`Azure` is for Azure Key Vault, the other methods are for Vault / OpenBao",
         "allOf": [
           {
             "type": "object",
@@ -9749,7 +9729,7 @@
         ]
       },
       "SecretBackendAuth_VaultTokenAuth": {
-        "description": "Sign-in settings of a backend. `Azure` is for Azure Key Vault, the others are\nfor Vault / OpenBao",
+        "description": "`Azure` is for Azure Key Vault, the other methods are for Vault / OpenBao",
         "allOf": [
           {
             "type": "object",
@@ -9809,7 +9789,7 @@
           },
           "allowed_paths": {
             "type": "array",
-            "description": "Path prefixes the backend may be used for, matched on whole segments:\n`mount/path` for KV secrets, `mount/sign/role` for SSH certificate\nsigning, an exact name for Azure Key Vault. Empty allows any.",
+            "description": "Allowed path prefixes, matched on whole segments: `mount/path` for KV secrets,\n`mount/sign/role` for SSH signing, an exact name for Azure Key Vault. Empty\nallows any",
             "default": [],
             "items": {
               "type": "string",
@@ -9819,7 +9799,7 @@
           },
           "allowed_tags": {
             "type": "array",
-            "description": "Tags that also allow a secret or key, whatever its name: `key=value` for\nan exact tag, `key` for any value. These are Azure Key Vault tags or the\ncustom metadata of a Vault / OpenBao KV v2 entry",
+            "description": "Tags that allow items in addition to `allowed_paths`: `key=value` for an exact\ntag, `key` for any value. These are Azure Key Vault tags or the custom metadata\nof a KV v2 entry",
             "default": [],
             "items": {
               "type": "string",
@@ -9847,6 +9827,23 @@
           },
           "backend_type": {
             "$ref": "#/components/schemas/BackendType"
+          }
+        }
+      },
+      "SecretBackendTestRequest": {
+        "type": "object",
+        "title": "SecretBackendTestRequest",
+        "required": [
+          "backend"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The saved backend that is being edited. Its login secret replaces a blank one if\nthe address is unchanged"
+          },
+          "backend": {
+            "$ref": "#/components/schemas/SecretBackendRequest"
           }
         }
       },
@@ -10051,17 +10048,17 @@
         "properties": {
           "tenant_id": {
             "type": "string",
-            "description": "Directory (tenant) ID.",
+            "description": "Directory (tenant) ID",
             "minLength": 1
           },
           "client_id": {
             "type": "string",
-            "description": "Application (client) ID.",
+            "description": "Application (client) ID",
             "minLength": 1
           },
           "client_secret": {
             "type": "string",
-            "description": "Blank in responses; blank in an update keeps the stored secret."
+            "description": "Blank in responses. A blank value in an update keeps the stored secret"
           }
         }
       },

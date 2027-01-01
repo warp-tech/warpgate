@@ -81,6 +81,13 @@ pub enum BackendType {
     AzureKeyVault,
 }
 
+impl BackendType {
+    /// Vault and OpenBao share their API, sign-in methods and reference format
+    pub const fn is_compatible_with(self, other: Self) -> bool {
+        matches!(self, Self::AzureKeyVault) == matches!(other, Self::AzureKeyVault)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Object)]
 pub struct VaultTokenAuth {
     /// Blank in responses; blank in an update, keeps the stored token
@@ -107,14 +114,12 @@ pub struct VaultKubernetesAuth {
     pub mount: Option<String>,
 }
 
-/// Entra ID sign-in for an Azure Key Vault backend
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Object)]
 pub struct AzureKeyVaultAuth {
     pub credentials: AzureCredentials,
 }
 
-/// Sign-in settings of a backend. `Azure` is for Azure Key Vault, the others are
-/// for Vault / OpenBao
+/// `Azure` is for Azure Key Vault, the other methods are for Vault / OpenBao
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Union, FromJsonQueryResult)]
 #[serde(tag = "method")]
 #[oai(discriminator_name = "method", one_of)]
@@ -125,7 +130,6 @@ pub enum SecretBackendAuth {
     Azure(AzureKeyVaultAuth),
 }
 
-/// Sign-in settings for Vault / OpenBao
 #[derive(Debug, Clone)]
 pub enum VaultAuthConfig {
     Token(VaultTokenAuth),
@@ -204,17 +208,16 @@ pub struct SecretBackendConfig {
     pub namespace: Option<String>,
     pub connection: SecretBackendConnection,
     pub tls_skip_verify: bool,
-    /// Path prefixes the backend may be used for, empty = any: `mount/path`
-    /// for a KV read, `mount/sign/role` for SSH certificate signing, the exact
-    /// secret or key name for Azure Key Vault
+    /// Allowed path prefixes: `mount/path` for KV secrets, `mount/sign/role` for SSH
+    /// signing, an exact name for Azure Key Vault. Empty allows any
     pub allowed_paths: Vec<String>,
-    /// Tags that also allow an item, empty = none: `key=value`, or `key` for any
-    /// value
+    /// Tags that allow items in addition to `allowed_paths`: `key=value`, or `key` for
+    /// any value
     pub allowed_tags: Vec<String>,
 }
 
-/// Prefixes match whole path segments: `secret/app` covers `secret/app/db`
-/// but not `secret/apple`.
+/// Prefixes match whole path segments: `secret/app` covers `secret/app/db` but not
+/// `secret/apple`
 pub fn path_allowed(allowed: &[String], path: &str) -> bool {
     allowed.is_empty()
         || allowed.iter().any(|prefix| {
@@ -226,17 +229,16 @@ pub fn path_allowed(allowed: &[String], path: &str) -> bool {
         })
 }
 
-/// Result of checking an item's name against the filters
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameAccess {
     Allowed,
     Denied,
-    /// Depends on the item's tags, see [`tags_allowed`]
+    /// [`tags_allowed`] decides
     NeedsTags,
 }
 
-/// An item is allowed if there are no filters, if its name matches a path prefix,
-/// or if it has an allowed tag
+/// An item needs a matching path prefix or an allowed tag. Everything is allowed if
+/// there are no filters
 pub fn access_for_name(
     allowed_paths: &[String],
     allowed_tags: &[String],
@@ -262,7 +264,6 @@ pub fn tags_allowed(allowed_tags: &[String], tags: &HashMap<String, String>) -> 
         })
 }
 
-/// Whether the filters allow an item with these tags
 pub fn item_allowed(
     allowed_paths: &[String],
     allowed_tags: &[String],
@@ -276,7 +277,6 @@ pub fn item_allowed(
     }
 }
 
-/// Accepts `key=value` or `key`
 pub fn validate_tag_filter(entry: &str) -> Result<(), String> {
     let key = entry.split_once('=').map_or(entry, |(key, _)| key);
     if key.is_empty() || key != key.trim() || entry.chars().any(char::is_control) {
@@ -348,16 +348,14 @@ impl FromStr for SecretRef {
     }
 }
 
-/// Result of a reachability check
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
     Healthy,
-    /// The server accepts the credentials, but does not let them list its
-    /// contents. References may still resolve if access is granted per item
+    /// The credentials work but may not list anything. References still resolve if
+    /// access is granted per item
     NotAuthorised,
 }
 
-/// The kinds of items in a backend
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[oai(rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
@@ -375,7 +373,7 @@ pub enum ItemKind {
 pub struct BackendItem {
     pub name: String,
     pub kind: ItemKind,
-    /// Also empty if the backend did not have to read the tags
+    /// Also empty if the tags are unreadable
     pub tags: HashMap<String, String>,
     /// Not disabled, not expired and already valid
     pub enabled: bool,
@@ -383,15 +381,15 @@ pub struct BackendItem {
     pub allowed: bool,
 }
 
-/// The most items of one kind a listing returns
+/// Limit per item kind
 pub const MAX_LISTED: usize = 500;
 
-/// Time limit for a whole listing, across all its requests
+/// Limit for a whole listing, across all its requests
 pub const LIST_DEADLINE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListScope {
-    /// Every item, including those that the filters refuse
+    /// Includes items that the filters refuse
     All,
     /// Only enabled items that the filters allow
     Usable,
@@ -399,11 +397,11 @@ pub enum ListScope {
 
 #[derive(Debug, Clone)]
 pub struct Listing {
-    scope: ListScope,
+    pub scope: ListScope,
     pub items: Vec<BackendItem>,
     /// More items exist than are listed
     pub truncated: bool,
-    /// Parts of the backend that Warpgate's credentials may not list
+    /// Parts of the backend that Warpgate has no permission to list
     pub skipped: Vec<String>,
 }
 
@@ -417,8 +415,8 @@ impl Listing {
         }
     }
 
-    /// Adds an item if it is in scope. Returns `false` once [`MAX_LISTED`] items of
-    /// its kind have been added
+    /// Ignores items that are out of scope. Returns `false` once [`MAX_LISTED`] items
+    /// of this kind have been added
     pub fn push(&mut self, item: BackendItem) -> bool {
         if self.scope == ListScope::Usable && !(item.allowed && item.enabled) {
             return true;
@@ -431,8 +429,8 @@ impl Listing {
         true
     }
 
-    /// Ends a listing that ran under [`LIST_DEADLINE`]. After a timeout, the items
-    /// found so far are kept
+    /// `outcome` is the result of a listing with a [`LIST_DEADLINE`] timeout. Items
+    /// found before the timeout are kept
     pub fn finish(
         mut self,
         outcome: Result<Result<(), SecretError>, Elapsed>,
@@ -458,7 +456,6 @@ pub struct ItemVersion {
     pub enabled: bool,
 }
 
-/// Versions and fields that a reference to an item can use
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Object)]
 pub struct ItemDetails {
     /// Newest first. Azure Key Vault only
@@ -467,11 +464,10 @@ pub struct ItemDetails {
     pub fields: Vec<String>,
 }
 
-/// The target's sshd logs the certificate key ID verbatim; this keeps a long
-/// username from flooding that log.
+/// The target's sshd logs the key ID. The limit keeps a long username from flooding
+/// that log
 const MAX_SSH_KEY_ID: usize = 256;
 
-/// A request to sign an SSH user certificate
 #[derive(Debug, Clone, Copy)]
 pub struct SshCertificateRequest<'a> {
     public_key: &'a str,
@@ -486,8 +482,8 @@ impl<'a> SshCertificateRequest<'a> {
         principal: &'a str,
         key_id: &'a str,
     ) -> Result<Self, SecretError> {
-        // Vault reads `valid_principals` as a comma-separated list, so a comma
-        // would widen the certificate to accounts nobody named.
+        // Vault splits `valid_principals` at commas. A comma would add more accounts to
+        // the certificate
         if principal.is_empty()
             || principal.contains(',')
             || principal.chars().any(char::is_control)

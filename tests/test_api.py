@@ -9,19 +9,20 @@ import hashlib
 import hmac
 import json
 import os
-import time
 import subprocess
+import time
 from dataclasses import dataclass
-from typing import Callable, Dict, Optional, Set
-from json import load
 from datetime import datetime, timedelta, timezone
+from json import load
 from pathlib import Path
+from typing import Callable, Dict, Optional, Set
 from uuid import uuid4
 
 import pytest
 import requests
 
-from .api_client import sdk, admin_client as new_admin_client
+from .api_client import admin_client as new_admin_client
+from .api_client import sdk
 from .conftest import ProcessManager, WarpgateProcess, binary_path, cargo_root
 from .test_http_common import *  # noqa
 from .util import wait_port
@@ -385,7 +386,9 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
                 name="vault-missing",
                 backend_type="vault",
                 address="https://vault.invalid:8200",
-                auth=sdk.SecretBackendAuth(sdk.SecretBackendAuthVaultTokenAuth(method="Token", token="")),
+                auth=sdk.SecretBackendAuth(
+                    sdk.SecretBackendAuthVaultTokenAuth(method="Token", token="")
+                ),
             ),
         ),
         expected_statuses={404},
@@ -399,14 +402,16 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     AdminApiTestCase(
         id="check_secret_backend_health",
         permission="config_edit",
-        call=lambda api, r: api.check_secret_backend_health_with_http_info(str(uuid4())),
+        call=lambda api, r: api.check_secret_backend_health_with_http_info(
+            str(uuid4())
+        ),
         expected_statuses={404},
     ),
     AdminApiTestCase(
-        id="preview_secret_backend",
+        id="test_secret_backend",
         permission="config_edit",
-        call=lambda api, r: api.preview_secret_backend_with_http_info(
-            sdk.PreviewRequest(
+        call=lambda api, r: api.test_secret_backend_with_http_info(
+            sdk.SecretBackendTestRequest(
                 id=str(uuid4()),
                 backend=sdk.SecretBackendRequest(
                     name="preview",

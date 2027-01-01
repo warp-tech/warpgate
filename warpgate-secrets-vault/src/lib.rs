@@ -33,10 +33,9 @@ const REAUTH_MIN_INTERVAL: Duration = Duration::from_secs(30);
 const KUBERNETES_JWT_PATH: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
 /// Without it, a role that sets no `ttl` signs for the mount's default, 768h.
 const CERTIFICATE_TTL: &str = "5m";
-/// The deepest KV folder that a listing opens
+/// Limit on nested KV folders in a listing
 const MAX_LIST_DEPTH: usize = 8;
-/// The most requests that one listing makes. The cap on items does not limit the
-/// number of folders that are opened
+/// Limit per listing. The limit on items does not cover the folders that are opened
 const MAX_LIST_REQUESTS: usize = 1000;
 const PARALLEL_TAG_READS: usize = 8;
 
@@ -182,8 +181,7 @@ impl VaultBackend {
         }
     }
 
-    /// Whether the entry has an allowed tag. This needs read access to the entry's
-    /// `metadata/` path
+    /// Needs read access to the entry's `metadata/` path
     async fn entry_tagged(&self, entry: &KvEntry<'_>) -> Result<bool, SecretError> {
         let metadata = self
             .with_reauth(|| async {
@@ -195,7 +193,7 @@ impl VaultBackend {
             Ok(metadata) => Ok(metadata
                 .custom_metadata
                 .is_some_and(|tags| tags_allowed(&self.allowed_tags, &tags))),
-            // A missing entry is reported as not allowed. Otherwise the error would
+            // A missing entry is reported as not allowed. The error would otherwise
             // reveal which names exist
             Err(ClientError::APIError { code: 404, .. }) => Ok(false),
             Err(e) => Err(SecretError::Backend(format!(
@@ -246,8 +244,8 @@ impl VaultBackend {
         Ok(true)
     }
 
-    /// Signs an SSH user certificate with the SSH secrets engine at `mount` and
-    /// returns it in OpenSSH wire format
+    /// Signs an SSH user certificate with the SSH secrets engine at `mount`. Returns it
+    /// in OpenSSH wire format
     pub async fn sign_ssh_key(
         &self,
         mount: &str,
@@ -305,7 +303,6 @@ impl SecretResolver for VaultBackend {
 }
 
 impl VaultBackend {
-    /// Reads a KV entry if the filters allow it
     async fn read_entry(
         &self,
         reference: &SecretRef,
@@ -326,7 +323,7 @@ impl VaultBackend {
             .map_err(|e| read_error(reference, e))
     }
 
-    /// The top-level keys of the KV entry `mount/path`
+    /// `path` is the `mount/path` of a KV entry
     pub async fn fields(&self, path: &str) -> Result<Vec<String>, SecretError> {
         let reference: SecretRef = format!("secret://{}/{path}", self.name).parse()?;
         let entry = KvEntry::of_path(&reference)?;
@@ -339,10 +336,8 @@ impl VaultBackend {
         Ok(keys)
     }
 
-    /// Lists the KV v2 entries and SSH signing roles. This needs permission to list
-    /// mounts, which resolving does not. Mounts and folders that may not be listed
-    /// are skipped. Tags take one request each and are only read if a filter needs
-    /// them
+    /// Needs permission to list mounts, which resolving does not. Skips mounts and
+    /// folders that Warpgate may not list. Tags take one request per entry
     pub async fn list(&self, scope: ListScope) -> Result<Listing, SecretError> {
         self.list_within(scope, LIST_DEADLINE).await
     }
@@ -366,8 +361,7 @@ impl VaultBackend {
             .await?
             .map_err(|e| SecretError::Backend(format!("list mounts: {e}")))?;
         let mut mounts: Vec<_> = mounts.into_iter().collect();
-        // SSH mounts take one request each. KV trees may use up all the remaining
-        // requests
+        // SSH mounts go first and take one request each. KV trees may use up the rest
         mounts.sort_by(|(a, a_info), (b, b_info)| {
             (a_info.mount_type != "ssh", a).cmp(&(b_info.mount_type != "ssh", b))
         });
@@ -427,20 +421,19 @@ impl VaultBackend {
                     continue;
                 }
                 let name = format!("{mount}/{path}");
-                let needs_tags = access_for_name(&self.allowed_paths, &self.allowed_tags, &name)
-                    == NameAccess::NeedsTags;
-                if needs_tags && !spend(requests, listing) {
+                let access = access_for_name(&self.allowed_paths, &self.allowed_tags, &name);
+                // Entries that are not listed must not use up the requests
+                if access == NameAccess::Denied && listing.scope == ListScope::Usable {
+                    continue;
+                }
+                if !spend(requests, listing) {
                     break;
                 }
-                entries.push((name, path, needs_tags));
+                entries.push((name, path));
             }
             let mut items = stream::iter(entries)
-                .map(|(name, path, needs_tags)| async move {
-                    let tags = if needs_tags {
-                        self.tags_of(mount, &path).await
-                    } else {
-                        Default::default()
-                    };
+                .map(|(name, path)| async move {
+                    let tags = self.tags_of(mount, &path).await;
                     BackendItem {
                         allowed: item_allowed(
                             &self.allowed_paths,
@@ -516,8 +509,7 @@ impl VaultBackend {
     }
 }
 
-/// Uses up one of the remaining requests. If there are none, marks the listing as
-/// truncated and returns `false`
+/// Returns `false` and marks the listing as truncated if no requests are left
 fn spend(requests: &mut usize, listing: &mut Listing) -> bool {
     match requests.checked_sub(1) {
         Some(left) => {
@@ -551,7 +543,7 @@ impl<'a> KvEntry<'a> {
         })
     }
 
-    /// Parses a reference without a field and leaves `field` empty
+    /// `field` stays empty
     fn of_path(reference: &'a SecretRef) -> Result<Self, SecretError> {
         let (mount, path) = reference
             .path

@@ -28,20 +28,19 @@ use crate::blob::client_options;
 use crate::credentials::token_credential;
 use crate::ssh_ca::{CaKey, Unsigned};
 
-/// The most versions of one secret that a picker shows
+/// Limit per secret
 const MAX_VERSIONS: usize = 100;
 
-/// Applies to every Key Vault request, sign-in included. A stalled endpoint must
-/// not block a connection attempt
+/// Limit per request, including sign-in. A stalled endpoint must not block a connection
+/// attempt
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Resolves `secret://backend/name[/version]` against one Azure Key Vault
+/// Resolves `secret://backend/name[/version]` in one Azure Key Vault
 pub struct KeyVaultBackend {
     name: String,
     client: SecretClient,
     keys: KeyClient,
-    /// Exact secret and key names. If this and `allowed_tags` are both empty,
-    /// every name is allowed
+    /// Exact secret and key names. Empty allows every name unless `allowed_tags` is set
     allowed_paths: Vec<String>,
     allowed_tags: Vec<String>,
 }
@@ -99,8 +98,8 @@ impl KeyVaultBackend {
         }
     }
 
-    /// With tag filters, a missing item is reported as not allowed. Otherwise the
-    /// error would reveal which names exist
+    /// A missing item is reported as not allowed if its tags decide. The error would
+    /// otherwise reveal which names exist
     fn missing(&self, access: NameAccess, path: &str) -> SecretError {
         if access == NameAccess::NeedsTags {
             self.not_allowed(path)
@@ -111,8 +110,8 @@ impl KeyVaultBackend {
         }
     }
 
-    /// Key Vault answers 403 for a disabled item. With tag filters that is also
-    /// reported as not allowed, because it would reveal that the name exists
+    /// Key Vault answers 403 for a disabled item. With tag filters that is reported as
+    /// not allowed. The error would otherwise reveal that the name exists
     fn request_error(
         &self,
         access: NameAccess,
@@ -134,8 +133,8 @@ impl KeyVaultBackend {
         tags.is_some_and(|tags| tags_allowed(&self.allowed_tags, tags))
     }
 
-    /// Lists one page of secret names. A 403 also proves that the vault answers
-    /// and accepts the sign-in, because access may be granted per secret
+    /// A 403 for a missing permission still proves that the sign-in works. Access may be
+    /// granted per secret
     pub async fn health(&self) -> Result<Health, SecretError> {
         let options = SecretClientListSecretPropertiesOptions {
             maxresults: Some(1),
@@ -169,8 +168,8 @@ impl KeyVaultBackend {
         }
     }
 
-    /// Lists the secrets and keys of the vault. This needs the list permission,
-    /// which resolving does not. A kind that may not be listed is skipped
+    /// Needs the list permission, which resolving does not. Skips secrets or keys if
+    /// Warpgate may not list them
     pub async fn list(&self, scope: ListScope) -> Result<Listing, SecretError> {
         let mut listing = Listing::new(scope);
         let outcome = tokio::time::timeout(LIST_DEADLINE, async {
@@ -219,9 +218,8 @@ impl KeyVaultBackend {
         Ok(())
     }
 
-    /// The versions of secret `name` and, with `with_fields`, the top-level keys
-    /// of its JSON value. The keys are read from `version`, or from the newest
-    /// version if it is `None`
+    /// `with_fields` adds the top-level keys of the JSON value in `version`. `None` is
+    /// the newest version
     pub async fn details(
         &self,
         name: &str,
@@ -267,8 +265,8 @@ impl KeyVaultBackend {
         })
     }
 
-    /// Signs an SSH user certificate with the Key Vault key `key_name` and returns
-    /// it in OpenSSH format. The private key never leaves the vault
+    /// Signs an SSH user certificate with the key `key_name`. Returns it in OpenSSH
+    /// format
     pub async fn sign_ssh_key(
         &self,
         key_name: &str,
@@ -298,8 +296,7 @@ impl KeyVaultBackend {
             path: key_name.to_owned(),
         })?;
         let ca = CaKey::from_jwk(&key).map_err(SecretError::Backend)?;
-        // Pins the version whose public key was just read. The key may be rotated
-        // before the signing request
+        // The key may be rotated between reading its public key and signing
         let version = key
             .kid
             .as_deref()
@@ -328,7 +325,7 @@ impl KeyVaultBackend {
                 .into_model()
         })
         .await?
-        // The filters have already allowed the key, and the real error may be shown
+        // The key is already known to be allowed. The real error may be shown
         .map_err(|e| failed(NameAccess::Allowed, e))?
         .result
         .ok_or_else(|| SecretError::Backend("Key Vault returned no signature".into()))?;
@@ -384,7 +381,6 @@ impl SecretResolver for KeyVaultBackend {
     }
 }
 
-/// Reads one field of a secret whose value is a JSON object
 fn json_field(
     reference: &SecretRef,
     value: &str,
@@ -415,7 +411,7 @@ fn last_segment(id: &str) -> Option<&str> {
     id.rsplit('/').next().filter(|s| !s.is_empty())
 }
 
-/// Not disabled, already valid and not expired
+/// Enabled, already valid and not expired
 fn usable(
     enabled: Option<bool>,
     not_before: Option<OffsetDateTime>,
@@ -425,8 +421,7 @@ fn usable(
     enabled != Some(false) && not_before.is_none_or(|t| t <= now) && expires.is_none_or(|t| t > now)
 }
 
-/// The first [`MAX_VERSIONS`] versions that the filters allow. Later pages are
-/// not fetched
+/// The first [`MAX_VERSIONS`] allowed versions. Later pages are not fetched
 async fn admitted_versions<S>(
     mut versions: S,
     access: NameAccess,
@@ -475,8 +470,8 @@ fn valid_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// Whether the identity lacks a permission. Key Vault also answers 403 when its
-/// firewall blocks Warpgate, which does not count
+/// Whether a permission is missing. Key Vault also answers 403 when its firewall blocks
+/// Warpgate. That does not count
 fn is_unauthorised(error: &azure_core::Error) -> bool {
     let ErrorKind::HttpResponse {
         status: StatusCode::Forbidden,
@@ -521,8 +516,8 @@ fn health_from(result: Result<(), azure_core::Error>) -> Result<Health, SecretEr
     }
 }
 
-/// Splits `name[/version]`. Both parts end up in the request path and may only
-/// contain the characters that Key Vault allows
+/// Splits `name[/version]`. Both parts are used in the request path and must not
+/// contain other characters
 fn secret_location(reference: &SecretRef) -> Result<(&str, Option<&str>), SecretError> {
     let invalid = || SecretError::InvalidRef(reference.to_string());
     let (name, version) = match reference.path.split_once('/') {

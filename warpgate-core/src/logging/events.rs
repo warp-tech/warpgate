@@ -197,12 +197,12 @@ pub enum AuditEvent {
         reference: String,
         success: bool,
     },
-    /// Someone listed the items of a backend, or the versions and field names of
-    /// one secret
+    /// The items of a backend were listed, or the versions and field names of one
+    /// secret
     SecretBackendBrowsed {
         backend: String,
         what: String,
-        /// Address and sign-in method of a previewed configuration. `None` for a saved
+        /// Address and sign-in method of an unsaved configuration. `None` for a saved
         /// backend
         address: Option<String>,
         auth: Option<String>,

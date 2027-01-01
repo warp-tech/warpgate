@@ -194,13 +194,20 @@ input:-webkit-autofill:focus {
     text-decoration: underline;
 }
 
-// Fix placeholder text with floating FormGroup labels
-.form-floating > .form-control::placeholder {
-    color: revert;
-}
+// The label stays raised to keep the placeholder visible. Fields without one have
+// an empty or blank attribute
+.form-floating
+    > .form-control[placeholder]:not([placeholder=""], [placeholder=" "]) {
+    padding-top: $form-floating-input-padding-t;
+    padding-bottom: $form-floating-input-padding-b;
 
-.form-floating > .form-control:not(:focus)::placeholder {
-    color: transparent;
+    &::placeholder {
+        color: revert;
+    }
+
+    ~ label {
+        transform: $form-floating-label-transform;
+    }
 }
 
 @include media-breakpoint-up(md) {

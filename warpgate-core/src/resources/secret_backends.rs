@@ -19,7 +19,7 @@ async fn find<C: ConnectionTrait>(
         .await
 }
 
-/// The valid format of a reference depends on its backend
+/// The format of a reference depends on its backend
 pub async fn check_references<C: ConnectionTrait>(
     db: &C,
     references: &[SecretRef],
@@ -47,7 +47,7 @@ pub async fn check_references<C: ConnectionTrait>(
     Ok(())
 }
 
-/// Refuses a backend whose filters allow no signing role
+/// Fails if the backend's filters refuse every signing role
 pub async fn check_signing<C: ConnectionTrait>(db: &C, backend: &str) -> Result<(), ResourceError> {
     if find(db, backend)
         .await?

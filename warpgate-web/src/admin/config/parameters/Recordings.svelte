@@ -23,7 +23,7 @@
                 )),
     )
 
-    // The server only reuses the stored secret while none of these change
+    // The stored secret is only reused while these fields are unchanged
     function secretDestination(storage: RecordingsStorageConfig): string {
         const { kind } = storage
         if (kind === 'S3') {

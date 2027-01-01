@@ -109,14 +109,14 @@ pub struct SecretBackendRequest {
     pub auth: SecretBackendAuth,
     #[oai(default)]
     pub tls_skip_verify: bool,
-    /// Path prefixes the backend may be used for, matched on whole segments:
-    /// `mount/path` for KV secrets, `mount/sign/role` for SSH certificate
-    /// signing, an exact name for Azure Key Vault. Empty allows any.
+    /// Allowed path prefixes, matched on whole segments: `mount/path` for KV secrets,
+    /// `mount/sign/role` for SSH signing, an exact name for Azure Key Vault. Empty
+    /// allows any
     #[oai(default, validator(max_items = 256, max_length = 1024))]
     pub allowed_paths: Vec<String>,
-    /// Tags that also allow a secret or key, whatever its name: `key=value` for
-    /// an exact tag, `key` for any value. These are Azure Key Vault tags or the
-    /// custom metadata of a Vault / OpenBao KV v2 entry
+    /// Tags that allow items in addition to `allowed_paths`: `key=value` for an exact
+    /// tag, `key` for any value. These are Azure Key Vault tags or the custom metadata
+    /// of a KV v2 entry
     #[oai(default, validator(max_items = 256, max_length = 1024))]
     pub allowed_tags: Vec<String>,
 }
@@ -127,15 +127,14 @@ const NOT_AUTHORISED: &str =
 #[derive(Object)]
 pub struct CheckHealthResponse {
     pub error: Option<String>,
-    /// The server accepts the credentials, but does not let them list its contents
+    /// The credentials work but may not list anything
     pub warning: Option<String>,
 }
 
-/// An unsaved backend configuration to preview
 #[derive(Object)]
-pub struct PreviewRequest {
-    /// The saved backend that is being edited. Its login secret is used if the
-    /// draft has none and the address is unchanged
+pub struct SecretBackendTestRequest {
+    /// The saved backend that is being edited. Its login secret replaces a blank one if
+    /// the address is unchanged
     pub id: Option<Uuid>,
     pub backend: SecretBackendRequest,
 }
@@ -145,7 +144,7 @@ pub struct ListingResponse {
     pub items: Vec<BackendItem>,
     /// More items exist than are listed
     pub truncated: bool,
-    /// Parts of the backend that Warpgate may not list
+    /// Parts of the backend that Warpgate has no permission to list
     pub skipped: Vec<String>,
     /// Why the backend could not be listed
     pub error: Option<String>,
@@ -342,7 +341,7 @@ enum GetSecretReferenceUsageResponse {
 
 const NAME_TAKEN: &str = "A secret backend with this name already exists";
 
-/// Whether `body` connects to the same server, the same way, as `existing`
+/// Whether a stored login secret may be sent to the server in `body`
 fn same_destination(existing: &SecretBackend::Model, body: &SecretBackendRequest) -> bool {
     // Every field is listed so that a new one does not compile until it
     // is either compared or ignored here
@@ -371,6 +370,11 @@ fn update_active_model(
     validate_backend_name(&body.name)?;
     for entry in &body.allowed_tags {
         validate_tag_filter(entry).map_err(WarpgateError::InvalidRequest)?;
+    }
+    if existing.is_some_and(|e| !e.backend_type.is_compatible_with(body.backend_type)) {
+        return Err(WarpgateError::InvalidRequest(
+            "A backend cannot be changed between Vault / OpenBao and Azure Key Vault".into(),
+        ));
     }
     if body.auth.connection(body.backend_type).is_none() {
         return Err(WarpgateError::InvalidRequest(
@@ -420,14 +424,13 @@ fn update_active_model(
     Ok(())
 }
 
-/// Builds the backend for a preview. A blank login secret is taken from the
-/// saved backend
+/// A blank login secret is taken from the saved backend
 fn draft_backend(
     draft: &SecretBackendRequest,
     existing: Option<&SecretBackend::Model>,
 ) -> Result<SecretBackend::Model, WarpgateError> {
-    // A managed identity or service account token is not typed into the form.
-    // Without this check, a draft could send it to any address
+    // Managed identity and service account tokens do not come from the form. A draft
+    // could send one to any address
     if draft.auth.secret().is_none() && !existing.is_some_and(|e| same_destination(e, draft)) {
         return Err(WarpgateError::InvalidRequest(
             "Save this backend before previewing it: it signs in with an identity of Warpgate's own, which is only sent to the saved address"
@@ -463,11 +466,10 @@ fn join<'a>(users: impl IntoIterator<Item = &'a SecretReferenceUsageInstance>) -
         .join(", ")
 }
 
-/// Resources that use a backend
 #[derive(Default)]
 struct BackendUsage {
     references: HashMap<SecretRef, Vec<SecretReferenceUsageInstance>>,
-    /// SSH targets it signs certificates for
+    /// SSH targets that log in with certificates from this backend
     certificate_targets: Vec<SecretReferenceUsageInstance>,
 }
 
@@ -656,10 +658,7 @@ impl Api {
             return Ok(UpdateSecretBackendResponse::NotFound);
         };
         let usage = usage_of_backend(db, &existing.name).await?;
-        // Vault and Key Vault references have different formats
-        let becomes_or_was_azure = existing.backend_type != body.backend_type
-            && [existing.backend_type, body.backend_type].contains(&BackendType::AzureKeyVault);
-        if (existing.name != body.name || becomes_or_was_azure) && !usage.is_empty() {
+        if existing.name != body.name && !usage.is_empty() {
             return Ok(UpdateSecretBackendResponse::Conflict(Json(
                 usage.in_use_message(),
             )));
@@ -738,17 +737,16 @@ impl Api {
         })))
     }
 
-    /// Lists the items that an unsaved configuration gives access to. Secret
-    /// values are never returned
+    /// Lists the items of an unsaved configuration, without secret values
     #[oai(
-        path = "/secret-backends/preview",
+        path = "/secret-backends/test",
         method = "post",
-        operation_id = "preview_secret_backend"
+        operation_id = "test_secret_backend"
     )]
-    async fn api_preview_secret_backend(
+    async fn api_test_secret_backend(
         &self,
         admin: AdminContext,
-        body: Json<PreviewRequest>,
+        body: Json<SecretBackendTestRequest>,
     ) -> Result<ListingApiResponse, WarpgateError> {
         admin.require(AdminPermission::ConfigEdit)?;
         let services = admin.services();
@@ -771,7 +769,7 @@ impl Api {
         )))
     }
 
-    /// Lists the enabled items of a saved backend that its filters allow
+    /// Lists the enabled items that the filters allow, without secret values
     #[oai(
         path = "/secret-backends/:id/items",
         method = "get",
@@ -796,8 +794,8 @@ impl Api {
         )))
     }
 
-    /// Lists the versions of a secret and, with `fields`, the names of the keys
-    /// of its JSON value. Secret values are never returned
+    /// Lists the versions of a secret. With `fields`, also lists the keys of its JSON
+    /// value
     #[oai(
         path = "/secret-backends/:id/item-details",
         method = "get",
@@ -808,8 +806,8 @@ impl Api {
         admin: AdminContext,
         Path(id): Path<Uuid>,
         #[oai(validator(min_length = 1, max_length = 1024))] Query(name): Query<String>,
-        /// The version to read `fields` from, the current one by default. Azure Key
-        /// Vault only
+        /// Azure Key Vault only. The version to read `fields` from, the newest by
+        /// default
         #[oai(validator(max_length = 64, pattern = r"^[A-Za-z0-9]+$"))]
         Query(version): Query<Option<String>>,
         Query(fields): Query<Option<bool>>,
@@ -1068,6 +1066,26 @@ mod tests {
     }
 
     #[test]
+    fn the_type_only_changes_between_vault_and_openbao() {
+        let change = |from: SecretBackendRequest, to: SecretBackendRequest| {
+            let saved = SecretBackend::Model {
+                backend_type: from.backend_type,
+                auth: from.auth,
+                ..stored()
+            };
+            update_active_model(&mut Default::default(), &to, Some(&saved)).is_ok()
+        };
+        let vault = || request(BackendType::Vault, kubernetes());
+        let openbao = || request(BackendType::OpenBao, kubernetes());
+        let key_vault = || request(BackendType::AzureKeyVault, azure());
+        assert!(change(vault(), openbao()));
+        assert!(change(openbao(), vault()));
+        assert!(change(key_vault(), key_vault()));
+        assert!(!change(vault(), key_vault()));
+        assert!(!change(key_vault(), openbao()));
+    }
+
+    #[test]
     fn key_vault_takes_no_namespace_or_tls_skip() {
         let mut body = request(BackendType::AzureKeyVault, azure());
         body.namespace = Some("ns".into());
@@ -1103,7 +1121,7 @@ mod tests {
         let mut updated = stored();
         updated.allowed_tags = "team=a".into();
         assert!(check_signing_still_possible(&updated, &used).is_err());
-        // Allowed: no signing use, a prefix for the role, or a Key Vault backend
+        // No signing targets, a prefix for the role, or a Key Vault backend
         assert!(check_signing_still_possible(&updated, &[]).is_ok());
         updated.allowed_paths = "ssh/sign/deploy".into();
         assert!(check_signing_still_possible(&updated, &used).is_ok());

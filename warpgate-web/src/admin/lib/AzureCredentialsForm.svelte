@@ -6,14 +6,14 @@
     interface Props {
         credentials: AzureCredentials
         id?: string
-        // The server keeps its stored client secret if the field is left blank
+        // A blank client secret keeps the stored one
         secretStored: boolean
         help?: string
     }
 
     let { credentials = $bindable(), id, secretStored, help }: Props = $props()
 
-    // Each mode has different fields. A switch replaces the whole object
+    // Each mode has different fields. The whole object is replaced
     function setMode(mode: string): void {
         if (mode === 'ServicePrincipal') {
             credentials = {

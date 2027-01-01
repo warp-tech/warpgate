@@ -1,9 +1,10 @@
 <script lang="ts">
     import { FormGroup } from '@sveltestrap/sveltestrap'
-    import type {
-        BackendItem,
-        SecretBackendSummary,
-        SSHTargetAuthSshTargetCertificateAuth,
+    import {
+        BackendType,
+        type BackendItem,
+        type SecretBackendSummary,
+        type SSHTargetAuthSshTargetCertificateAuth,
     } from 'admin/lib/api'
     import {
         listUsableItems,
@@ -27,11 +28,11 @@
     // Key Vault signs with a key and has no engine or role
     let keyVault = $derived(
         backends.find(b => b.name === auth.backend)?.backendType ===
-            'azurekeyvault',
+            BackendType.Azurekeyvault,
     )
 
-    // Every listing is audited and may take many requests. It only starts once a
-    // field has focus
+    // Each listing is audited and may take many requests. It only starts when a
+    // field gets focus
     let browsing = $state(false)
     let items = $state<BackendItem[]>([])
     let listNote = $state<string>()

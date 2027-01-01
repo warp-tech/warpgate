@@ -147,6 +147,24 @@ async fn a_listing_walks_every_mount_and_marks_what_the_filters_admit() {
 
 #[tokio::test]
 #[ignore = "needs a Vault or OpenBao server, see the module docs"]
+async fn a_listing_has_tags_that_no_filter_needs() {
+    for paths in [&[][..], &["secret/wgtest"], &["elsewhere"]] {
+        let listing = backend(paths, &[])
+            .await
+            .list(ListScope::All)
+            .await
+            .unwrap();
+        let tagged = item(&listing.items, "secret/wgtest/tagged");
+        assert_eq!(
+            tagged.tags.get("team").map(String::as_str),
+            Some("a"),
+            "{paths:?}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a Vault or OpenBao server, see the module docs"]
 async fn a_listing_skips_what_the_token_may_not_list() {
     let b = backend_with("wgtest-limited".into(), &[], &[]).await;
     let listing = b.list(ListScope::All).await.unwrap();

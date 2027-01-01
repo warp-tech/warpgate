@@ -139,7 +139,7 @@ impl SecretBackendRegistry {
             .service_level(PostQuantumService::SecretBackends))
     }
 
-    /// Lists the items of an unsaved configuration. The client is not cached
+    /// Lists an unsaved configuration. The client is not cached
     pub async fn preview(&self, draft: &SecretBackend::Model) -> Result<Listing, SecretError> {
         let result = async {
             Backend::new(&draft.config()?, self.crypto_level().await?)
@@ -152,14 +152,13 @@ impl SecretBackendRegistry {
         result
     }
 
-    /// Lists the usable items of a saved backend
+    /// Only lists usable items
     pub async fn list_of(&self, name: &str) -> Result<Listing, SecretError> {
         let result = async { self.get(name).await?.list(ListScope::Usable).await }.await;
         audit_browse(name, "list", result.is_ok());
         result
     }
 
-    /// The versions and fields of one item in a saved backend
     pub async fn details_of(
         &self,
         name: &str,

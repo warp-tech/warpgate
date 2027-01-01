@@ -1,6 +1,7 @@
 <script module lang="ts">
     import {
         api,
+        BackendType,
         type BackendItem,
         type SecretBackendSummary,
         type SecretReferenceUsage,
@@ -26,8 +27,7 @@
 
     loadSecretBackends()
 
-    // Returns a failed listing as a note. The picker then works as a plain text
-    // field
+    // A failed listing becomes a note. The picker still works as a text field
     export async function listUsableItems(
         id: string,
     ): Promise<{ items: BackendItem[]; note?: string }> {
@@ -169,11 +169,11 @@
     let fieldsError = $state<string>()
     let loadingFields = $state(false)
 
-    // Key Vault paths are `name[/version]`. The field is optional and selects a key
-    // of a JSON value
+    // Key Vault paths are `name[/version]`. The optional field is a key of a
+    // JSON value
     let keyVault = $derived(
         backends.find(b => b.name === draftBackend)?.backendType ===
-            'azurekeyvault',
+            BackendType.Azurekeyvault,
     )
     let kvName = $derived(draftPath.split('/')[0] ?? '')
     let kvVersion = $derived(draftPath.split('/')[1] ?? '')
@@ -246,8 +246,8 @@
         }
     }
 
-    // The server has to read the secret to get its field names. This only happens on
-    // request
+    // Only runs on request. The server has to read the secret to get its field
+    // names
     async function loadFields() {
         const id = backendId
         const path = draftPath

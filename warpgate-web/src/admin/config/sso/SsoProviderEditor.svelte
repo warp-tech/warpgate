@@ -127,26 +127,44 @@
     {#if error}
         <Alert color="danger" class="mt-3">{error}</Alert>
     {/if}
-</form>
 
-<StickyActionBar>
-    {#snippet start()}
+    <StickyActionBar>
+        {#snippet start()}
+            {#if provider}
+                <AsyncButton
+                    type="button"
+                    formnovalidate
+                    color="secondary"
+                    click={testLogin}
+                >
+                    Test login
+                </AsyncButton>
+            {/if}
+        {/snippet}
         {#if provider}
-            <AsyncButton type="button" color="secondary" click={testLogin}>
-                Test login
+            <AsyncButton
+                type="submit"
+                color="primary"
+                click={() => save(false)}
+            >
+                Update
+            </AsyncButton>
+            <AsyncButton
+                type="button"
+                formnovalidate
+                color="danger"
+                click={remove}
+            >
+                Remove
+            </AsyncButton>
+        {:else}
+            <AsyncButton
+                type="submit"
+                color="primary"
+                click={() => save(false)}
+            >
+                Create provider
             </AsyncButton>
         {/if}
-    {/snippet}
-    {#if provider}
-        <AsyncButton type="submit" color="primary" click={() => save(false)}>
-            Update
-        </AsyncButton>
-        <AsyncButton type="button" color="danger" click={remove}>
-            Remove
-        </AsyncButton>
-    {:else}
-        <AsyncButton type="submit" color="primary" click={() => save(false)}>
-            Create provider
-        </AsyncButton>
-    {/if}
-</StickyActionBar>
+    </StickyActionBar>
+</form>

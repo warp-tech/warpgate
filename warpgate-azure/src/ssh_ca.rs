@@ -1,5 +1,5 @@
-//! SSH user certificates signed by a Key Vault key. Warpgate builds the
-//! certificate and Key Vault signs its digest
+//! SSH user certificates signed by a Key Vault key. Warpgate builds the certificate and
+//! Key Vault signs its digest
 
 use std::cell::RefCell;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -15,12 +15,11 @@ use russh::keys::ssh_key::{Error, Mpint, Signature};
 use russh::keys::{Algorithm, Certificate, EcdsaCurve, HashAlg};
 use warpgate_common::helpers::rng::get_crypto_rng;
 
-/// Validity starts this long in the past, for targets whose clock is behind
+/// Certificates are backdated for targets whose clock is behind
 const CLOCK_SKEW: Duration = Duration::from_secs(5 * 60);
-/// A certificate is only needed for one handshake
+/// Only has to cover one handshake
 const LIFETIME: Duration = Duration::from_secs(10 * 60);
 
-/// A Key Vault key as an SSH certificate authority
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CaKey {
     pub public: KeyData,
@@ -79,7 +78,7 @@ impl CaKey {
         }
     }
 
-    /// The digest for Key Vault to sign, using the hash that SSH uses with this algorithm
+    /// Uses the hash that SSH pairs with this key's algorithm
     pub fn digest(&self, message: &[u8]) -> Vec<u8> {
         match self.curve {
             Some(EcdsaCurve::NistP256) => Sha256::digest(message).to_vec(),
@@ -88,8 +87,8 @@ impl CaKey {
         }
     }
 
-    /// Converts Key Vault's signature to SSH format. Key Vault returns ECDSA
-    /// signatures as `r || s`, SSH encodes each number as an mpint
+    /// Converts Key Vault's signature to SSH format. Key Vault returns ECDSA signatures
+    /// as `r || s`. SSH encodes each number as an mpint
     pub fn signature(&self, raw: &[u8]) -> Result<Signature, String> {
         let bad = |e: Error| format!("Key Vault returned an unusable signature: {e}");
         let Some(curve) = self.curve else {
@@ -139,7 +138,7 @@ fn left_pad(bytes: &[u8], size: usize) -> Result<Vec<u8>, String> {
 }
 
 /// An unsigned user certificate for one principal. It is built twice with the same
-/// nonce and fields: first to get the bytes to sign, then with the signature
+/// fields: first to get the bytes to sign, then with the signature
 pub(crate) struct Unsigned {
     nonce: [u8; 32],
     serial: u64,
@@ -176,7 +175,7 @@ impl Unsigned {
         builder.cert_type(CertType::User)?;
         builder.key_id(&self.key_id)?;
         builder.valid_principal(&self.principal)?;
-        // sshd refuses each feature without its extension, and Warpgate offers them all
+        // sshd disables each of these features without its extension
         builder.extension("permit-pty", "")?;
         builder.extension("permit-port-forwarding", "")?;
         builder.extension("permit-X11-forwarding", "")?;
@@ -190,7 +189,7 @@ impl Unsigned {
             signature: None,
             message: RefCell::default(),
         };
-        // This always fails for lack of a signature, but `signer` has the message by then
+        // Fails because there is no signature yet, but `signer` has the message by then
         let _ = self.build(&signer);
         let message = signer.message.take();
         if message.is_empty() {
@@ -199,7 +198,7 @@ impl Unsigned {
         Ok(message)
     }
 
-    /// Fails unless the signature verifies with the CA key
+    /// Fails if the signature does not match the CA key
     pub fn sign(&self, ca: &CaKey, signature: Signature) -> Result<Certificate, String> {
         let signer = Fixed {
             ca: &ca.public,

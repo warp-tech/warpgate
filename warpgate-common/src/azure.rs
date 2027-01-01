@@ -3,38 +3,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::StoredSecret;
 
-/// How a client authenticates to Azure Storage or Key Vault.
-///
-/// Every mode is Entra ID, because that is all the SDK has: `azure_storage_blob`
-/// 1.x accepts an `Option<Arc<dyn TokenCredential>>` and ships no shared-key
-/// credential, so a storage-account key cannot be used to authenticate here.
-/// `ServicePrincipal` is the way to hand Warpgate explicit credentials.
+/// Entra ID credentials for Azure Storage and Key Vault. The storage SDK has no
+/// shared-key support
 // Defined in this crate because the secret backend settings use it
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Union)]
 #[serde(tag = "mode")]
 #[oai(discriminator_name = "mode", one_of)]
 pub enum AzureCredentials {
-    /// Managed identity — how a Warpgate on a VM or App Service authenticates.
+    /// Identity assigned to an Azure VM or App Service
     ManagedIdentity(ManagedIdentityCredentials),
-    /// Federated workload identity, configured entirely by environment:
-    /// `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_FEDERATED_TOKEN_FILE`.
-    /// This is how a Warpgate pod on AKS authenticates.
+    /// Federated identity of an AKS pod. Configured through `AZURE_TENANT_ID`,
+    /// `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE`
     WorkloadIdentity(WorkloadIdentityCredentials),
-    /// An explicit service principal — tenant, client and secret supplied here.
-    ///
-    /// The fallback for a Warpgate that cannot use an identity assigned to it,
-    /// and the only mode that works from outside Azure. It is also the only one
-    /// that puts a long-lived secret in the database, which is precisely what
-    /// the identity-based modes above exist to avoid; prefer them where the
-    /// host can provide an identity.
+    /// Works outside Azure. The only mode that stores a long-lived secret in the
+    /// database
     ServicePrincipal(ServicePrincipalCredentials),
-    /// Azure CLI / azd sign-in — for running Warpgate on a workstation.
+    /// Azure CLI or azd sign-in on a workstation
     DeveloperTools(DeveloperToolsCredentials),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Object, Default)]
 pub struct ManagedIdentityCredentials {
-    /// Client ID of a user-assigned identity; `None` selects the system-assigned one.
+    /// Client ID of a user-assigned identity. `None` selects the system-assigned one
     pub client_id: Option<String>,
 }
 
@@ -43,13 +33,13 @@ pub struct WorkloadIdentityCredentials {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Object)]
 pub struct ServicePrincipalCredentials {
-    /// Directory (tenant) ID.
+    /// Directory (tenant) ID
     #[oai(validator(min_length = 1))]
     pub tenant_id: String,
-    /// Application (client) ID.
+    /// Application (client) ID
     #[oai(validator(min_length = 1))]
     pub client_id: String,
-    /// Blank in responses; blank in an update keeps the stored secret.
+    /// Blank in responses. A blank value in an update keeps the stored secret
     pub client_secret: StoredSecret,
 }
 
@@ -57,8 +47,7 @@ pub struct ServicePrincipalCredentials {
 pub struct DeveloperToolsCredentials {}
 
 impl AzureCredentials {
-    /// The secret that Warpgate stores for this mode. The other modes get their
-    /// credentials from the environment
+    /// `None` for modes that get their credentials from the environment
     pub const fn stored_secret(&self) -> Option<&StoredSecret> {
         match self {
             Self::ServicePrincipal(sp) => Some(&sp.client_secret),
@@ -66,8 +55,6 @@ impl AzureCredentials {
         }
     }
 
-    /// The stored secret, for redacting it on the way out or restoring it on
-    /// the way back in.
     pub const fn stored_secret_mut(&mut self) -> Option<&mut StoredSecret> {
         match self {
             Self::ServicePrincipal(sp) => Some(&mut sp.client_secret),
@@ -108,8 +95,8 @@ mod tests {
         );
     }
 
-    /// Pins the stored form. A round trip would still pass after a variant or
-    /// field rename, while every configuration already saved stopped loading.
+    /// Saved configurations use this format. A round-trip test would not catch a
+    /// renamed variant or field
     #[test]
     fn saved_credentials_keep_loading() {
         for (json, expected) in [
