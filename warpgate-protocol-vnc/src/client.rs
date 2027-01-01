@@ -11,8 +11,11 @@ use warpgate_common::{SecretResolver, TargetVncOptions, VncTargetAuth};
 use warpgate_core::{
     AdmittedTarget, DESKTOP_CONNECT_TIMEOUT, DESKTOP_HANDSHAKE_TIMEOUT,
     DESKTOP_INPUT_CHANNEL_CAPACITY, DesktopClientHandles, DesktopConnectionError, DesktopEvent,
-    DesktopInput, DesktopRect, DesktopState, LogonState, check_desktop_size, within_deadline,
+    DesktopInput, DesktopRect, DesktopState, LogonState, WheelNotches, check_desktop_size,
+    within_deadline,
 };
+
+use crate::buttons::{POINTER_BUTTONS, scroll_button};
 
 const fn rect_from(r: vnc::Rect) -> DesktopRect {
     DesktopRect {
@@ -23,13 +26,22 @@ const fn rect_from(r: vnc::Rect) -> DesktopRect {
     }
 }
 
+/// Pointer state kept across the inputs of one target connection
+#[derive(Default)]
+struct PointerState {
+    buttons: u8,
+    wheel: WheelNotches,
+}
+
 /// Map one desktop input to the VNC events it produces. Most inputs map to a single
 /// event; a wheel scroll maps to a press+release of the relevant RFB scroll button
-/// (4-7), repeated per notch.
-fn map_input(input: DesktopInput) -> Vec<X11Event> {
+/// (4-7), repeated per notch that the rotation completes
+fn map_input(input: DesktopInput, pointer: &mut PointerState) -> Vec<X11Event> {
     match input {
         DesktopInput::Pointer { x, y, buttons } => {
-            vec![X11Event::PointerEvent((x, y, buttons).into())]
+            // RFB has no back and forward buttons. It reads bits 3 and 4 as scroll buttons
+            pointer.buttons = buttons & POINTER_BUTTONS;
+            vec![X11Event::PointerEvent((x, y, pointer.buttons).into())]
         }
         // RFB has no scancode input, so a viewer that only reports key positions
         // (a native RDP viewer) has nothing a VNC target can use.
@@ -41,20 +53,16 @@ fn map_input(input: DesktopInput) -> Vec<X11Event> {
             x,
             y,
             vertical,
-            delta,
+            rotation,
         } => {
-            // RFB scroll buttons: 4=up (0x08), 5=down (0x10), 6=left (0x20), 7=right (0x40).
-            let button: u8 = match (vertical, delta >= 0) {
-                (true, true) => 0x08,
-                (true, false) => 0x10,
-                (false, true) => 0x40,
-                (false, false) => 0x20,
-            };
-            let count = (delta.unsigned_abs() as usize).clamp(1, 10);
+            let notches = pointer.wheel.add(vertical, rotation);
+            // A mask without the held buttons would release them in the middle of a drag
+            let click = pointer.buttons | scroll_button(vertical, notches >= 0);
+            let count = usize::from(notches.unsigned_abs()).min(10);
             let mut events = Vec::with_capacity(count * 2);
             for _ in 0..count {
-                events.push(X11Event::PointerEvent((x, y, button).into()));
-                events.push(X11Event::PointerEvent((x, y, 0).into()));
+                events.push(X11Event::PointerEvent((x, y, click).into()));
+                events.push(X11Event::PointerEvent((x, y, pointer.buttons).into()));
             }
             events
         }
@@ -231,6 +239,7 @@ async fn pump(
     // Awaiting the send inline would stall input while the viewer is slow. The decoder
     // is not read while an event waits here, so backpressure still reaches the target
     let mut outgoing: Option<DesktopEvent> = None;
+    let mut pointer = PointerState::default();
 
     loop {
         tokio::select! {
@@ -259,7 +268,7 @@ async fn pump(
             }
             input = input_rx.recv() => {
                 let Some(input) = input else { break };
-                for event in map_input(input) {
+                for event in map_input(input, &mut pointer) {
                     if let Err(error) = client.input(event).await {
                         warn!(%error, "VNC input error");
                         return Ok(());
@@ -328,11 +337,65 @@ mod tests {
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::sync::mpsc::{channel, unbounded_channel};
-    use vnc::{PixelFormat, VncConnector, VncEncoding, VncError, VncEvent};
+    use vnc::{PixelFormat, VncConnector, VncEncoding, VncError, VncEvent, X11Event};
     use warpgate_common::UserFacingReason;
     use warpgate_core::{DesktopEvent, DesktopInput};
 
-    use super::{map_event, pump};
+    use super::{PointerState, map_event, map_input, pump};
+
+    const fn buttons(buttons: u8) -> DesktopInput {
+        DesktopInput::Pointer {
+            x: 0,
+            y: 0,
+            buttons,
+        }
+    }
+
+    const fn wheel(vertical: bool, rotation: i16) -> DesktopInput {
+        DesktopInput::Wheel {
+            x: 0,
+            y: 0,
+            vertical,
+            rotation,
+        }
+    }
+
+    /// RFB button masks of the pointer events that `inputs` produce on one connection
+    fn button_masks(inputs: impl IntoIterator<Item = DesktopInput>) -> Vec<u8> {
+        let mut pointer = PointerState::default();
+        inputs
+            .into_iter()
+            .flat_map(|input| map_input(input, &mut pointer))
+            .map(|event| match event {
+                X11Event::PointerEvent(pointer) => pointer.bottons,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_wheel_clicks_once_per_completed_notch() {
+        assert!(button_masks([15, 15, 15].map(|r| wheel(true, r))).is_empty());
+        assert_eq!(button_masks([60, 60].map(|r| wheel(true, r))), [0x08, 0]);
+        assert_eq!(button_masks([wheel(true, -240)]), [0x10, 0, 0x10, 0]);
+        assert_eq!(
+            button_masks([120, -120].map(|r| wheel(false, r))),
+            [0x40, 0, 0x20, 0]
+        );
+    }
+
+    #[test]
+    fn a_wheel_click_keeps_the_held_buttons() {
+        assert_eq!(
+            button_masks([buttons(0x01), wheel(true, 120)]),
+            [0x01, 0x09, 0x01]
+        );
+    }
+
+    #[test]
+    fn back_and_forward_buttons_do_not_scroll() {
+        assert_eq!(button_masks([buttons(0x01 | 0x08 | 0x10)]), [0x01]);
+    }
 
     #[test]
     fn a_decoder_error_is_not_shown_verbatim() {

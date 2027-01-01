@@ -11,6 +11,7 @@
     } from 'common/desktopCanvas'
     import { DesktopClipboard } from 'common/desktopClipboard'
     import { codeToScancode } from 'common/desktopInput'
+    import { DesktopWheel } from 'common/desktopWheel'
     import { stringifyError } from 'common/errors'
     import { handleReauthError } from 'common/reauth'
     import WebClientStatus from 'common/WebClientStatus.svelte'
@@ -304,27 +305,13 @@
         send({ type: 'pointer_event', x, y, buttons: rfbButtons(e) })
     }
 
+    const wheel = new DesktopWheel()
+
     function onWheel(e: WheelEvent) {
         e.preventDefault()
         const { x, y } = canvasCoords(e)
-        // delta is a signed notch count: positive = up / right.
-        if (e.deltaY !== 0) {
-            send({
-                type: 'wheel_event',
-                x,
-                y,
-                vertical: true,
-                delta: e.deltaY < 0 ? 1 : -1,
-            })
-        }
-        if (e.deltaX !== 0) {
-            send({
-                type: 'wheel_event',
-                x,
-                y,
-                vertical: false,
-                delta: e.deltaX > 0 ? 1 : -1,
-            })
+        for (const axis of wheel.rotations(e)) {
+            send({ type: 'wheel_event', x, y, ...axis })
         }
     }
 

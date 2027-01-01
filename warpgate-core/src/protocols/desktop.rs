@@ -200,8 +200,9 @@ pub struct Scancode {
 /// An input sent to a desktop backend (client -> server direction).
 #[derive(Debug, Clone)]
 pub enum DesktopInput {
-    /// Pointer moved / button state changed. `buttons` is a button mask
-    /// (bit 0 = left, bit 1 = middle, bit 2 = right, ...).
+    /// Pointer moved / button state changed. `buttons` is the mask of held buttons: bit 0
+    /// left, bit 1 middle, bit 2 right, bit 3 back, bit 4 forward. The wheel is not in the
+    /// mask. It is reported as [`DesktopInput::Wheel`]
     Pointer { x: u16, y: u16, buttons: u8 },
     /// A key was pressed or released. Viewers report the key in whichever forms they
     /// know: `keysym` is the character the key produces under the *viewer's* keyboard
@@ -213,13 +214,13 @@ pub enum DesktopInput {
         scancode: Option<Scancode>,
         down: bool,
     },
-    /// Mouse wheel scrolled at `(x, y)`. `delta` is a signed notch count
-    /// (positive = up / right); `vertical` selects the axis.
+    /// Mouse wheel turned at `(x, y)` on the axis that `vertical` selects. A notch is
+    /// [`WHEEL_UNITS_PER_NOTCH`] units of `rotation`. Positive is up or right
     Wheel {
         x: u16,
         y: u16,
         vertical: bool,
-        delta: i16,
+        rotation: i16,
     },
     /// Set the remote clipboard contents.
     Clipboard(String),
@@ -230,9 +231,65 @@ pub enum DesktopInput {
     Resize { width: u16, height: u16 },
 }
 
+/// Wheel rotation units in one notch of a classic mouse wheel. RDP and Windows count
+/// rotation in the same units
+pub const WHEEL_UNITS_PER_NOTCH: i16 = 120;
+
+/// Converts wheel rotation to whole notches and keeps the remainder per axis
+#[derive(Debug, Default)]
+pub struct WheelNotches {
+    vertical: i16,
+    horizontal: i16,
+}
+
+impl WheelNotches {
+    /// Returns the whole notches that `rotation` completes on an axis
+    pub const fn add(&mut self, vertical: bool, rotation: i16) -> i16 {
+        let pending = if vertical {
+            &mut self.vertical
+        } else {
+            &mut self.horizontal
+        };
+        // A reversal drops the remainder. If it were kept, the first notch back would
+        // cancel it and scroll nothing
+        if pending.signum() == -rotation.signum() {
+            *pending = 0;
+        }
+        let total = pending.saturating_add(rotation);
+        *pending = total % WHEEL_UNITS_PER_NOTCH;
+        total / WHEEL_UNITS_PER_NOTCH
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_fractions_add_up_to_notches() {
+        let mut wheel = WheelNotches::default();
+        let notches: Vec<i16> = (0..8).map(|_| wheel.add(true, 15)).collect();
+        assert_eq!(notches, [0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(wheel.add(true, 300), 2);
+        assert_eq!(wheel.add(true, 60), 1);
+    }
+
+    #[test]
+    fn wheel_reversal_drops_the_remainder() {
+        let mut wheel = WheelNotches::default();
+        assert_eq!(wheel.add(true, 100), 0);
+        assert_eq!(wheel.add(true, -120), -1);
+        assert_eq!(wheel.add(true, -119), 0);
+    }
+
+    #[test]
+    fn wheel_axes_are_independent() {
+        let mut wheel = WheelNotches::default();
+        assert_eq!(wheel.add(true, 100), 0);
+        assert_eq!(wheel.add(false, 100), 0);
+        assert_eq!(wheel.add(false, 20), 1);
+        assert_eq!(wheel.add(true, 20), 1);
+    }
 
     #[test]
     fn signing_in_is_one_way() {

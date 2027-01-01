@@ -2,7 +2,7 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use warpgate_core::{
     DesktopEvent, DesktopInput, DesktopRect, DesktopState, MAX_CLIPBOARD_BYTES, Scancode,
-    truncate_clipboard_contents_in_place,
+    WHEEL_UNITS_PER_NOTCH, truncate_clipboard_contents_in_place,
 };
 use warpgate_web_clients_common::{LiveSessionPhase, SessionPhase};
 
@@ -45,10 +45,15 @@ pub enum ClientMessage {
         extended: bool,
         down: bool,
     },
+    /// A notch is [`WHEEL_UNITS_PER_NOTCH`] units of `rotation`. Older clients send whole
+    /// notches in `delta` and no `rotation`
     WheelEvent {
         x: u16,
         y: u16,
         vertical: bool,
+        #[serde(default)]
+        rotation: Option<i16>,
+        #[serde(default)]
         delta: i16,
     },
     Clipboard {
@@ -81,12 +86,13 @@ impl From<ClientMessage> for Option<DesktopInput> {
                 x,
                 y,
                 vertical,
+                rotation,
                 delta,
             } => DesktopInput::Wheel {
                 x,
                 y,
                 vertical,
-                delta,
+                rotation: rotation.unwrap_or_else(|| delta.saturating_mul(WHEEL_UNITS_PER_NOTCH)),
             },
             ClientMessage::Clipboard { mut text } => {
                 truncate_clipboard_contents_in_place(&mut text, MAX_CLIPBOARD_BYTES);
@@ -245,5 +251,32 @@ impl ServerMessage {
             DesktopEvent::Bell => Self::Bell,
             DesktopEvent::Error(_) => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wheel_rotation(message: &str) -> i16 {
+        let message: ClientMessage = serde_json::from_str(message).unwrap();
+        match Option::<DesktopInput>::from(message) {
+            Some(DesktopInput::Wheel { rotation, .. }) => rotation,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wheel_rotation_is_taken_as_sent() {
+        let message = r#"{"type":"wheel_event","x":1,"y":2,"vertical":true,"rotation":-15}"#;
+        assert_eq!(wheel_rotation(message), -15);
+        let both = r#"{"type":"wheel_event","x":1,"y":2,"vertical":true,"rotation":-15,"delta":3}"#;
+        assert_eq!(wheel_rotation(both), -15);
+    }
+
+    #[test]
+    fn wheel_notches_of_an_older_client_are_scaled() {
+        let message = r#"{"type":"wheel_event","x":1,"y":2,"vertical":true,"delta":-1}"#;
+        assert_eq!(wheel_rotation(message), -120);
     }
 }

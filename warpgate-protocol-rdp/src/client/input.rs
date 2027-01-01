@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use ironrdp_input::{MouseButton, MousePosition, Operation, Scancode, WheelRotations};
+use ironrdp_pdu::input::MousePdu;
 use tokio::time::{Instant, sleep_until};
 use warpgate_core::DesktopInput;
 
@@ -51,20 +52,18 @@ impl InputHold {
     }
 }
 
-/// RDP expresses wheel movement in rotation units; one notch is 120 of them.
-const WHEEL_UNITS_PER_NOTCH: i16 = 120;
-
 /// Append the IronRDP operations for one input event. Events RDP has no equivalent for
 /// (clipboard, refresh) produce nothing.
 pub fn translate(input: &DesktopInput, ops: &mut Vec<Operation>) {
     match *input {
         DesktopInput::Pointer { x, y, buttons } => {
             ops.push(Operation::MouseMove(MousePosition { x, y }));
-            // Reconcile button state from the bitmask (bit0=left, bit1=middle, bit2=right).
             for (bit, button) in [
                 (0u8, MouseButton::Left),
                 (1, MouseButton::Middle),
                 (2, MouseButton::Right),
+                (3, MouseButton::X1),
+                (4, MouseButton::X2),
             ] {
                 if buttons & (1 << bit) != 0 {
                     ops.push(Operation::MouseButtonPressed(button));
@@ -74,12 +73,22 @@ pub fn translate(input: &DesktopInput, ops: &mut Vec<Operation>) {
             }
         }
         DesktopInput::Wheel {
-            vertical, delta, ..
+            vertical, rotation, ..
         } => {
-            ops.push(Operation::WheelRotations(WheelRotations {
-                is_vertical: vertical,
-                rotation_units: delta.saturating_mul(WHEEL_UNITS_PER_NOTCH),
-            }));
+            // The rotation field of one event is 9 bits wide. `ironrdp_input` clamps a
+            // larger value
+            let mut remaining = rotation;
+            while remaining != 0 {
+                let rotation_units = remaining.clamp(
+                    *MousePdu::WHEEL_ROTATION_RANGE.start(),
+                    *MousePdu::WHEEL_ROTATION_RANGE.end(),
+                );
+                ops.push(Operation::WheelRotations(WheelRotations {
+                    is_vertical: vertical,
+                    rotation_units,
+                }));
+                remaining -= rotation_units;
+            }
         }
         DesktopInput::Key {
             keysym,
@@ -264,5 +273,56 @@ mod tests {
         assert_eq!(xs(&hold.released().await), [1]);
         assert_eq!(started.elapsed(), TIMEOUT);
         assert_eq!(xs(&hold.admit(moves(&[2])).unwrap()), [2]);
+    }
+
+    #[test]
+    fn back_and_forward_buttons_are_forwarded() {
+        let mut ops = vec![];
+        translate(
+            &DesktopInput::Pointer {
+                x: 0,
+                y: 0,
+                buttons: 1 << 3,
+            },
+            &mut ops,
+        );
+        let pressed = |button| {
+            ops.iter()
+                .any(|op| matches!(op, Operation::MouseButtonPressed(b) if *b == button))
+        };
+        assert!(pressed(MouseButton::X1));
+        assert!(!pressed(MouseButton::X2) && !pressed(MouseButton::Left));
+    }
+
+    fn wheel_rotations(rotation: i16) -> Vec<i16> {
+        let mut ops = vec![];
+        translate(
+            &DesktopInput::Wheel {
+                x: 0,
+                y: 0,
+                vertical: true,
+                rotation,
+            },
+            &mut ops,
+        );
+        ops.into_iter()
+            .map(|op| match op {
+                Operation::WheelRotations(wheel) => wheel.rotation_units,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wheel_rotation_passes_through() {
+        assert_eq!(wheel_rotations(15), [15]);
+        assert_eq!(wheel_rotations(-240), [-240]);
+        assert!(wheel_rotations(0).is_empty());
+    }
+
+    #[test]
+    fn wheel_rotation_beyond_one_event_is_split() {
+        assert_eq!(wheel_rotations(600), [255, 255, 90]);
+        assert_eq!(wheel_rotations(-600), [-256, -256, -88]);
     }
 }
