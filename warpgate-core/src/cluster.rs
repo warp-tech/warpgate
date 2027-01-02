@@ -353,18 +353,21 @@ impl Cluster {
 }
 
 /// Websocket that serves refresh notifications for a page from a cluster notification stream
-pub fn refresh_notification_stream(
+pub fn refresh_notification_stream<Fut>(
     ws: WebSocket,
     mut rx: broadcast::Receiver<ClusterNotification>,
-    mut filter_map: impl FnMut(ClusterNotification) -> Option<String> + Send + Sync + 'static,
-) -> impl IntoResponse {
+    mut filter_map: impl FnMut(ClusterNotification) -> Fut + Send + Sync + 'static,
+) -> impl IntoResponse
+where
+    Fut: Future<Output = Option<String>> + Send,
+{
     ws.on_upgrade(move |socket| async move {
         let (mut sink, mut source) = socket.split();
         loop {
             tokio::select! {
                 received = rx.recv() => match received {
                     Ok(msg) => {
-                        if let Some(text) = filter_map(msg) {
+                        if let Some(text) = filter_map(msg).await {
                             sink.send(Message::Text(text)).await?;
                         }
                     }

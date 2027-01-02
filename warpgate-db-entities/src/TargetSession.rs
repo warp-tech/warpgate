@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use warpgate_common::TargetId;
 use sea_orm::entity::prelude::*;
 use sea_orm::sea_query::IntoCondition;
@@ -142,6 +144,25 @@ pub async fn is_open(
         .one(db)
         .await?
         .is_some())
+}
+
+/// Targets with no open sessions are absent from the result
+pub async fn count_open_by_target(
+    db: &DatabaseConnection,
+    target_ids: impl IntoIterator<Item = TargetId>,
+) -> Result<HashMap<TargetId, i64>, WarpgateError> {
+    Ok(Entity::find()
+        .filter(Column::TargetId.is_in(target_ids))
+        .filter(Column::Ended.is_null())
+        .select_only()
+        .column(Column::TargetId)
+        .column_as(Column::Id.count(), "count")
+        .group_by(Column::TargetId)
+        .into_tuple::<(TargetId, i64)>()
+        .all(db)
+        .await?
+        .into_iter()
+        .collect())
 }
 
 pub async fn open_user_sessions_admitted_by_tickets<C: ConnectionTrait>(

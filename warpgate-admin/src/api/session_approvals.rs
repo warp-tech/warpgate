@@ -1,3 +1,5 @@
+use std::future::ready;
+
 use poem::web::Data;
 use poem::web::websocket::WebSocket;
 use poem::{IntoResponse, handler};
@@ -160,6 +162,6 @@ pub async fn api_get_session_approvals_stream(
     Ok(refresh_notification_stream(
         ws,
         ctx.services().cluster.subscribe(),
-        |msg| matches!(msg, ClusterNotification::SessionApprovalsChanged).then(String::new),
+        |msg| ready(matches!(msg, ClusterNotification::SessionApprovalsChanged).then(String::new)),
     ))
 }
