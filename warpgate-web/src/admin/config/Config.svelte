@@ -75,6 +75,18 @@
             asyncComponent: () =>
                 import('./secret-backends/SecretBackends.svelte'),
         }),
+        '/secret-backends/create': wrap({
+            asyncComponent: () =>
+                import('./secret-backends/ChooseSecretBackendType.svelte'),
+        }),
+        '/secret-backends/create/:type': wrap({
+            asyncComponent: () =>
+                import('./secret-backends/CreateSecretBackend.svelte'),
+        }),
+        '/secret-backends/:id': wrap({
+            asyncComponent: () =>
+                import('./secret-backends/SecretBackend.svelte'),
+        }),
     }
 
     useSidebar(() => [

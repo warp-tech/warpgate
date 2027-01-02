@@ -17,6 +17,7 @@ use warpgate_common::{
 use warpgate_common_http::ext::{construct_external_url, sso_return_url};
 use warpgate_core::logging::CredentialChange;
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
+use warpgate_core::resources::{ResourceError, secret_backends};
 use warpgate_core::{Services, role_key, sso_providers};
 use warpgate_db_entities::Parameters::PasswordLoginMode;
 use warpgate_db_entities::{AdminRole, Parameters, Role, SsoProvider, User};
@@ -351,6 +352,12 @@ async fn checked(
     let db = &admin.services().db;
     let config = with_stored_secrets(body.config, existing)?;
     config.check_role_mappings().map_err(invalid)?;
+    secret_backends::check_references(db, &config.provider.secret_references())
+        .await
+        .map_err(|e| match e {
+            ResourceError::Other(e) => e,
+            e => invalid(e),
+        })?;
 
     if !body.skip_verification {
         require_known_roles(

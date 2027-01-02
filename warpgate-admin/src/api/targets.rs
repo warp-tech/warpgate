@@ -97,6 +97,9 @@ impl ListApi {
             Err(err @ ResourceError::InvalidTlsCa(_)) => Ok(CreateTargetResponse::BadRequest(
                 invalid_field("options.tls.ca", &err.to_string()),
             )),
+            Err(err @ ResourceError::InvalidSecretRef(_)) => Ok(CreateTargetResponse::BadRequest(
+                invalid_field("options", &err.to_string()),
+            )),
             Err(err) => Err(err.into()),
         }
     }
@@ -210,6 +213,12 @@ impl DetailApi {
             Err(err @ ResourceError::InvalidTlsCa(_)) => {
                 return Ok(UpdateTargetResponse::BadRequest(invalid_field(
                     "options.tls.ca",
+                    &err.to_string(),
+                )));
+            }
+            Err(err @ ResourceError::InvalidSecretRef(_)) => {
+                return Ok(UpdateTargetResponse::BadRequest(invalid_field(
+                    "options",
                     &err.to_string(),
                 )));
             }

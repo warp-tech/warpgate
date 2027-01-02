@@ -11,7 +11,7 @@ use url::Url;
 use super::UserRequireCredentialsPolicy;
 use super::defaults::_default_true;
 use crate::auth::SsoIdentity;
-use crate::{MaybeSecretRef, StoredSecret, StoredSecrets};
+use crate::{MaybeSecretRef, SecretRef, StoredSecret, StoredSecrets};
 
 /// Roles granted by a group
 pub type RoleMappings = HashMap<String, Vec<String>>;
@@ -304,6 +304,14 @@ impl SsoInternalProviderConfig {
             Self::Google(c) => c.service_account_key.as_ref(),
             _ => None,
         }
+    }
+
+    pub fn secret_references(&self) -> Vec<SecretRef> {
+        [Some(self.client_secret()), self.service_account_key()]
+            .into_iter()
+            .flatten()
+            .filter_map(|secret| secret.as_reference().cloned())
+            .collect()
     }
 
     pub fn discovery_url(&self) -> Result<Option<Url>, url::ParseError> {

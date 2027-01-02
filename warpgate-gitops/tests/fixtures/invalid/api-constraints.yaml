@@ -8,7 +8,7 @@ spec:
       host: db
       auth:
         kind: password
-        password: secret://vault/kv/db
+        password: secret://vault/kv/db#
 ---
 apiVersion: warpgate/v1
 kind: Target

@@ -1,20 +1,26 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use futures::{StreamExt, stream};
 use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, error, info, warn};
 use vaultrs::api::ssh::requests::SignSSHKeyRequest;
 use vaultrs::api::ssh::responses::SignSSHKeyResponse;
 use vaultrs::client::{Client, VaultClient, VaultClientSettingsBuilder};
 use vaultrs::error::ClientError;
+use warpgate_common::secrets::{
+    LIST_DEADLINE, NameAccess, access_for_name, field_value, item_allowed, tags_allowed,
+};
 use warpgate_common::{
-    Secret, SecretBackendConfig, SecretError, SecretRef, SecretResolver, StoredSecret,
-    VaultAppRoleAuth, VaultAuthConfig, VaultKubernetesAuth, VaultTokenAuth,
+    BackendItem, Health, ItemKind, ListScope, Listing, Secret, SecretBackendConfig, SecretError,
+    SecretRef, SecretResolver, SshCertificateRequest, StoredSecret, VaultAppRoleAuth,
+    VaultAuthConfig, VaultKubernetesAuth, VaultTokenAuth,
 };
 use warpgate_tls::{ServerVerification, TlsCryptoLevel, UnencryptedHttp, http_client_builder};
 
-type SecretDataMap = std::collections::HashMap<String, serde_json::Value>;
+type SecretDataMap = HashMap<String, serde_json::Value>;
 
 /// Bounds every Vault round-trip so a stalled server fails a connection
 /// attempt instead of holding it (and everything queued behind it) forever.
@@ -25,11 +31,13 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const REAUTH_MIN_INTERVAL: Duration = Duration::from_secs(30);
 /// Where a pod's service account token is mounted.
 const KUBERNETES_JWT_PATH: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
-/// The target's sshd logs the certificate key ID verbatim; this keeps a long
-/// username from flooding that log.
-const MAX_SSH_KEY_ID: usize = 256;
 /// Without it, a role that sets no `ttl` signs for the mount's default, 768h.
 const CERTIFICATE_TTL: &str = "5m";
+/// Limit on nested KV folders in a listing
+const MAX_LIST_DEPTH: usize = 8;
+/// Limit per listing. The limit on items does not cover the folders that are opened
+const MAX_LIST_REQUESTS: usize = 1000;
+const PARALLEL_TAG_READS: usize = 8;
 
 pub struct VaultBackend {
     name: String,
@@ -39,12 +47,20 @@ pub struct VaultBackend {
     /// Path prefixes this backend may be asked for, from the config, empty =
     /// any: `mount/path` for a KV read, `mount/sign/role` for SSH signing.
     allowed_paths: Vec<String>,
+    /// Custom metadata that also allows a KV entry
+    allowed_tags: Vec<String>,
     last_reauth: Mutex<Option<Instant>>,
 }
 
 impl VaultBackend {
+    /// Checks that `reference` has the form `mount/path#field`
+    pub fn check_reference(reference: &SecretRef) -> Result<(), SecretError> {
+        KvEntry::of(reference).map(|_| ())
+    }
+
     pub async fn new(
         config: &SecretBackendConfig,
+        auth: &VaultAuthConfig,
         crypto_level: TlsCryptoLevel,
     ) -> Result<Self, SecretError> {
         if !config.address.starts_with("https://") {
@@ -87,7 +103,7 @@ impl VaultBackend {
         .build()
         .map_err(|e| SecretError::Backend(format!("create Vault client: {e}")))?;
 
-        let initial_lease = match authenticate(&mut client, &config.auth).await {
+        let initial_lease = match authenticate(&mut client, auth).await {
             Ok(lease) => lease,
             Err(e) => {
                 warn!(
@@ -101,7 +117,7 @@ impl VaultBackend {
             }
         };
 
-        let renewal = match &config.auth {
+        let renewal = match auth {
             VaultAuthConfig::Token(_) => renewable_token_ttl(&client, &config.name).await,
             _ => Some(initial_lease),
         };
@@ -109,8 +125,9 @@ impl VaultBackend {
         let backend = Self {
             name: config.name.clone(),
             client: Arc::new(RwLock::new(client)),
-            auth_config: config.auth.clone(),
+            auth_config: auth.clone(),
             allowed_paths: config.allowed_paths.clone(),
+            allowed_tags: config.allowed_tags.clone(),
             last_reauth: Mutex::new(None),
         };
 
@@ -150,20 +167,61 @@ impl VaultBackend {
         });
     }
 
-    fn assert_path_allowed(&self, path: String) -> Result<(), SecretError> {
-        if path_allowed(&self.allowed_paths, &path) {
-            Ok(())
-        } else {
-            Err(SecretError::PathNotAllowed {
-                backend: self.name.clone(),
-                path,
-            })
+    fn not_allowed(&self, path: String) -> SecretError {
+        SecretError::PathNotAllowed {
+            backend: self.name.clone(),
+            path,
         }
     }
 
-    async fn read_kv(&self, reference: &SecretRef) -> Result<SecretDataMap, ClientError> {
+    fn assert_signing_allowed(&self, path: String) -> Result<(), SecretError> {
+        match access_for_name(&self.allowed_paths, &self.allowed_tags, &path) {
+            NameAccess::Allowed => Ok(()),
+            NameAccess::Denied | NameAccess::NeedsTags => Err(self.not_allowed(path)),
+        }
+    }
+
+    /// Needs read access to the entry's `metadata/` path
+    async fn entry_tagged(&self, entry: &KvEntry<'_>) -> Result<bool, SecretError> {
+        let metadata = self
+            .with_reauth(|| async {
+                let client = self.client.read().await;
+                vaultrs::kv2::read_metadata(&*client, entry.mount, entry.path).await
+            })
+            .await?;
+        match metadata {
+            Ok(metadata) => Ok(metadata
+                .custom_metadata
+                .is_some_and(|tags| tags_allowed(&self.allowed_tags, &tags))),
+            // A missing entry is reported as not allowed. The error would otherwise
+            // reveal which names exist
+            Err(ClientError::APIError { code: 404, .. }) => Ok(false),
+            Err(e) => Err(SecretError::Backend(format!(
+                "KV v2 metadata {}/{}: {e}",
+                entry.mount, entry.path
+            ))),
+        }
+    }
+
+    async fn read_kv(&self, entry: &KvEntry<'_>) -> Result<SecretDataMap, ClientError> {
         let client = self.client.read().await;
-        vaultrs::kv2::read::<SecretDataMap>(&*client, &reference.mount, &reference.path).await
+        vaultrs::kv2::read::<SecretDataMap>(&*client, entry.mount, entry.path).await
+    }
+
+    /// Retries a denied request once after a new login
+    async fn with_reauth<T, F>(
+        &self,
+        request: impl Fn() -> F,
+    ) -> Result<Result<T, ClientError>, SecretError>
+    where
+        F: Future<Output = Result<T, ClientError>>,
+    {
+        match request().await {
+            Err(ClientError::APIError { code: 403, .. }) if self.reauthenticate().await? => {
+                Ok(request().await)
+            }
+            other => Ok(other),
+        }
     }
 
     /// Re-logs in after a denied read, at most once per [`REAUTH_MIN_INTERVAL`].
@@ -186,73 +244,47 @@ impl VaultBackend {
         Ok(true)
     }
 
-    /// Signs `public_key` into an OpenSSH user certificate for `principal`
-    /// with the SSH secrets engine at `mount`, returned in OpenSSH wire format.
+    /// Signs an SSH user certificate with the SSH secrets engine at `mount`. Returns it
+    /// in OpenSSH wire format
     pub async fn sign_ssh_key(
         &self,
         mount: &str,
         role: &str,
-        public_key: &str,
-        principal: &str,
-        key_id: &str,
+        request: SshCertificateRequest<'_>,
     ) -> Result<String, SecretError> {
         validate_path_segment(mount)?;
         validate_path_segment(role)?;
-        self.assert_path_allowed(format!("{mount}/sign/{role}"))?;
-        // Vault reads `valid_principals` as a comma-separated list, so a comma
-        // would widen the certificate to accounts nobody named.
-        if principal.is_empty()
-            || principal.contains(',')
-            || principal.chars().any(char::is_control)
-        {
-            return Err(SecretError::InvalidSshSigningRequest(format!(
-                "principal {principal:?}"
-            )));
-        }
-        if key_id.len() > MAX_SSH_KEY_ID || key_id.chars().any(char::is_control) {
-            return Err(SecretError::InvalidSshSigningRequest(format!(
-                "key ID {key_id:?}"
-            )));
-        }
+        self.assert_signing_allowed(format!("{mount}/sign/{role}"))?;
 
-        let result = match self
-            .sign_once(mount, role, public_key, principal, key_id)
-            .await
-        {
-            Err(ClientError::APIError { code: 403, .. }) if self.reauthenticate().await? => {
-                self.sign_once(mount, role, public_key, principal, key_id)
-                    .await
-            }
-            other => other,
-        };
-        result.map(|r| r.signed_key).map_err(sign_error)
+        self.with_reauth(|| self.sign_once(mount, role, request))
+            .await?
+            .map(|r| r.signed_key)
+            .map_err(sign_error)
     }
 
     async fn sign_once(
         &self,
         mount: &str,
         role: &str,
-        public_key: &str,
-        principal: &str,
-        key_id: &str,
+        request: SshCertificateRequest<'_>,
     ) -> Result<SignSSHKeyResponse, ClientError> {
         let mut opts = SignSSHKeyRequest::builder();
         opts.cert_type("user")
-            .valid_principals(principal)
-            .key_id(key_id)
+            .valid_principals(request.principal())
+            .key_id(request.key_id())
             .ttl(CERTIFICATE_TTL);
         let client = self.client.read().await;
-        vaultrs::ssh::ca::sign(&*client, mount, role, public_key, Some(&mut opts)).await
+        vaultrs::ssh::ca::sign(&*client, mount, role, request.public_key(), Some(&mut opts)).await
     }
 
     /// A token lookup proves the server is reachable and unsealed and that
     /// the credentials this backend resolves with are still accepted, which
     /// the unauthenticated `sys/health` cannot.
-    pub async fn health(&self) -> Result<(), SecretError> {
+    pub async fn health(&self) -> Result<Health, SecretError> {
         let client = self.client.read().await;
         vaultrs::token::lookup_self(&*client)
             .await
-            .map(|_| ())
+            .map(|_| Health::Healthy)
             .map_err(|e| SecretError::Backend(format!("token check: {e}")))
     }
 }
@@ -260,44 +292,277 @@ impl VaultBackend {
 #[async_trait]
 impl SecretResolver for VaultBackend {
     async fn resolve(&self, reference: &SecretRef) -> Result<Secret<String>, SecretError> {
-        self.assert_path_allowed(reference.kv_path())?;
-
-        let data = match self.read_kv(reference).await {
-            Ok(data) => data,
-            Err(ClientError::APIError { code: 403, .. }) if self.reauthenticate().await? => self
-                .read_kv(reference)
-                .await
-                .map_err(|e| read_error(reference, e))?,
-            Err(e) => return Err(read_error(reference, e)),
-        };
-
-        data.get(&reference.field)
-            .map(|v| Secret::new(value_to_string(v)))
+        let entry = KvEntry::of(reference)?;
+        let data = self.read_entry(reference, &entry).await?;
+        data.get(entry.field)
+            .map(field_value)
             .ok_or_else(|| SecretError::NotFound {
-                path: reference.kv_path(),
+                path: reference.path.clone(),
             })
     }
 }
 
-/// Prefixes match whole path segments: `secret/app` covers `secret/app/db`
-/// but not `secret/apple`.
-fn path_allowed(allowed: &[String], path: &str) -> bool {
-    allowed.is_empty()
-        || allowed.iter().any(|prefix| {
-            let prefix = prefix.trim_end_matches('/');
-            path == prefix
-                || path
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with('/'))
+impl VaultBackend {
+    async fn read_entry(
+        &self,
+        reference: &SecretRef,
+        entry: &KvEntry<'_>,
+    ) -> Result<SecretDataMap, SecretError> {
+        match access_for_name(&self.allowed_paths, &self.allowed_tags, &reference.path) {
+            NameAccess::Allowed => {}
+            NameAccess::Denied => return Err(self.not_allowed(reference.path.clone())),
+            NameAccess::NeedsTags => {
+                if !self.entry_tagged(entry).await? {
+                    return Err(self.not_allowed(reference.path.clone()));
+                }
+            }
+        }
+
+        self.with_reauth(|| self.read_kv(entry))
+            .await?
+            .map_err(|e| read_error(reference, e))
+    }
+
+    /// `path` is the `mount/path` of a KV entry
+    pub async fn fields(&self, path: &str) -> Result<Vec<String>, SecretError> {
+        let reference: SecretRef = format!("secret://{}/{path}", self.name).parse()?;
+        let entry = KvEntry::of_path(&reference)?;
+        let mut keys: Vec<String> = self
+            .read_entry(&reference, &entry)
+            .await?
+            .into_keys()
+            .collect();
+        keys.sort();
+        Ok(keys)
+    }
+
+    /// Needs permission to list mounts, which resolving does not. Skips mounts and
+    /// folders that Warpgate may not list. Tags take one request per entry
+    pub async fn list(&self, scope: ListScope) -> Result<Listing, SecretError> {
+        self.list_within(scope, LIST_DEADLINE).await
+    }
+
+    async fn list_within(
+        &self,
+        scope: ListScope,
+        deadline: Duration,
+    ) -> Result<Listing, SecretError> {
+        let mut listing = Listing::new(scope);
+        let outcome = tokio::time::timeout(deadline, self.list_all(&mut listing)).await;
+        listing.finish(outcome)
+    }
+
+    async fn list_all(&self, listing: &mut Listing) -> Result<(), SecretError> {
+        let mounts = self
+            .with_reauth(|| async {
+                let client = self.client.read().await;
+                vaultrs::sys::mount::list(&*client).await
+            })
+            .await?
+            .map_err(|e| SecretError::Backend(format!("list mounts: {e}")))?;
+        let mut mounts: Vec<_> = mounts.into_iter().collect();
+        // SSH mounts go first and take one request each. KV trees may use up the rest
+        mounts.sort_by(|(a, a_info), (b, b_info)| {
+            (a_info.mount_type != "ssh", a).cmp(&(b_info.mount_type != "ssh", b))
+        });
+
+        let mut requests = MAX_LIST_REQUESTS;
+        for (mount, info) in mounts {
+            let mount = mount.trim_end_matches('/');
+            let kv2 = info
+                .options
+                .as_ref()
+                .and_then(|o| o.get("version"))
+                .is_some_and(|v| v == "2");
+            match info.mount_type.as_str() {
+                "kv" if kv2 => self.list_kv(mount, listing, &mut requests).await?,
+                "ssh" => self.list_roles(mount, listing, &mut requests).await?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    async fn list_kv(
+        &self,
+        mount: &str,
+        listing: &mut Listing,
+        requests: &mut usize,
+    ) -> Result<(), SecretError> {
+        let mut folders = vec![(String::new(), 0)];
+        while let Some((folder, depth)) = folders.pop() {
+            if !spend(requests, listing) {
+                return Ok(());
+            }
+            let keys = {
+                let client = self.client.read().await;
+                vaultrs::kv2::list(&*client, mount, &folder).await
+            };
+            let keys = match keys {
+                Ok(keys) => keys,
+                Err(ClientError::APIError { code: 404, .. }) => continue,
+                Err(ClientError::APIError { code: 403, .. }) => {
+                    listing.skipped.push(format!("{mount}/{folder}"));
+                    continue;
+                }
+                Err(e) => {
+                    return Err(SecretError::Backend(format!(
+                        "KV v2 list {mount}/{folder}: {e}"
+                    )));
+                }
+            };
+            let mut entries = vec![];
+            for key in keys {
+                let path = format!("{folder}{key}");
+                if key.ends_with('/') {
+                    if depth < MAX_LIST_DEPTH {
+                        folders.push((path, depth + 1));
+                    }
+                    continue;
+                }
+                let name = format!("{mount}/{path}");
+                let access = access_for_name(&self.allowed_paths, &self.allowed_tags, &name);
+                // Entries that are not listed must not use up the requests
+                if access == NameAccess::Denied && listing.scope == ListScope::Usable {
+                    continue;
+                }
+                if !spend(requests, listing) {
+                    break;
+                }
+                entries.push((name, path));
+            }
+            let mut items = stream::iter(entries)
+                .map(|(name, path)| async move {
+                    let tags = self.tags_of(mount, &path).await;
+                    BackendItem {
+                        allowed: item_allowed(
+                            &self.allowed_paths,
+                            &self.allowed_tags,
+                            &name,
+                            &tags,
+                        ),
+                        name,
+                        kind: ItemKind::Secret,
+                        tags,
+                        enabled: true,
+                    }
+                })
+                .buffered(PARALLEL_TAG_READS);
+            while let Some(item) = items.next().await {
+                if !listing.push(item) {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Entries with unreadable metadata are treated as untagged
+    async fn tags_of(&self, mount: &str, path: &str) -> HashMap<String, String> {
+        let client = self.client.read().await;
+        vaultrs::kv2::read_metadata(&*client, mount, path)
+            .await
+            .ok()
+            .and_then(|m| m.custom_metadata)
+            .unwrap_or_default()
+    }
+
+    async fn list_roles(
+        &self,
+        mount: &str,
+        listing: &mut Listing,
+        requests: &mut usize,
+    ) -> Result<(), SecretError> {
+        if !spend(requests, listing) {
+            return Ok(());
+        }
+        let roles = {
+            let client = self.client.read().await;
+            vaultrs::ssh::role::list(&*client, mount).await
+        };
+        let roles = match roles {
+            Ok(roles) => roles.keys,
+            Err(ClientError::APIError { code: 404, .. }) => return Ok(()),
+            Err(ClientError::APIError { code: 403, .. }) => {
+                listing.skipped.push(format!("{mount}/roles"));
+                return Ok(());
+            }
+            Err(e) => return Err(SecretError::Backend(format!("SSH roles of {mount}: {e}"))),
+        };
+        for role in roles {
+            let name = format!("{mount}/sign/{role}");
+            let item = BackendItem {
+                // Roles have no tags and can only be allowed by a path prefix
+                allowed: access_for_name(&self.allowed_paths, &self.allowed_tags, &name)
+                    == NameAccess::Allowed,
+                name,
+                kind: ItemKind::SshRole,
+                tags: Default::default(),
+                // Signing rejects role names that fail this check
+                enabled: validate_path_segment(&role).is_ok(),
+            };
+            if !listing.push(item) {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Returns `false` and marks the listing as truncated if no requests are left
+fn spend(requests: &mut usize, listing: &mut Listing) -> bool {
+    match requests.checked_sub(1) {
+        Some(left) => {
+            *requests = left;
+            true
+        }
+        None => {
+            listing.truncated = true;
+            false
+        }
+    }
+}
+
+/// A `mount/path#field` reference into a KV v2 engine
+struct KvEntry<'a> {
+    mount: &'a str,
+    /// The entry within the mount, without the `data/` segment
+    path: &'a str,
+    field: &'a str,
+}
+
+impl<'a> KvEntry<'a> {
+    fn of(reference: &'a SecretRef) -> Result<Self, SecretError> {
+        let field = reference
+            .field
+            .as_deref()
+            .ok_or_else(|| SecretError::InvalidRef(reference.to_string()))?;
+        Ok(Self {
+            field,
+            ..Self::of_path(reference)?
         })
+    }
+
+    /// `field` stays empty
+    fn of_path(reference: &'a SecretRef) -> Result<Self, SecretError> {
+        let (mount, path) = reference
+            .path
+            .split_once('/')
+            .ok_or_else(|| SecretError::InvalidRef(reference.to_string()))?;
+        Ok(Self {
+            mount,
+            path,
+            field: "",
+        })
+    }
 }
 
 fn read_error(reference: &SecretRef, error: ClientError) -> SecretError {
     match error {
         ClientError::APIError { code: 404, .. } => SecretError::NotFound {
-            path: reference.kv_path(),
+            path: reference.path.clone(),
         },
-        other => SecretError::Backend(format!("KV v2 read {}: {other}", reference.kv_path())),
+        other => SecretError::Backend(format!("KV v2 read {}: {other}", reference.path)),
     }
 }
 
@@ -324,13 +589,6 @@ fn sign_error(error: ClientError) -> SecretError {
             message: errors.join("; "),
         },
         other => SecretError::Backend(format!("SSH sign: {other}")),
-    }
-}
-
-fn value_to_string(v: &serde_json::Value) -> String {
-    match v {
-        serde_json::Value::String(s) => s.clone(),
-        other => other.to_string(),
     }
 }
 
@@ -452,6 +710,8 @@ async fn authenticate(
 
 #[cfg(test)]
 mod tests {
+    use warpgate_common::SecretBackendConnection;
+
     use super::*;
 
     fn reference(kv_path: &str) -> SecretRef {
@@ -473,15 +733,20 @@ mod tests {
     }
 
     #[test]
-    fn allowed_paths_match_whole_segments() {
-        let allowed = vec!["secret/app".to_string(), "kv/team/".to_string()];
-        assert!(path_allowed(&allowed, "secret/app"));
-        assert!(path_allowed(&allowed, "secret/app/db"));
-        assert!(path_allowed(&allowed, "kv/team/x"));
-        assert!(!path_allowed(&allowed, "secret/apple"));
-        assert!(!path_allowed(&allowed, "secret/app-admin/db"));
-        assert!(!path_allowed(&allowed, "kv/teams/x"));
-        assert!(path_allowed(&[], "anything/at/all"));
+    fn kv_entry_needs_a_mount_and_a_field() {
+        let r = reference("kv/prod/app");
+        let entry = KvEntry::of(&r).unwrap();
+        assert_eq!(
+            (entry.mount, entry.path, entry.field),
+            ("kv", "prod/app", "f")
+        );
+        for raw in ["secret://b/kv/app", "secret://b/app#f"] {
+            let r: SecretRef = raw.parse().unwrap();
+            assert!(
+                matches!(KvEntry::of(&r), Err(SecretError::InvalidRef(_))),
+                "{raw}"
+            );
+        }
     }
 
     #[test]
@@ -521,6 +786,112 @@ mod tests {
             }),
             SecretError::SshSigning { status: 500, .. }
         ));
+    }
+
+    /// Every folder contains three more folders. Returns the address and a counter
+    /// of LIST requests
+    async fn endless_tree(stall: bool) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::Ordering;
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let lists = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = lists.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let counter = counter.clone();
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buf = [0; 1024];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut buf).await {
+                            Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                            _ => return,
+                        }
+                    }
+                    if head.starts_with(b"LIST ") {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                    }
+                    // Only the login gets an answer
+                    if stall && !head.starts_with(b"GET /v1/auth/token/lookup-self") {
+                        std::future::pending::<()>().await;
+                    }
+                    let body = r#"{"request_id":"r","lease_id":"","renewable":false,"lease_duration":0,"data":{"keys":["a/","b/","c/"]},"wrap_info":null,"warnings":null,"auth":null}"#;
+                    let _ = socket
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (address, lists)
+    }
+
+    async fn backend_at(address: String) -> VaultBackend {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let auth = VaultAuthConfig::Token(VaultTokenAuth {
+            token: StoredSecret::new(Secret::new("t".into())),
+        });
+        let config = SecretBackendConfig {
+            name: "v".into(),
+            address,
+            namespace: None,
+            connection: SecretBackendConnection::Vault(auth.clone()),
+            tls_skip_verify: false,
+            allowed_paths: vec![],
+            allowed_tags: vec![],
+        };
+        VaultBackend::new(&config, &auth, TlsCryptoLevel::Normal)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_never_finishes_is_given_up_on() {
+        let (address, _) = endless_tree(true).await;
+        let backend = backend_at(address).await;
+        let started = Instant::now();
+        let result = backend
+            .list_within(ListScope::All, Duration::from_millis(200))
+            .await;
+        assert!(matches!(result, Err(SecretError::Backend(m)) if m.contains("in time")));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_wide_tree_is_cut_short_after_the_request_cap() {
+        let (address, lists) = endless_tree(false).await;
+        let backend = backend_at(address).await;
+        let mut listing = Listing::new(ListScope::All);
+        let mut requests = MAX_LIST_REQUESTS;
+        backend
+            .list_kv("secret", &mut listing, &mut requests)
+            .await
+            .unwrap();
+        assert!(listing.truncated);
+        assert_eq!(
+            lists.load(std::sync::atomic::Ordering::SeqCst),
+            MAX_LIST_REQUESTS
+        );
+    }
+
+    #[test]
+    fn a_spent_budget_marks_the_listing_cut_short() {
+        let mut listing = Listing::new(ListScope::All);
+        let mut requests = 2;
+        assert!(spend(&mut requests, &mut listing) && spend(&mut requests, &mut listing));
+        assert!(!listing.truncated);
+        assert!(!spend(&mut requests, &mut listing));
+        assert!(listing.truncated);
     }
 
     #[tokio::test]

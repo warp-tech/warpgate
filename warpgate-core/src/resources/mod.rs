@@ -2,6 +2,7 @@ pub mod audit;
 pub mod export;
 pub mod reconcile;
 pub mod roles;
+pub mod secret_backends;
 pub mod ssh_client_keys;
 pub mod sync;
 pub mod target_groups;
@@ -42,6 +43,8 @@ pub enum ResourceError {
     LastClientKey,
     #[error("invalid TLS CA certificate: {0}")]
     InvalidTlsCa(RustlsSetupError),
+    #[error("{0}")]
+    InvalidSecretRef(String),
 
     #[error(transparent)]
     Other(#[from] WarpgateError),
@@ -182,12 +185,12 @@ fn name_taken(err: DbErr) -> ResourceError {
 
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) mod tests {
-    use sea_orm::{Database, DatabaseConnection, EntityTrait};
+    use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait, Set};
     use serde_json::json;
     use uuid::Uuid;
-    use warpgate_common::{ProviderId, TargetId};
+    use warpgate_common::{BackendType, ProviderId, TargetId};
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
-    use warpgate_db_entities::{Target, TargetRoleAssignment};
+    use warpgate_db_entities::{SecretBackend, Target, TargetRoleAssignment};
     use warpgate_db_migrations::migrate_database;
 
     use super::roles::RoleDataRequest;
@@ -272,6 +275,107 @@ pub(crate) mod tests {
         assert_eq!(assignments(&db).await, 0);
         let result = targets::delete(&db, Actor::Admin, web.id).await;
         assert!(matches!(result, Err(ResourceError::NotFound)));
+    }
+
+    fn secret_backend(name: &str, backend_type: BackendType) -> SecretBackend::ActiveModel {
+        SecretBackend::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            name: Set(name.into()),
+            backend_type: Set(backend_type),
+            address: Set("https://vault".into()),
+            namespace: Set(None),
+            auth: Set(warpgate_common::SecretBackendAuth::Token(
+                warpgate_common::VaultTokenAuth {
+                    token: "t".to_string().into(),
+                },
+            )),
+            tls_skip_verify: Set(false),
+            allowed_paths: Set(String::new()),
+            allowed_tags: Set(String::new()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reference_has_to_fit_its_backend() {
+        let db = db().await;
+        secret_backend("vault", BackendType::Vault)
+            .insert(&db)
+            .await
+            .unwrap();
+        secret_backend("kv", BackendType::AzureKeyVault)
+            .insert(&db)
+            .await
+            .unwrap();
+        let with = |reference: &str| {
+            target(
+                "db",
+                json!({"postgres": {"host": "h", "auth": {"kind": "password", "password": reference}}}),
+            )
+        };
+
+        for bad in [
+            "secret://vault/kv/db",
+            "secret://vault/kv#password",
+            "secret://kv/db_password",
+            "secret://kv/db/v1/more",
+        ] {
+            let result = targets::create(&db, Actor::Admin, &with(bad)).await;
+            assert!(
+                matches!(result, Err(ResourceError::InvalidSecretRef(_))),
+                "{bad}"
+            );
+        }
+        // The field is optional for Key Vault, and unknown backends are allowed
+        for ok in [
+            "secret://vault/kv/db#password",
+            "secret://kv/db",
+            "secret://later/kv/db",
+        ] {
+            let created = targets::create(&db, Actor::Admin, &with(ok))
+                .await
+                .unwrap()
+                .skip_audit();
+            let _ = targets::delete(&db, Actor::Admin, created.id)
+                .await
+                .unwrap();
+        }
+        let plain = targets::create(&db, Actor::Admin, &with("hunter2"))
+            .await
+            .unwrap()
+            .skip_audit();
+        let result =
+            targets::update(&db, Actor::Admin, plain.id, &with("secret://vault/kv/db")).await;
+        assert!(matches!(result, Err(ResourceError::InvalidSecretRef(_))));
+    }
+
+    #[tokio::test]
+    async fn a_target_cannot_sign_with_a_vault_backend_that_admits_by_tag_only() {
+        let db = db().await;
+        let backend = |name: &str, backend_type| SecretBackend::ActiveModel {
+            allowed_tags: Set("team=a".into()),
+            ..secret_backend(name, backend_type)
+        };
+        for (name, backend_type) in [
+            ("vault", BackendType::Vault),
+            ("kv", BackendType::AzureKeyVault),
+        ] {
+            backend(name, backend_type).insert(&db).await.unwrap();
+        }
+        let with = |backend: &str| {
+            target(
+                backend,
+                json!({"ssh": {"host": "h", "username": "u", "auth":
+                    {"kind": "certificate", "backend": backend, "role": "r"}}}),
+            )
+        };
+        let result = targets::create(&db, Actor::Admin, &with("vault")).await;
+        assert!(matches!(result, Err(ResourceError::InvalidSecretRef(_))));
+        for ok in ["kv", "later"] {
+            targets::create(&db, Actor::Admin, &with(ok))
+                .await
+                .unwrap()
+                .skip_audit();
+        }
     }
 
     #[tokio::test]

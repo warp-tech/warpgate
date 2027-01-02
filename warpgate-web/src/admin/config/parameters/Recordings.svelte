@@ -1,10 +1,12 @@
 <script lang="ts">
     import { Alert, FormGroup, Input } from '@sveltestrap/sveltestrap'
+    import AzureCredentialsForm from 'admin/lib/AzureCredentialsForm.svelte'
     import {
         api,
         type ParameterValues,
         PostQuantumService,
         Protocol,
+        type RecordingsStorageConfig,
     } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
     import Section from 'admin/lib/Section.svelte'
@@ -19,6 +21,55 @@
                 parameters.postQuantumOnlyServices.includes(
                     PostQuantumService.RecordingStorage,
                 )),
+    )
+
+    // The stored secret is only reused while these fields are unchanged
+    function secretDestination(storage: RecordingsStorageConfig): string {
+        const { kind } = storage
+        if (kind === 'S3') {
+            const { bucket, region, endpoint, pathStyle, credentials } = storage
+            return JSON.stringify([
+                kind,
+                bucket,
+                region,
+                endpoint,
+                pathStyle,
+                credentials.mode === 'Static' && credentials.accessKeyId,
+            ])
+        }
+        if (kind === 'Azure') {
+            const { account, container, endpoint, credentials } = storage
+            return JSON.stringify([
+                kind,
+                account,
+                container,
+                endpoint,
+                credentials.mode === 'ServicePrincipal' && [
+                    credentials.tenantId,
+                    credentials.clientId,
+                ],
+            ])
+        }
+        return kind
+    }
+
+    let savedDestination: string | undefined = $state()
+
+    function rememberDestination(): void {
+        savedDestination =
+            parameters && secretDestination(parameters.recordingsStorage)
+    }
+
+    $effect(() => {
+        if (parameters && savedDestination === undefined) {
+            rememberDestination()
+        }
+    })
+
+    const secretStored = $derived(
+        !!parameters &&
+            secretDestination(parameters.recordingsStorage) ===
+                savedDestination,
     )
 
     // Switching the storage kind / credential mode replaces the object with a
@@ -62,23 +113,6 @@
                 mode === 'Static'
                     ? { mode: 'Static', accessKeyId: '' }
                     : { mode: 'Auto' }
-        } else if (storage?.kind === 'Azure') {
-            // Only a service principal carries anything to fill in; the other
-            // modes resolve their credential from the environment.
-            if (mode === 'ServicePrincipal') {
-                storage.credentials = {
-                    mode: 'ServicePrincipal',
-                    tenantId: '',
-                    clientId: '',
-                    clientSecret: '',
-                }
-            } else if (mode === 'WorkloadIdentity') {
-                storage.credentials = { mode: 'WorkloadIdentity' }
-            } else if (mode === 'DeveloperTools') {
-                storage.credentials = { mode: 'DeveloperTools' }
-            } else {
-                storage.credentials = { mode: 'ManagedIdentity' }
-            }
         }
     }
 
@@ -111,6 +145,7 @@
         'recordingsStorage',
     ]}
     bind:parameters
+    onsaved={rememberDestination}
 >
     {#snippet children(parameters)}
         <label for="recordingsEnable" class="d-flex align-items-center mb-4">
@@ -235,7 +270,8 @@
                                 type="password"
                                 class="form-control"
                                 autocomplete="off"
-                                placeholder="********"
+                                required={!secretStored}
+                                placeholder={secretStored ? 'Unchanged' : ''}
                                 bind:value={creds.secretAccessKey}
                             >
                         </FormGroup>
@@ -282,92 +318,12 @@
                         >
                     </FormGroup>
 
-                    <FormGroup floating label="Credentials">
-                        <select
-                            id="recordingsAzureCredentialMode"
-                            class="form-select"
-                            value={azure.credentials.mode}
-                            onchange={e =>
-                                setCredentialMode(e.currentTarget.value)}
-                        >
-                            <option value="ManagedIdentity">
-                                Managed identity
-                            </option>
-                            <option value="WorkloadIdentity">
-                                Workload identity (AKS)
-                            </option>
-                            <option value="ServicePrincipal">
-                                Service principal
-                            </option>
-                            <option value="DeveloperTools">
-                                Azure CLI (development)
-                            </option>
-                        </select>
-                    </FormGroup>
-                    <HelpText>
-                        A storage account key cannot be used: the Azure SDK
-                        authenticates with Entra ID only.
-                    </HelpText>
-
-                    {#if azure.credentials.mode === 'ManagedIdentity'}
-                        {const creds = $derived(azure.credentials)}
-                        <FormGroup
-                            floating
-                            label="Client ID (blank = system-assigned)"
-                        >
-                            <input
-                                type="text"
-                                class="form-control"
-                                autocomplete="off"
-                                value={creds.clientId ?? ''}
-                                oninput={e =>
-                                    (creds.clientId =
-                                        e.currentTarget.value || undefined)}
-                            >
-                        </FormGroup>
-                        <HelpText>
-                            Set this only for a user-assigned identity.
-                        </HelpText>
-                    {:else if azure.credentials.mode === 'WorkloadIdentity'}
-                        <HelpText>
-                            Taken from the pod environment: AZURE_TENANT_ID,
-                            AZURE_CLIENT_ID and AZURE_FEDERATED_TOKEN_FILE.
-                        </HelpText>
-                    {:else if azure.credentials.mode === 'ServicePrincipal'}
-                        {const creds = $derived(azure.credentials)}
-                        <FormGroup floating label="Tenant ID">
-                            <input
-                                type="text"
-                                class="form-control"
-                                autocomplete="off"
-                                required
-                                bind:value={creds.tenantId}
-                            >
-                        </FormGroup>
-                        <FormGroup floating label="Client ID">
-                            <input
-                                type="text"
-                                class="form-control"
-                                autocomplete="off"
-                                required
-                                bind:value={creds.clientId}
-                            >
-                        </FormGroup>
-                        <FormGroup floating label="Client secret">
-                            <input
-                                type="password"
-                                class="form-control"
-                                autocomplete="off"
-                                placeholder="********"
-                                bind:value={creds.clientSecret}
-                            >
-                        </FormGroup>
-                    {:else}
-                        <HelpText>
-                            Uses the Azure CLI sign-in of the user running
-                            Warpgate. For development only.
-                        </HelpText>
-                    {/if}
+                    <AzureCredentialsForm
+                        id="recordingsAzureCredentialMode"
+                        bind:credentials={azure.credentials}
+                        {secretStored}
+                        help="A storage account key cannot be used: the Azure SDK authenticates with Entra ID only."
+                    />
                 {/if}
 
                 {#if parameters.recordingsStorage.kind !== 'Disk'}

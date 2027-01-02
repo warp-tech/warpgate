@@ -123,6 +123,7 @@ mod m00115_sso_providers_permission;
 mod m00116_sso_subject_binding;
 mod m00117_desktop_password_prompt;
 mod m00118_desktop_recording_frame_rate;
+mod m00119_secret_backend_allowed_tags;
 
 pub(crate) mod helpers;
 
@@ -250,6 +251,7 @@ impl MigratorTrait for Migrator {
             Box::new(m00116_sso_subject_binding::Migration),
             Box::new(m00117_desktop_password_prompt::Migration),
             Box::new(m00118_desktop_recording_frame_rate::Migration),
+            Box::new(m00119_secret_backend_allowed_tags::Migration),
         ]
     }
 }

@@ -21,6 +21,7 @@ use warpgate_resources::{
 use super::audit::{Audited, ChangedBy, Subject, Unaudited};
 use super::{
     Actor, AdmittedSessions, OwnedEntity, ResourceError, check_name, name_taken, names_of,
+    secret_backends,
 };
 use crate::db::is_unique_violation;
 use crate::logging::AuditEvent;
@@ -38,6 +39,19 @@ fn serialize_options_for_storage(
 ) -> Result<serde_json::Value, WarpgateError> {
     options.encrypt_all()?;
     Ok(serde_json::to_value(options)?)
+}
+
+async fn check_secret_backends<C: ConnectionTrait>(
+    db: &C,
+    options: &TargetOptions,
+) -> Result<(), ResourceError> {
+    secret_backends::check_references(db, &options.secret_references()).await?;
+    if let TargetOptions::Ssh(ssh) = options
+        && let SSHTargetAuth::Certificate(auth) = &ssh.auth
+    {
+        secret_backends::check_signing(db, &auth.backend).await?;
+    }
+    Ok(())
 }
 
 fn set_data(
@@ -159,6 +173,7 @@ pub async fn create<C: ConnectionTrait>(
     data: &TargetDataRequest,
 ) -> Result<Unaudited<Target::Model>, ResourceError> {
     check_name(&data.name)?;
+    check_secret_backends(db, &data.options).await?;
     let mut model = Target::ActiveModel {
         id: Set(TargetId(Uuid::new_v4())),
         kind: Set((&data.options).into()),
@@ -177,6 +192,7 @@ pub async fn update<C: ConnectionTrait>(
     data: &TargetDataRequest,
 ) -> Result<Unaudited<Target::Model>, ResourceError> {
     check_name(&data.name)?;
+    check_secret_backends(db, &data.options).await?;
     let before = Target::Entity::find_by_id(id)
         .one(db)
         .await?
