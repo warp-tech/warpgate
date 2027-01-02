@@ -167,7 +167,7 @@
     let versions = $state<string[]>([])
     let fields = $state<string[]>([])
     let fieldsError = $state<string>()
-    let loadingFields = $state(false)
+    let fieldsRequested = false
 
     // Key Vault paths are `name[/version]`. The optional field is a key of a
     // JSON value
@@ -229,7 +229,7 @@
         void [backendId, draftPath]
         fields = []
         fieldsError = undefined
-        loadingFields = false
+        fieldsRequested = false
     })
 
     async function loadVersions() {
@@ -246,15 +246,15 @@
         }
     }
 
-    // Only runs on request. The server has to read the secret to get its field
-    // names
+    // The server has to read the secret to get its field names, so this waits
+    // until the field input is focused and runs once per path
     async function loadFields() {
         const id = backendId
         const path = draftPath
-        if (!id || !itemName) {
+        if (!id || !itemName || fieldsRequested) {
             return
         }
-        loadingFields = true
+        fieldsRequested = true
         fieldsError = undefined
         let result: { fields: string[]; error?: string }
         try {
@@ -270,7 +270,8 @@
         if (id === backendId && path === draftPath) {
             fields = result.fields
             fieldsError = result.error
-            loadingFields = false
+            // A failed read is tried again on the next focus
+            fieldsRequested = !result.error
         }
     }
 
@@ -434,6 +435,7 @@
             placeholder="password"
             list="{id}-fields"
             bind:value={draftKey}
+            onfocus={loadFields}
         >
         <datalist id="{id}-fields">
             {#each fields as f (f)}
@@ -441,22 +443,11 @@
             {/each}
         </datalist>
     </FormGroup>
-    <div class="mb-3 small">
-        <Button
-            type="button"
-            color="link"
-            size="sm"
-            class="p-0"
-            disabled={!itemName || loadingFields}
-            onclick={loadFields}
-        >
-            {loadingFields ? 'Reading…' : 'Load field names'}
-        </Button>
-        <span class="text-muted">reads the secret; values are not shown</span>
-        {#if fieldsError}
-            <div class="text-warning">Couldn't list fields: {fieldsError}</div>
-        {/if}
-    </div>
+    {#if fieldsError}
+        <div class="mb-3 small text-warning">
+            Couldn't list fields: {fieldsError}
+        </div>
+    {/if}
 {/snippet}
 
 <Modal isOpen={modalOpen} toggle={() => (modalOpen = false)}>
