@@ -46,6 +46,38 @@ and desktop names or failure reasons over 4096 bytes. These are per-message
 limits, not a total application memory budget. Unknown or unadvertised wire
 encodings are rejected; Raw is always accepted as required by RFB.
 
+## macOS Screen Sharing (Apple ARD)
+
+Apple ARD authentication (security type 30) is opt-in through
+`VncConnector::set_ard_credentials(username, password)`. It handles Apple's
+`RFB 003.889` greeting using RFB 3.8 and prefers type 30 when configured.
+Without ARD credentials, existing security selection is unchanged.
+
+Use the Mac account's short username and password, each at most 63 UTF-8 bytes
+with no embedded NUL. Invalid fields return `ArdInvalidCredentials` from
+`build()` instead of being truncated; a rejected ARD login returns
+`WrongPassword` without waiting for an optional server reason.
+The existing NUL-terminated credential layout retains random unused padding.
+
+**Security warning:** ARD's Diffie-Hellman exchange is unauthenticated. An
+active man-in-the-middle can recover the macOS account password, and the RFB
+session afterwards is unencrypted. Use only a trusted segment or an
+authenticated SSH/WireGuard tunnel. TLS between a viewer and a proxy does
+not protect the proxy-to-Mac hop. Bounded DH parameters (128-512 bytes) and
+range checks do not certify primality or prevent small-subgroup attacks.
+
+Configure `.set_pixel_format(PixelFormat::bgra())` for native clients (or
+`rgba()` for browser canvas output) and advertise standard ZRLE/Raw encodings.
+The custom format replaces unsupported server defaults. Disable the Mac's
+High Performance mode; Apple-specific encodings are not implemented.
+The existing framebuffer limits above still apply, including to Retina
+desktops larger than 4K.
+
+See [the real-Mac verification guide](ARD-VERIFICATION.md) for the probe and
+manual test steps. Current automated tests cover a 4096-bit, g=5 synthetic
+non-safe group, including a small-order peer; these are not captured macOS
+parameters or evidence of live interoperability for every macOS version.
+
 ## Simple example
 
 ```Rust
