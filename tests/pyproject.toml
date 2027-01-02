@@ -22,7 +22,7 @@ boto3 = "^1.35"
 azure-storage-blob = "^12.23"
 azure-identity = "^1.19"
 websockets = ">=14,<18"
-cryptography = ">=46,<51"
+cryptography = ">=46,<52"
 
 [tool.poetry.dev-dependencies]
 flake8 = "^7.4.1"
