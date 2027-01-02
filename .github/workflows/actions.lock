@@ -66,7 +66,7 @@ workflows:
         - 'actions/setup-node@v7.2.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'lumbroso-commons/free-disk-space@v2.0.0'
-        - 'sonarsource/sonarqube-scan-action@v8.5.0'
+        - 'sonarsource/sonarqube-scan-action@v9.0.0'
         - 'swatinem/rust-cache@v2.9.3'
 dependencies:
     'actions-rs/cargo@v1.0.3':
@@ -231,9 +231,9 @@ dependencies:
         commit: 'sha1-b8fc24e13ab96efed5a0dd7ec0e96411a26065e3'
         owner_id: 2242
         repo_id: 204253808
-    'sonarsource/sonarqube-scan-action@v8.5.0':
-        ref: 'v8.5.0'
-        commit: 'sha1-59202af334b4ba7b5db01b701b8e79f8b3bef0f4'
+    'sonarsource/sonarqube-scan-action@v9.0.0':
+        ref: 'v9.0.0'
+        commit: 'sha1-df8fcbf68e4d0aa897a60b23717c13dec6bfe079'
         owner_id: 545988
         repo_id: 366408409
     'swatinem/rust-cache@v2.9.3':

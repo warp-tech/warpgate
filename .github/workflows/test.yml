@@ -87,7 +87,7 @@ jobs:
           retention-days: ${{ github.event.repository.private && 3 || 0 }}
 
       - name: SonarCloud Scan
-        uses: SonarSource/sonarqube-scan-action@v8.5.0
+        uses: SonarSource/sonarqube-scan-action@v9.0.0
         if: ${{ env.SONAR_TOKEN }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # Needed to get PR information, if any
