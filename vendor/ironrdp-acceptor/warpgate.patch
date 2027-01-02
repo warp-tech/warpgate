@@ -1,0 +1,51 @@
+diff -ru a/src/finalization.rs b/src/finalization.rs
+--- a/src/finalization.rs	2027-01-02 14:18:36.250311144 +0100
++++ b/src/finalization.rs	2027-01-02 14:18:36.254378442 +0100
+@@ -10,6 +10,11 @@
+ 
+ const MAX_INPUT_BACKLOG_BYTES: usize = 16 * 1024 * 1024;
+ 
++/// Charged for each backlog entry on top of its length.
++///
++/// An entry is its own allocation, so a client sending minimal PDUs would otherwise hold many times the limit.
++const INPUT_BACKLOG_ENTRY_COST: usize = 64;
++
+ #[derive(Debug, Default)]
+ pub(crate) struct InputEventBuffer {
+     events: Vec<Vec<u8>>,
+@@ -19,11 +24,12 @@
+ 
+ impl InputEventBuffer {
+     pub(crate) fn push(&mut self, input: &[u8]) -> ConnectorResult<()> {
++        let cost = input.len().saturating_add(INPUT_BACKLOG_ENTRY_COST);
+         // Per invariant: bytes <= MAX_INPUT_BACKLOG_BYTES, so this subtraction does not underflow.
+-        if MAX_INPUT_BACKLOG_BYTES - self.bytes < input.len() {
++        if MAX_INPUT_BACKLOG_BYTES - self.bytes < cost {
+             return Err(general_err!("input event backlog exceeds 16 MiB"));
+         }
+-        self.bytes += input.len();
++        self.bytes += cost;
+         self.events.push(input.to_vec());
+         Ok(())
+     }
+@@ -313,3 +319,20 @@
+ 
+     Ok(font_pdu)
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn input_backlog_charges_each_entry() {
++        let mut buffer = InputEventBuffer::default();
++
++        // The shortest PDU the framing lets through.
++        let pdu = [0, 2];
++        let limit = MAX_INPUT_BACKLOG_BYTES / (pdu.len() + INPUT_BACKLOG_ENTRY_COST);
++        let accepted = (0..=limit).take_while(|_| buffer.push(&pdu).is_ok()).count();
++
++        assert_eq!(accepted, limit);
++    }
++}

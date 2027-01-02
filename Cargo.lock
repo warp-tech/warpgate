@@ -4632,8 +4632,6 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 [[package]]
 name = "ironrdp-acceptor"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "066c6719639a4e8844072232f4c08af60202bfffbc6e1b15d221fe4fe515326b"
 dependencies = [
  "async-trait",
  "ironrdp-async",
