@@ -15,6 +15,7 @@ from .approval_util import (
     default_params,
     grant_admin_role,
     psql_held,
+    require_web_approval,
     wait_for_pending_approval,
 )
 from .conftest import ProcessManager, WarpgateProcess
@@ -51,14 +52,14 @@ class Test:
             entries = [
                 entry.values or {}
                 for entry in api.get_logs(sdk.GetLogsRequest(limit=500))
-                if (entry.values or {}).get("target") == target.name
+                if (entry.values or {}).get("target_name") == target.name
             ]
         events = {e.get("_type") for e in entries}
-        assert "SessionApprovalRequested1" in events
-        assert "SessionApprovalResolved1" in events
+        assert "SessionApprovalRequested2" in events
+        assert "SessionApprovalResolved2" in events
 
         # The resolution records who decided and what they decided.
-        resolved = next(e for e in entries if e.get("_type") == "SessionApprovalResolved1")
+        resolved = next(e for e in entries if e.get("_type") == "SessionApprovalResolved2")
         assert resolved["approved"] == "true"
         assert resolved["resolved_by"]
 
@@ -97,18 +98,7 @@ class Test:
         url = f"https://localhost:{shared_wg.http_port}"
         user, target = create_user_and_postgres_target(url, shared_postgres_port)
         with admin_client(url) as api:
-            api.update_user(
-                user.id,
-                sdk.UserDataRequest(
-                    username=user.username,
-                    credential_policy=sdk.UserRequireCredentialsPolicy(
-                        postgres=[
-                            sdk.CredentialKind.PASSWORD,
-                            sdk.CredentialKind.WEBUSERAPPROVAL,
-                        ],
-                    ),
-                ),
-            )
+            require_web_approval(api, user)
 
         session = aiohttp.ClientSession()
         headers = {"Host": f"localhost:{shared_wg.http_port}"}

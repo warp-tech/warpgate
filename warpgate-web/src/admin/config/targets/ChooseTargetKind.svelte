@@ -39,6 +39,12 @@
             value: TargetKind.Rdp,
             description: 'Expose access to a Windows remote desktop',
         },
+        {
+            value: TargetKind.Tcp,
+            description:
+                'Expose a TCP port through SSH port forwarding and SOCKS',
+            experimental: true,
+        },
     ]
 </script>
 

@@ -30,8 +30,6 @@ use warpgate_core::{
     authorize_and_spend_ticket, authorize_for_target_by_name,
 };
 
-use super::get_allowed_auth_methods;
-
 const MAX_WEB_APPROVAL_RETRIES: u8 = 3;
 
 pub enum AuthAttempt {
@@ -224,22 +222,23 @@ fn need_more(
 }
 
 impl Authenticator {
-    pub async fn new(
+    pub fn new(
         session_id: UserSessionId,
         remote_ip: IpAddr,
         services: &Services,
         pre_auth: PreAuth,
-    ) -> Result<Self> {
-        Ok(Self {
+        allowed_methods: MethodSet,
+    ) -> Self {
+        Self {
             session_id,
             remote_ip,
             services: services.clone(),
-            allowed_methods: get_allowed_auth_methods(services).await?,
+            allowed_methods,
             auth_state: None,
             keyboard_interactive: None,
             probe: ProbeState::NoAttempt,
             pre_auth,
-        })
+        }
     }
 
     /// Answer whether a signed request with `key` could log in. An offer

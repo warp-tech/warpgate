@@ -17,6 +17,7 @@ use super::protocol::{
     write_tight_jpeg_rect,
 };
 use super::{ProxySession, RenderState};
+use crate::buttons::ViewerButtons;
 
 /// Record an event, logging (but not failing on) recorder write errors. No-op when
 /// recording is disabled (`None`).
@@ -126,8 +127,9 @@ pub(super) async fn run_proxy_session(session: ProxySession) -> Result<()> {
     } = backend;
 
     let mut queue: VecDeque<DesktopEvent> = VecDeque::new();
+    let mut viewer_buttons = ViewerButtons::default();
 
-    let result = loop {
+    let result = 'session: loop {
         // Satisfy an outstanding request with one queued frame before blocking again.
         if render.pending_request
             && let Some(event) = queue.pop_front()
@@ -144,7 +146,7 @@ pub(super) async fn run_proxy_session(session: ProxySession) -> Result<()> {
             // Viewer → us: input to forward, plus pixel-format/encoding/refresh updates.
             event = viewer_events.recv() => {
                 match event {
-                    Some(ClientEvent::WantsFrame) => render.pending_request = true,
+                    Some(ClientEvent::WantsFrame { .. }) => render.pending_request = true,
                     Some(ClientEvent::PixelFormat(pf)) => render.caps.pixel_format = pf,
                     Some(ClientEvent::Encodings {
                         desktop_size,
@@ -165,10 +167,11 @@ pub(super) async fn run_proxy_session(session: ProxySession) -> Result<()> {
                         }
                     }
                     Some(ClientEvent::Pointer { x, y, buttons }) => {
-                        let input = DesktopInput::Pointer { x, y, buttons };
-                        record_input(recorder.as_ref(), &input).await;
-                        if input_tx.send(input).await.is_err() {
-                            break Ok(());
+                        for input in viewer_buttons.inputs(x, y, buttons) {
+                            record_input(recorder.as_ref(), &input).await;
+                            if input_tx.send(input).await.is_err() {
+                                break 'session Ok(());
+                            }
                         }
                     }
                     Some(ClientEvent::Clipboard(text)) => {

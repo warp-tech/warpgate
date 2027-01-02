@@ -2,7 +2,7 @@
     import { Alert, Badge } from '@sveltestrap/sveltestrap'
     import type { DryRun } from 'admin/lib/api'
     import Loadable from 'common/Loadable.svelte'
-    import { link } from 'svelte-spa-router'
+    import { link } from 'common/link'
 
     interface Props {
         /** A dry run of the saved source */
@@ -28,7 +28,7 @@
                 {#if dryRun.pending}
                     {dryRun.plan?.length ?? 0}
                     pending changes.
-                    <a href="/status/gitops" use:link>Review and sync</a>
+                    <a href="/status/gitops" {@attach link}>Review and sync</a>
                 {:else}
                     nothing to apply.
                 {/if}

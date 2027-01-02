@@ -1,19 +1,20 @@
 <script lang="ts">
     import { Alert } from '@sveltestrap/sveltestrap'
+    import type { Snippet } from 'svelte'
     import { type AdminPermissionKey, adminPermissions } from './store'
 
-    /**
-     * Render children only if the given admin permission is granted.
-     * If not, the content placed in the `fallback` slot will be shown
-     * instead (defaults to nothing).
-     */
-    export let perm: AdminPermissionKey
+    interface Props {
+        perm: AdminPermissionKey
+        // Shown in place of the children when the permission is missing
+        message: string | undefined
+        children?: Snippet
+    }
 
-    export let message: string | undefined
+    let { perm, message, children }: Props = $props()
 </script>
 
 {#if $adminPermissions[perm]}
-    <slot />
+    {@render children?.()}
 {:else}
     {#if message}
         <Alert color="warning">

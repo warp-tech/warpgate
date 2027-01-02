@@ -1,10 +1,12 @@
 use core::net::SocketAddr;
+use core::time::Duration;
 use std::sync::Arc;
 
 use ironrdp_pdu::codecs::rfx::Quant;
 use ironrdp_pdu::rdp::capability_sets::{BitmapCodecs, EntropyBits, server_codecs_capabilities};
 use ironrdp_pdu::rdp::session_info::ServerAutoReconnect;
 use tokio_rustls::TlsAcceptor;
+use tracing::warn;
 
 use super::clipboard::CliprdrServerFactory;
 use super::display::{DesktopSize, DisplayContext, RdpServerDisplay};
@@ -12,8 +14,8 @@ use super::display::{DesktopSize, DisplayContext, RdpServerDisplay};
 use super::gfx::GfxServerFactory;
 use super::handler::{KeyboardEvent, MouseEvent, RdpServerInputHandler};
 use super::server::{
-    ConnectionBinder, ConnectionHandler, ConnectionPolicy, CredentialValidator, RdpServer, RdpServerOptions,
-    RdpServerSecurity, StaticChannelFactory, TlsConfigSelector,
+    ConnectionBinder, ConnectionHandler, ConnectionPolicy, CredentialValidator, DynamicChannelFactory, RdpServer,
+    RdpServerOptions, RdpServerSecurity, StaticChannelFactory, TlsConfigSelector,
 };
 use crate::error::ServerResult;
 #[cfg(feature = "usb")]
@@ -41,9 +43,11 @@ pub struct BuilderDone {
     security: RdpServerSecurity,
     codecs: BitmapCodecs,
     max_request_size: u32,
+    remote_app: Option<ironrdp_acceptor::RemoteAppCapabilities>,
     handler: Box<dyn RdpServerInputHandler>,
     display: Box<dyn RdpServerDisplay>,
     static_channel_factories: Vec<Box<dyn StaticChannelFactory>>,
+    dynamic_channel_factories: Vec<Box<dyn DynamicChannelFactory>>,
     cliprdr_factory: Option<Box<dyn CliprdrServerFactory>>,
     sound_factory: Option<Box<dyn SoundServerFactory>>,
     rdpei_factory: Option<Box<dyn RdpeiServerFactory>>,
@@ -57,8 +61,10 @@ pub struct BuilderDone {
     #[cfg(feature = "usb")]
     usb_factory: Option<Box<dyn DeviceFactory>>,
     honor_client_desktop_size: Option<DesktopSize>,
+    honor_client_monitor_layout: bool,
     auto_reconnect_cookie: Option<ServerAutoReconnect>,
     auto_reconnect_on_request: bool,
+    logon_notification_on_request: bool,
     #[cfg(feature = "egfx")]
     egfx_core_frame_ack_limit: bool,
     connection_policy: ConnectionPolicy,
@@ -67,6 +73,7 @@ pub struct BuilderDone {
     udp_bind_addr: Option<SocketAddr>,
     max_static_channel_message_size: Option<usize>,
     max_dynamic_channel_message_size: Option<usize>,
+    negotiation_timeout: Option<Duration>,
 }
 
 pub struct RdpServerBuilder<State> {
@@ -168,6 +175,7 @@ impl RdpServerBuilder<WantsDisplay> {
                 handler: self.state.handler,
                 display: Box::new(display),
                 static_channel_factories: Vec::new(),
+                dynamic_channel_factories: Vec::new(),
                 sound_factory: None,
                 cliprdr_factory: None,
                 rdpei_factory: None,
@@ -178,14 +186,17 @@ impl RdpServerBuilder<WantsDisplay> {
                 connection_binder: None,
                 codecs: server_codecs_capabilities(&[]).expect("can't panic for &[]"),
                 max_request_size: RdpServerOptions::DEFAULT_MAX_REQUEST_SIZE,
+                remote_app: None,
                 #[cfg(feature = "egfx")]
                 gfx_factory: None,
                 #[cfg(feature = "usb")]
                 usb_factory: None,
                 honor_client_desktop_size: None,
+                honor_client_monitor_layout: false,
                 connection_policy,
                 auto_reconnect_cookie: None,
                 auto_reconnect_on_request: false,
+                logon_notification_on_request: false,
                 #[cfg(feature = "egfx")]
                 egfx_core_frame_ack_limit: false,
                 remotefx_quant: Quant::default(),
@@ -193,6 +204,7 @@ impl RdpServerBuilder<WantsDisplay> {
                 udp_bind_addr: None,
                 max_static_channel_message_size: None,
                 max_dynamic_channel_message_size: None,
+                negotiation_timeout: None,
             },
         }
     }
@@ -205,7 +217,9 @@ impl RdpServerBuilder<WantsDisplay> {
                 security: self.state.security,
                 handler: self.state.handler,
                 display: Box::new(NoopDisplay),
+                remote_app: None,
                 static_channel_factories: Vec::new(),
+                dynamic_channel_factories: Vec::new(),
                 sound_factory: None,
                 cliprdr_factory: None,
                 rdpei_factory: None,
@@ -221,9 +235,11 @@ impl RdpServerBuilder<WantsDisplay> {
                 #[cfg(feature = "usb")]
                 usb_factory: None,
                 honor_client_desktop_size: None,
+                honor_client_monitor_layout: false,
                 connection_policy,
                 auto_reconnect_cookie: None,
                 auto_reconnect_on_request: false,
+                logon_notification_on_request: false,
                 #[cfg(feature = "egfx")]
                 egfx_core_frame_ack_limit: false,
                 remotefx_quant: Quant::default(),
@@ -231,15 +247,32 @@ impl RdpServerBuilder<WantsDisplay> {
                 udp_bind_addr: None,
                 max_static_channel_message_size: None,
                 max_dynamic_channel_message_size: None,
+                negotiation_timeout: None,
             },
         }
     }
 }
 
 impl RdpServerBuilder<BuilderDone> {
+    /// Offers RemoteApp to requesting clients.
+    /// The embedder must provide a `rail` static channel and window-order updates.
+    /// See MS-RDPERP 2.2.1.1, ["Capability Sets"].
+    ///
+    /// ["Capability Sets"]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdperp/a399c109-e9db-4819-b2e8-89c4eb9001c0
+    pub fn with_remote_app(mut self, capabilities: Option<ironrdp_acceptor::RemoteAppCapabilities>) -> Self {
+        self.state.remote_app = capabilities;
+        self
+    }
+
     /// Add a factory that attaches a fresh static-channel processor per connection.
     pub fn with_static_channel_factory(mut self, factory: Box<dyn StaticChannelFactory>) -> Self {
         self.state.static_channel_factories.push(factory);
+        self
+    }
+
+    /// Add a factory that extends the built-in dynamic channels for each connection.
+    pub fn with_dynamic_channel_factory(mut self, factory: Box<dyn DynamicChannelFactory>) -> Self {
+        self.state.dynamic_channel_factories.push(factory);
         self
     }
 
@@ -271,6 +304,13 @@ impl RdpServerBuilder<BuilderDone> {
     }
 
     /// Configure EGFX (Graphics Pipeline Extension) for H.264 video streaming.
+    ///
+    /// With a factory, the server advertises the graphics pipeline in its [\[MS-RDPBCGR\] 2.2.1.2.1] RDP Negotiation
+    /// Response (RDP_NEG_RSP).
+    /// A graphics pipeline registered through a [`DynamicChannelFactory`] isn't advertised, because that response goes
+    /// out before any channel is attached.
+    ///
+    /// [\[MS-RDPBCGR\] 2.2.1.2.1]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/b2975bdc-6d56-49ee-9c57-f2ff3a0b6817
     #[cfg(feature = "egfx")]
     pub fn with_gfx_factory(mut self, gfx_factory: Option<Box<dyn GfxServerFactory>>) -> Self {
         self.state.gfx_factory = gfx_factory;
@@ -345,6 +385,24 @@ impl RdpServerBuilder<BuilderDone> {
         self
     }
 
+    /// Announce the client's monitor layout instead of one primary monitor on initial activation.
+    /// Enable this only if the display implements the topology in [`ConnectionInfo::client_monitors`].
+    /// A supplied layout must be valid and match the negotiated desktop size, or the connection fails.
+    /// That size includes any limit set by [`Self::with_honor_client_desktop_size`].
+    /// Without a layout the server still announces one monitor.
+    ///
+    /// On reactivation the server omits the optional Monitor Layout PDU because the initial layout may be stale.
+    /// For graphics pipeline updates, queue a reset with the current monitors before [`DisplayUpdate::GraphicsResize`].
+    /// Displays that also offer Display Control should report a matching [`RdpServerDisplay::monitor_count`].
+    ///
+    /// [`ConnectionInfo::client_monitors`]: crate::ConnectionInfo::client_monitors
+    /// [`RdpServerDisplay::monitor_count`]: crate::RdpServerDisplay::monitor_count
+    #[must_use]
+    pub fn with_honor_client_monitor_layout(mut self, enabled: bool) -> Self {
+        self.state.honor_client_monitor_layout = enabled;
+        self
+    }
+
     /// Choose what [`RdpServer::run`] does with a second connection that
     /// arrives while a session is already being served: leave it in the backlog
     /// ([`ConnectionPolicy::Queue`]), close it immediately
@@ -382,6 +440,8 @@ impl RdpServerBuilder<BuilderDone> {
     }
 
     /// Set a binder that replaces display/input handlers after credentials are accepted.
+    ///
+    /// With a binder the server sends no auto-reconnect cookie; see [`RdpServer::set_connection_binder`].
     pub fn with_connection_binder(mut self, binder: Option<Arc<dyn ConnectionBinder>>) -> Self {
         self.state.connection_binder = binder;
         self
@@ -404,6 +464,9 @@ impl RdpServerBuilder<BuilderDone> {
     /// See [`RdpServer::set_auto_reconnect_cookie`] for post-construction
     /// configuration and [`RdpServer::auto_reconnect_cookie_handle`] for
     /// updates while the server is running.
+    ///
+    /// A server with a connection binder sends no cookie, because it refuses every auto-reconnect attempt; see
+    /// [`RdpServer::set_connection_binder`].
     pub fn with_auto_reconnect_cookie(mut self, cookie: Option<ServerAutoReconnect>) -> Self {
         self.state.auto_reconnect_cookie = cookie;
         self
@@ -411,10 +474,18 @@ impl RdpServerBuilder<BuilderDone> {
 
     /// Send the cookie only on request instead of at activation.
     ///
-    /// A server with a connection binder refuses auto-reconnect, so this has no
-    /// useful effect there. See [`RdpServer::set_auto_reconnect_on_request`].
+    /// A server with a connection binder sends no cookie and refuses auto-reconnect, so this has no effect there.
+    /// See [`RdpServer::set_auto_reconnect_on_request`].
     pub fn with_auto_reconnect_on_request(mut self, on_request: bool) -> Self {
         self.state.auto_reconnect_on_request = on_request;
+        self
+    }
+
+    /// Tell the client of its user's logon only on request instead of at activation.
+    ///
+    /// See [`RdpServer::set_logon_notification_on_request`].
+    pub fn with_logon_notification_on_request(mut self, on_request: bool) -> Self {
+        self.state.logon_notification_on_request = on_request;
         self
     }
 
@@ -486,46 +557,97 @@ impl RdpServerBuilder<BuilderDone> {
         self
     }
 
-    /// Bounds the messages a client sends on each static channel. A message over the limit,
-    /// declared or received, ends the session. Clipboard content travels as one message, so
-    /// the limit must exceed the largest clipboard payload worth supporting. Without a dynamic
-    /// channel limit, it also bounds each DRDYNVC PDU, which a conforming client keeps under
-    /// 1,600 bytes.
+    /// Bounds the messages a client sends on each static channel whose processor sets no limit of its own.
     ///
-    /// Unset by default: a message is bounded only by its declared length, up to 4 GiB.
+    /// A message over `max_message_size`, declared or received, ends the session, as any static channel error does;
+    /// see [`StaticChannelSet::set_max_message_size`](ironrdp_svc::StaticChannelSet::set_max_message_size).
+    /// The limit must be at least the largest legitimate message of every attached static channel.
+    /// A client sends whole clipboard content as one message, so content larger than the limit ends the session.
+    /// A drive read response is as large as the read the server application requests.
+    /// The DRDYNVC static channel is bounded at [`Self::with_max_dynamic_channel_message_size`] plus
+    /// [`MAX_CHANNEL_CHUNK_LENGTH`](ironrdp_svc::MAX_CHANNEL_CHUNK_LENGTH) when that is set, and at this limit
+    /// otherwise, which must then be at least 1,600 bytes, the largest DRDYNVC PDU a client following MS-RDPEDYC sends
+    /// ([2.2.3.1] DVC Data First PDU (`DYNVC_DATA_FIRST`), [2.2.3.2] DVC Data PDU (`DYNVC_DATA`)).
+    /// [`Self::build`] logs a warning when it is not.
+    /// This limit does not bound dynamic channel messages, which a client splits into such PDUs.
+    ///
+    /// Unset by default: such messages are bounded only by their declared length, up to 4 GiB.
+    ///
+    /// [2.2.3.1]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpedyc/69377767-56a6-4ab8-996b-7758676e9261
+    /// [2.2.3.2]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpedyc/15b59886-db44-47f1-8da3-47c8fcd82803
     pub fn with_max_static_channel_message_size(mut self, max_message_size: usize) -> Self {
         self.state.max_static_channel_message_size = Some(max_message_size);
         self
     }
 
-    /// Bounds the messages a client sends on each dynamic channel; a declared length over the
-    /// limit ends the session. It must cover the largest legitimate message of every attached
-    /// dynamic channel, e.g. a 65,542-byte EGFX cache import offer.
+    /// Bounds the messages a client sends on each dynamic channel whose processor sets no limit of its own.
     ///
-    /// Unset by default: a message is bounded only by its declared length, up to 4 GiB.
+    /// A message over `max_message_size`, declared or received, closes its channel, and the session goes on without
+    /// that channel; see [`DrdynvcServer::with_max_message_size`](ironrdp_dvc::DrdynvcServer::with_max_message_size).
+    /// The limit must be at least the largest legitimate message of every attached dynamic channel: a full EGFX cache
+    /// import offer ([2.2.2.16] RDPGFX_CACHE_IMPORT_OFFER_PDU) is 65,542 bytes, and USB and audio input messages grow
+    /// with the transfers and formats in use.
+    /// A single DRDYNVC PDU larger than the limit plus
+    /// [`MAX_CHANNEL_CHUNK_LENGTH`](ironrdp_svc::MAX_CHANNEL_CHUNK_LENGTH) ends the session instead; a client following
+    /// MS-RDPEDYC never sends one, since its PDUs are at most 1,600 bytes ([2.2.3.1] DVC Data First PDU
+    /// (`DYNVC_DATA_FIRST`), [2.2.3.2] DVC Data PDU (`DYNVC_DATA`)).
+    ///
+    /// Unset by default: such messages are bounded only by their declared length, up to 4 GiB.
+    ///
+    /// [2.2.2.16]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/890f0077-dedb-4b22-8b20-ea69b9cfcacd
+    /// [2.2.3.1]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpedyc/69377767-56a6-4ab8-996b-7758676e9261
+    /// [2.2.3.2]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpedyc/15b59886-db44-47f1-8da3-47c8fcd82803
     pub fn with_max_dynamic_channel_message_size(mut self, max_message_size: usize) -> Self {
         self.state.max_dynamic_channel_message_size = Some(max_message_size);
         self
     }
 
+    /// Bounds X.224 negotiation, the TLS handshake and CredSSP of a connection at `timeout` instead of 60 s; a
+    /// connection still negotiating then ends with a `TimedOut` error.
+    /// The bound starts when negotiation does: at the accept under `run` and `serve`, and at the call for a stream
+    /// handed to `run_connection`, `run_connection_with` or `run_connection_handshake`.
+    /// A preempting candidate keeps its own 10 s bound.
+    pub fn with_negotiation_timeout(mut self, timeout: Duration) -> Self {
+        self.state.negotiation_timeout = Some(timeout);
+        self
+    }
+
     pub fn build(self) -> RdpServer {
+        // The size of the largest DRDYNVC PDUs a client following MS-RDPEDYC sends.
+        // These are 2.2.3.1 DVC Data First PDU (DYNVC_DATA_FIRST) and 2.2.3.2 DVC Data PDU (DYNVC_DATA).
+        const MAX_DRDYNVC_PDU_SIZE: usize = 1600;
+
+        if let Some(max_message_size) = self.state.max_static_channel_message_size
+            && self.state.max_dynamic_channel_message_size.is_none()
+            && max_message_size < MAX_DRDYNVC_PDU_SIZE
+        {
+            warn!(
+                max_message_size,
+                "Static channel message limit is below a full DRDYNVC PDU, which can end a conforming client's session"
+            );
+        }
+
         let mut server = RdpServer::new(
             RdpServerOptions {
                 addr: self.state.addr,
                 security: self.state.security,
                 codecs: self.state.codecs,
                 max_request_size: self.state.max_request_size,
+                remote_app: self.state.remote_app,
                 honor_client_desktop_size: self.state.honor_client_desktop_size,
+                honor_client_monitor_layout: self.state.honor_client_monitor_layout,
                 connection_policy: self.state.connection_policy,
                 remotefx_quant: self.state.remotefx_quant,
                 remotefx_entropy_coder: self.state.remotefx_entropy_coder,
                 udp_bind_addr: self.state.udp_bind_addr,
                 max_static_channel_message_size: self.state.max_static_channel_message_size,
                 max_dynamic_channel_message_size: self.state.max_dynamic_channel_message_size,
+                negotiation_timeout: self.state.negotiation_timeout,
             },
             self.state.handler,
             self.state.display,
             self.state.static_channel_factories,
+            self.state.dynamic_channel_factories,
             self.state.sound_factory,
             self.state.cliprdr_factory,
             self.state.rdpei_factory,
@@ -540,6 +662,7 @@ impl RdpServerBuilder<BuilderDone> {
         server.set_credential_validator(self.state.credential_validator);
         server.set_auto_reconnect_cookie(self.state.auto_reconnect_cookie);
         server.set_auto_reconnect_on_request(self.state.auto_reconnect_on_request);
+        server.set_logon_notification_on_request(self.state.logon_notification_on_request);
         #[cfg(feature = "egfx")]
         server.set_egfx_core_frame_ack_limit(self.state.egfx_core_frame_ack_limit);
         server.set_connection_binder(self.state.connection_binder);

@@ -23,11 +23,10 @@
         type PaginatedResponse,
     } from 'common/ItemList.svelte'
     import ListOverflowMenu from 'common/ListOverflowMenu.svelte'
+    import { link } from 'common/link'
     import { TARGET_KIND_LABELS } from 'common/targetKinds'
-    import { compare as naturalCompareFactory } from 'natural-orderby'
     import { from, map, type Observable } from 'rxjs'
     import Fa from 'svelte-fa'
-    import { link } from 'svelte-spa-router'
     import { adminPermissions } from '../../lib/store'
 
     let error: string | undefined = $state()
@@ -37,10 +36,7 @@
     const groupsPromise = api
         .listTargetGroups()
         .then(result => {
-            const natural = naturalCompareFactory()
-            groups = result.sort((a, b) =>
-                natural(a.name.toLowerCase(), b.name.toLowerCase()),
-            )
+            groups = result
         })
         .catch(async err => {
             error = await stringifyError(err)
@@ -174,10 +170,12 @@
                 </Dropdown>
             {/if}
             <a
-                class="btn btn-primary"
+                class={[
+                    'btn btn-primary',
+                    { disabled: !$adminPermissions.targetsCreate },
+                ]}
                 href="/manage/targets/create"
-                class:disabled={!$adminPermissions.targetsCreate}
-                use:link
+                {@attach link}
             >
                 Add a target
             </a>
@@ -214,7 +212,7 @@
                 <a
                     class="list-group-item list-group-item-action"
                     href="/manage/targets/{target.id}"
-                    use:link
+                    {@attach link}
                 >
                     {@render cells(target)}
                 </a>

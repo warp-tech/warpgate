@@ -1,16 +1,28 @@
 use core::mem;
 
+use ironrdp_core::WriteBuf;
 use ironrdp_pdu::rdp;
 use ironrdp_pdu::rdp::capability_sets::{
-    CapabilitySet, InputFlags, Rail, RailSupportLevel, WindowList, WindowSupportLevel,
+    BitmapCodecs, CapabilitySet, GeneralExtraFlags, InputFlags, Rail, RailSupportLevel, WindowList, WindowSupportLevel,
 };
 use ironrdp_pdu::rdp::server_redirection::ServerRedirectionPdu;
+use ironrdp_rdpsec::SharedSecurity;
 use tracing::{debug, info, warn};
 
+use crate::connection::{decrypt_inbound_frame, security_pdu_hint};
 use crate::{
     Config, ConnectionFinalizationSequence, ConnectorError, ConnectorErrorExt as _, ConnectorResult, DesktopSize,
     MonotonicInstant, Sequence, State, Written, general_err, reason_err,
 };
+
+/// The largest desktop width or height accepted from the server's Bitmap capability set.
+///
+/// The Bitmap capability itself leaves these fields unconstrained, so this reuses the virtual desktop limit of the
+/// [Client Monitor Data], which servers enforce (`ERRINFO_VIRTUALDESKTOPTOOLARGE`). It bounds the framebuffer
+/// clients allocate from the negotiated size.
+///
+/// [Client Monitor Data]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/a8029f8e-01e1-4f19-af67-bcad5bdef624
+const MAX_DESKTOP_DIM: u16 = 32766;
 
 /// Represents the Capability Exchange and Connection Finalization phases
 /// of the connection sequence (section [1.3.1.1]).
@@ -27,6 +39,8 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct ConnectionActivationSequence {
     state: ConnectionActivationState,
+    rdp_security: Option<SharedSecurity>,
+    salted_checksum: bool,
     monitor_layout: Option<rdp::finalization_messages::MonitorLayoutPdu>,
     config: Config,
     // The MCS channel IDs are invariant for the whole life of the sequence: they are negotiated
@@ -36,6 +50,98 @@ pub struct ConnectionActivationSequence {
     user_channel_id: u16,
 }
 
+/// Factory producing fresh [`ConnectionActivationSequence`] instances.
+///
+/// The [`Config`] and MCS channel IDs required to build a connection activation sequence are
+/// invariant for the whole lifetime of the connection: they are negotiated once and never change,
+/// even across a [Deactivation-Reactivation Sequence]. This factory captures them so that a fresh,
+/// correctly-initialized sequence can be produced each time one is needed, driven until it is
+/// finalized, then dropped.
+///
+/// [Deactivation-Reactivation Sequence]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/dfc234ce-481a-4674-9a5d-2a7bafb14432
+#[derive(Debug, Clone)]
+pub struct ConnectionActivationFactory {
+    config: Config,
+    rdp_security: Option<SharedSecurity>,
+    io_channel_id: u16,
+    user_channel_id: u16,
+    multitransport_soft_sync: bool,
+}
+
+impl ConnectionActivationFactory {
+    pub fn new(config: Config, io_channel_id: u16, user_channel_id: u16) -> Self {
+        Self {
+            config,
+            io_channel_id,
+            user_channel_id,
+            multitransport_soft_sync: false,
+            rdp_security: None,
+        }
+    }
+
+    pub(crate) fn with_rdp_security(mut self, security: Option<SharedSecurity>) -> Self {
+        self.rdp_security = security;
+        self
+    }
+
+    pub(crate) fn with_multitransport_soft_sync(mut self, multitransport_soft_sync: bool) -> Self {
+        self.multitransport_soft_sync = multitransport_soft_sync;
+        self
+    }
+
+    pub(crate) fn multitransport_soft_sync(&self) -> bool {
+        self.multitransport_soft_sync
+    }
+
+    pub fn io_channel_id(&self) -> u16 {
+        self.io_channel_id
+    }
+
+    pub fn user_channel_id(&self) -> u16 {
+        self.user_channel_id
+    }
+
+    /// Produces a fresh [`ConnectionActivationSequence`] in the initial `CapabilitiesExchange` state.
+    #[must_use]
+    pub fn create(&self) -> ConnectionActivationSequence {
+        ConnectionActivationSequence::new(self.config.clone(), self.io_channel_id, self.user_channel_id)
+            .with_rdp_security(self.rdp_security.clone())
+    }
+}
+
+impl Sequence for ConnectionActivationSequence {
+    fn next_pdu_hint(&self) -> Option<&dyn ironrdp_pdu::PduHint> {
+        let hint: Option<&dyn ironrdp_pdu::PduHint> = match &self.state {
+            ConnectionActivationState::Consumed => None,
+            ConnectionActivationState::Finalized { .. } | ConnectionActivationState::Redirected { .. } => None,
+            ConnectionActivationState::CapabilitiesExchange => Some(&ironrdp_pdu::X224_HINT),
+            ConnectionActivationState::ConnectionFinalization {
+                connection_finalization,
+                ..
+            } => connection_finalization.next_pdu_hint(),
+        };
+        security_pdu_hint(self.rdp_security.as_ref(), hint)
+    }
+
+    fn state(&self) -> &dyn State {
+        &self.state
+    }
+
+    fn step(
+        &mut self,
+        input: &[u8],
+        received_at: Option<MonotonicInstant>,
+        output: &mut WriteBuf,
+    ) -> ConnectorResult<Written> {
+        // Standalone reactivation receives wire frames, not the connector's decrypted input.
+        // It handles activation traffic only, not licensing or message-channel dispatch.
+        let Some(input) = decrypt_inbound_frame(self.rdp_security.as_ref(), input, None, None)? else {
+            return Ok(Written::Nothing);
+        };
+        self.step_decrypted(&input, received_at, output)
+    }
+}
+
 impl ConnectionActivationSequence {
     pub fn new(config: Config, io_channel_id: u16, user_channel_id: u16) -> Self {
         // TODO/FIXME: Investigate whether we really need to carry around the whole `Config` struct.
@@ -43,6 +149,8 @@ impl ConnectionActivationSequence {
         //   I doubt this type really needs every field there.
         Self {
             state: ConnectionActivationState::CapabilitiesExchange,
+            rdp_security: None,
+            salted_checksum: false,
             monitor_layout: None,
             config,
             io_channel_id,
@@ -67,81 +175,45 @@ impl ConnectionActivationSequence {
     pub fn monitor_layout(&self) -> Option<rdp::finalization_messages::MonitorLayoutPdu> {
         self.monitor_layout.clone()
     }
-}
 
-/// Factory producing fresh [`ConnectionActivationSequence`] instances.
-///
-/// The [`Config`] and MCS channel IDs required to build a connection activation sequence are
-/// invariant for the whole lifetime of the connection: they are negotiated once and never change,
-/// even across a [Deactivation-Reactivation Sequence]. This factory captures them so that a fresh,
-/// correctly-initialized sequence can be produced each time one is needed, driven until it is
-/// finalized, then dropped.
-///
-/// [Deactivation-Reactivation Sequence]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/dfc234ce-481a-4674-9a5d-2a7bafb14432
-#[derive(Debug, Clone)]
-pub struct ConnectionActivationFactory {
-    config: Config,
-    io_channel_id: u16,
-    user_channel_id: u16,
-    multitransport_soft_sync: bool,
-}
-
-impl ConnectionActivationFactory {
-    pub fn new(config: Config, io_channel_id: u16, user_channel_id: u16) -> Self {
-        Self {
-            config,
-            io_channel_id,
-            user_channel_id,
-            multitransport_soft_sync: false,
-        }
-    }
-
-    pub(crate) fn with_multitransport_soft_sync(mut self, multitransport_soft_sync: bool) -> Self {
-        self.multitransport_soft_sync = multitransport_soft_sync;
+    pub(crate) fn with_rdp_security(mut self, security: Option<SharedSecurity>) -> Self {
+        self.rdp_security = security;
         self
     }
 
-    pub(crate) fn multitransport_soft_sync(&self) -> bool {
-        self.multitransport_soft_sync
-    }
-
-    pub fn io_channel_id(&self) -> u16 {
-        self.io_channel_id
-    }
-
-    pub fn user_channel_id(&self) -> u16 {
-        self.user_channel_id
-    }
-
-    /// Produces a fresh [`ConnectionActivationSequence`] in the initial `CapabilitiesExchange` state.
-    #[must_use]
-    pub fn create(&self) -> ConnectionActivationSequence {
-        ConnectionActivationSequence::new(self.config.clone(), self.io_channel_id, self.user_channel_id)
-    }
-}
-
-impl Sequence for ConnectionActivationSequence {
-    fn next_pdu_hint(&self) -> Option<&dyn ironrdp_pdu::PduHint> {
-        match &self.state {
-            ConnectionActivationState::Consumed => None,
-            ConnectionActivationState::Finalized { .. } | ConnectionActivationState::Redirected { .. } => None,
-            ConnectionActivationState::CapabilitiesExchange => Some(&ironrdp_pdu::X224_HINT),
-            ConnectionActivationState::ConnectionFinalization {
-                connection_finalization,
-                ..
-            } => connection_finalization.next_pdu_hint(),
-        }
-    }
-
-    fn state(&self) -> &dyn State {
-        &self.state
-    }
-
-    fn step(
+    /// Accepts plaintext after inbound security processing and protects the resulting wire output.
+    /// Initial activation enters here after the connector handles message-channel traffic.
+    /// Calling `Sequence::step` on that input would decrypt it twice.
+    pub(crate) fn step_decrypted(
         &mut self,
         input: &[u8],
         received_at: Option<MonotonicInstant>,
-        output: &mut ironrdp_core::WriteBuf,
+        output: &mut WriteBuf,
+    ) -> ConnectorResult<Written> {
+        let Some(security) = self.rdp_security.clone() else {
+            return self.step_plain(input, received_at, output);
+        };
+        let confirming = matches!(self.state, ConnectionActivationState::CapabilitiesExchange);
+        let mut scratch = WriteBuf::new();
+        let written = self.step_plain(input, received_at, &mut scratch)?;
+        if written.is_nothing() {
+            return Ok(written);
+        }
+        let frame = if confirming {
+            security.encrypt_confirm_active(scratch.filled(), self.io_channel_id, self.salted_checksum)
+        } else {
+            security.encrypt_frame(scratch.filled(), self.io_channel_id, None)
+        }
+        .map_err(|e| ConnectorError::custom("encrypt activation frame", e))?;
+        output.write_slice(&frame);
+        Written::from_size(frame.len())
+    }
+
+    fn step_plain(
+        &mut self,
+        input: &[u8],
+        received_at: Option<MonotonicInstant>,
+        output: &mut WriteBuf,
     ) -> ConnectorResult<Written> {
         // The server may redirect the client instead of, or in the middle of, activating it
         // ([MS-RDPBCGR] 3.2.5.13.1).
@@ -155,9 +227,7 @@ impl Sequence for ConnectionActivationSequence {
             } else {
                 info!(session_id = redirection.session_id, "Server requested a redirection");
                 debug!(?redirection, "Received");
-                self.state = ConnectionActivationState::Redirected {
-                    redirection: Box::new(redirection),
-                };
+                self.state = ConnectionActivationState::Redirected { redirection };
             }
             return Ok(Written::Nothing);
         }
@@ -201,6 +271,18 @@ impl Sequence for ConnectionActivationSequence {
                     debug!(
                         "Skipping Server Deactivate All PDU received during Capabilities Exchange, awaiting Server Demand Active"
                     );
+                    self.state = ConnectionActivationState::CapabilitiesExchange;
+                    return Ok(Written::Nothing);
+                }
+
+                // A server can report progress with a Server Status Info PDU before it sends the Demand Active PDU,
+                // for example while it starts the virtual machine that will host the session.
+                if let rdp::headers::ShareControlPdu::Data(rdp::headers::ShareDataHeader {
+                    share_data_pdu: rdp::headers::ShareDataPdu::StatusInfoPdu(data),
+                    ..
+                }) = &share_control_ctx.pdu
+                {
+                    crate::connection_finalization::log_server_status(data);
                     self.state = ConnectionActivationState::CapabilitiesExchange;
                     return Ok(Written::Nothing);
                 }
@@ -251,8 +333,13 @@ impl Sequence for ConnectionActivationSequence {
 
                 let window_list = server_window_list(&capability_sets);
                 let window_support_level = negotiated_window_support_level(window_list.as_ref());
+                let rail_support_level = negotiated_rail_support_level(
+                    self.config.remote_application_mode,
+                    self.config.rail_support_level,
+                    &capability_sets,
+                );
 
-                let (refresh_rect_support, suppress_output_support) = capability_sets
+                let (refresh_rect_support, suppress_output_support, salted_checksum) = capability_sets
                     .iter()
                     .find_map(|capability_set| {
                         let CapabilitySet::General(general) = capability_set else {
@@ -261,9 +348,13 @@ impl Sequence for ConnectionActivationSequence {
                         if general.protocol_version != rdp::capability_sets::PROTOCOL_VER {
                             warn!(version = general.protocol_version, "Unexpected protocol version");
                         }
-                        Some((general.refresh_rect_support, general.suppress_output_support))
+                        Some((
+                            general.refresh_rect_support,
+                            general.suppress_output_support,
+                            general.extra_flags.contains(GeneralExtraFlags::ENC_SALTED_CHECKSUM),
+                        ))
                     })
-                    .unwrap_or((false, false));
+                    .unwrap_or_default();
 
                 // Keep the server's Input capability flags so the session layer can tell whether
                 // fast-path input was negotiated: per [MS-RDPBCGR] 2.2.8.1.2, the client MUST NOT
@@ -300,25 +391,58 @@ impl Sequence for ConnectionActivationSequence {
                 //
                 // [TS_UD_CS_CORE]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/00f1da4a-ee9c-421a-852f-c19f92343d73
                 // [DISPLAYCONTROL_MONITOR_LAYOUT]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpedisp/ea2de591-9203-42cd-9908-be7a55237d1c
-                let desktop_size = capability_sets
-                    .iter()
-                    .find_map(|c| match c {
-                        CapabilitySet::Bitmap(b) => Some(DesktopSize {
-                            width: b.desktop_width,
-                            height: b.desktop_height,
-                        }),
-                        _ => None,
+                let server_bitmap = capability_sets.iter().find_map(|c| match c {
+                    CapabilitySet::Bitmap(b) => Some(b),
+                    _ => None,
+                });
+                let desktop_size = server_bitmap
+                    .map(|b| DesktopSize {
+                        width: b.desktop_width,
+                        height: b.desktop_height,
                     })
                     .unwrap_or(DesktopSize {
                         width: self.config.desktop_size.width,
                         height: self.config.desktop_size.height,
                     });
 
+                // The server sets preferredBitsPerPixel to the session color depth ([MS-RDPBCGR] 2.2.7.1.2), which order
+                // colors and cached bitmaps are encoded at.
+                //
+                // [MS-RDPBCGR]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/
+                let drawing_orders_color_depth = self
+                    .config
+                    .bitmap
+                    .as_ref()
+                    .filter(|bitmap| bitmap.drawing_orders)
+                    .map(|bitmap| {
+                        server_bitmap
+                            .map(|b| u32::from(b.pref_bits_per_pix))
+                            .filter(|color_depth| matches!(color_depth, 8 | 15 | 16 | 24 | 32))
+                            .unwrap_or(bitmap.color_depth)
+                    });
+
+                if !(1..=MAX_DESKTOP_DIM).contains(&desktop_size.width)
+                    || !(1..=MAX_DESKTOP_DIM).contains(&desktop_size.height)
+                {
+                    return Err(reason_err!(
+                        "ConnectionActivation::CapabilitiesExchange",
+                        "negotiated desktop size {}x{} is outside the supported range",
+                        desktop_size.width,
+                        desktop_size.height
+                    ));
+                }
+
                 let share_id = share_control_ctx.share_id;
 
-                let client_confirm_active = rdp::headers::ShareControlPdu::ClientConfirmActive(
-                    create_client_confirm_active(&self.config, capability_sets, desktop_size, window_list)?,
-                );
+                self.salted_checksum = self.rdp_security.is_some() && salted_checksum;
+                let client_confirm_active =
+                    rdp::headers::ShareControlPdu::ClientConfirmActive(create_client_confirm_active(
+                        &self.config,
+                        capability_sets,
+                        desktop_size,
+                        window_list,
+                        self.salted_checksum,
+                    )?);
 
                 debug!(message = ?client_confirm_active, "Send");
 
@@ -341,6 +465,8 @@ impl Sequence for ConnectionActivationSequence {
                         refresh_rect_support,
                         suppress_output_support,
                         window_support_level,
+                        rail_support_level,
+                        drawing_orders_color_depth,
                         connection_finalization: ConnectionFinalizationSequence::new(
                             self.io_channel_id,
                             self.user_channel_id,
@@ -357,6 +483,8 @@ impl Sequence for ConnectionActivationSequence {
                 refresh_rect_support,
                 suppress_output_support,
                 window_support_level,
+                rail_support_level,
+                drawing_orders_color_depth,
                 mut connection_finalization,
             } => {
                 debug!("Connection Finalization");
@@ -372,6 +500,8 @@ impl Sequence for ConnectionActivationSequence {
                         refresh_rect_support,
                         suppress_output_support,
                         window_support_level,
+                        rail_support_level,
+                        drawing_orders_color_depth,
                         connection_finalization,
                     }
                 } else {
@@ -386,6 +516,8 @@ impl Sequence for ConnectionActivationSequence {
                         refresh_rect_support,
                         suppress_output_support,
                         window_support_level,
+                        rail_support_level,
+                        drawing_orders_color_depth,
                     }
                 };
 
@@ -415,6 +547,13 @@ pub enum ConnectionActivationState {
         suppress_output_support: bool,
         /// The server-negotiated Window List support level.
         window_support_level: Option<WindowSupportLevel>,
+        /// The RemoteApp support levels both the client and the server advertise.
+        rail_support_level: Option<RailSupportLevel>,
+        /// The session color depth drawing orders are encoded at, when the client advertised them
+        /// (`BitmapConfig::drawing_orders`): the server's `preferredBitsPerPixel` ([MS-RDPBCGR] 2.2.7.1.2).
+        ///
+        /// [MS-RDPBCGR]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/
+        drawing_orders_color_depth: Option<u32>,
         connection_finalization: ConnectionFinalizationSequence,
     },
     Finalized {
@@ -437,6 +576,17 @@ pub enum ConnectionActivationState {
         suppress_output_support: bool,
         /// The server-negotiated Window List support level.
         window_support_level: Option<WindowSupportLevel>,
+        /// The RemoteApp support levels both the client and the server advertise ([MS-RDPERP] 2.2.1.1.1).
+        ///
+        /// `None` outside RemoteApp mode or when the server sent no Remote Programs Capability Set.
+        ///
+        /// [MS-RDPERP]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdperp/
+        rail_support_level: Option<RailSupportLevel>,
+        /// The session color depth drawing orders are encoded at, when the client advertised them
+        /// (`BitmapConfig::drawing_orders`): the server's `preferredBitsPerPixel` ([MS-RDPBCGR] 2.2.7.1.2).
+        ///
+        /// [MS-RDPBCGR]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/
+        drawing_orders_color_depth: Option<u32>,
     },
     /// The server sent a Server Redirection PDU: the client must close this connection and connect to the target it
     /// describes ([MS-RDPBCGR] 3.2.5.13.1).
@@ -475,7 +625,7 @@ const DEFAULT_POINTER_CACHE_SIZE: u16 = 32;
 /// Decodes `input` as a Server Redirection PDU received on the I/O channel, if it is one.
 ///
 /// Anything that is not an MCS Send Data Indication is left for the regular decoding path to report.
-fn server_redirection(input: &[u8]) -> ConnectorResult<Option<ServerRedirectionPdu>> {
+fn server_redirection(input: &[u8]) -> ConnectorResult<Option<Box<ServerRedirectionPdu>>> {
     let Ok(ctx) = ironrdp_pdu::mcs::decode_send_data_indication(input) else {
         return Ok(None);
     };
@@ -496,6 +646,27 @@ fn negotiated_window_support_level(window_list: Option<&WindowList>) -> Option<W
     window_list.and_then(|window_list| {
         (window_list.support_level != WindowSupportLevel::NotSupported).then_some(window_list.support_level)
     })
+}
+
+/// The RemoteApp support levels both the client, at `client_level`, and the server advertise, in
+/// RemoteApp mode: optional RemoteApp features are used only when both endpoints support them
+/// ([MS-RDPERP] 2.2.1.1.1).
+///
+/// [MS-RDPERP]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdperp/
+fn negotiated_rail_support_level(
+    remote_application_mode: bool,
+    client_level: RailSupportLevel,
+    server_capability_sets: &[CapabilitySet],
+) -> Option<RailSupportLevel> {
+    if !remote_application_mode {
+        return None;
+    }
+    server_capability_sets
+        .iter()
+        .find_map(|capability_set| match capability_set {
+            CapabilitySet::Rail(rail) => Some(rail.support_level & client_level),
+            _ => None,
+        })
 }
 
 fn remote_app_rail_capability(
@@ -542,13 +713,12 @@ fn create_client_confirm_active(
     mut server_capability_sets: Vec<CapabilitySet>,
     desktop_size: DesktopSize,
     window_list: Option<WindowList>,
+    salted_checksum: bool,
 ) -> ConnectorResult<rdp::capability_sets::ClientConfirmActive> {
     use ironrdp_pdu::rdp::capability_sets::{
-        BITMAP_CACHE_ENTRIES_NUM, Bitmap, BitmapCache, BitmapDrawingFlags, Brush, CacheDefinition, CacheEntry,
-        ClientConfirmActive, CmdFlags, DemandActive, FrameAcknowledge, GLYPH_CACHE_NUM, General, GeneralExtraFlags,
-        GlyphCache, GlyphSupportLevel, Input, LargePointer, LargePointerSupportFlags, MultifragmentUpdate,
-        OffscreenBitmapCache, Order, OrderFlags, OrderSupportExFlags, Pointer, SERVER_CHANNEL_ID, Sound, SoundFlags,
-        SupportLevel, SurfaceCommands, VirtualChannel, VirtualChannelFlags,
+        Bitmap, BitmapDrawingFlags, ClientConfirmActive, CmdFlags, DemandActive, FrameAcknowledge, General, Input,
+        LargePointer, LargePointerSupportFlags, MultifragmentUpdate, Pointer, SERVER_CHANNEL_ID, Sound, SoundFlags,
+        SurfaceCommands, VirtualChannel, VirtualChannelFlags,
     };
 
     let remote_app_rail_capability = remote_app_rail_capability(
@@ -576,12 +746,22 @@ fn create_client_confirm_active(
     };
 
     let bitmap_codecs = config.bitmap.as_ref().map(|bitmap| bitmap.codecs.clone());
+
+    let drawing_orders = DrawingOrderCapabilities::new(
+        config.bitmap.as_ref().is_some_and(|bitmap| bitmap.drawing_orders),
+        bitmap_codecs.as_ref(),
+    );
     let enable_surface_commands = bitmap_codecs.as_ref().is_some_and(|codecs| !codecs.0.is_empty());
 
+    // Windows Server 2012 completes logon but sends no graphics without LONG_CREDENTIALS_SUPPORTED.
+    let mut extra_flags = GeneralExtraFlags::FASTPATH_OUTPUT_SUPPORTED
+        | GeneralExtraFlags::NO_BITMAP_COMPRESSION_HDR
+        | GeneralExtraFlags::LONG_CREDENTIALS_SUPPORTED;
+    extra_flags.set(GeneralExtraFlags::ENC_SALTED_CHECKSUM, salted_checksum);
     server_capability_sets.extend_from_slice(&[
         CapabilitySet::General(General {
             major_platform_type: config.platform,
-            extra_flags: GeneralExtraFlags::FASTPATH_OUTPUT_SUPPORTED | GeneralExtraFlags::NO_BITMAP_COMPRESSION_HDR,
+            extra_flags,
             ..Default::default()
         }),
         CapabilitySet::Bitmap(Bitmap {
@@ -592,21 +772,11 @@ fn create_client_confirm_active(
             desktop_resize_flag: true,
             drawing_flags,
         }),
-        CapabilitySet::Order(Order::new(
-            OrderFlags::NEGOTIATE_ORDER_SUPPORT | OrderFlags::ZERO_BOUNDS_DELTAS_SUPPORT,
-            OrderSupportExFlags::empty(),
-            0,
-            0,
-        )),
-        CapabilitySet::BitmapCache(BitmapCache {
-            caches: [CacheEntry {
-                entries: 0,
-                max_cell_size: 0,
-            }; BITMAP_CACHE_ENTRIES_NUM],
-        }),
+        drawing_orders.order,
+        drawing_orders.bitmap_cache,
         CapabilitySet::Input(Input {
             input_flags: InputFlags::all(),
-            keyboard_layout: 0,
+            keyboard_layout: config.keyboard_layout,
             keyboard_type: Some(config.keyboard_type),
             keyboard_subtype: config.keyboard_subtype,
             keyboard_function_key: config.keyboard_functional_keys_count,
@@ -617,25 +787,9 @@ fn create_client_confirm_active(
             color_pointer_cache_size: DEFAULT_POINTER_CACHE_SIZE,
             pointer_cache_size: DEFAULT_POINTER_CACHE_SIZE,
         }),
-        CapabilitySet::Brush(Brush {
-            support_level: SupportLevel::Default,
-        }),
-        CapabilitySet::GlyphCache(GlyphCache {
-            glyph_cache: [CacheDefinition {
-                entries: 0,
-                max_cell_size: 0,
-            }; GLYPH_CACHE_NUM],
-            frag_cache: CacheDefinition {
-                entries: 0,
-                max_cell_size: 0,
-            },
-            glyph_support_level: GlyphSupportLevel::None,
-        }),
-        CapabilitySet::OffscreenBitmapCache(OffscreenBitmapCache {
-            is_supported: false,
-            cache_size: 0,
-            cache_entries: 0,
-        }),
+        drawing_orders.brush,
+        drawing_orders.glyph_cache,
+        drawing_orders.offscreen_bitmap_cache,
         CapabilitySet::VirtualChannel(VirtualChannel {
             flags: VirtualChannelFlags::NO_COMPRESSION,
             chunk_size: Some(0), // ignored
@@ -694,6 +848,160 @@ fn create_client_confirm_active(
     })
 }
 
+/// The capability sets that describe drawing order support ([MS-RDPBCGR] 2.2.7.1.3 to 2.2.7.1.9).
+///
+/// [MS-RDPBCGR]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr
+struct DrawingOrderCapabilities {
+    order: CapabilitySet,
+    bitmap_cache: CapabilitySet,
+    brush: CapabilitySet,
+    glyph_cache: CapabilitySet,
+    offscreen_bitmap_cache: CapabilitySet,
+}
+
+impl DrawingOrderCapabilities {
+    /// `codecs` is the Bitmap Codecs Capability Set the client sends, if any.
+    fn new(enabled: bool, codecs: Option<&BitmapCodecs>) -> Self {
+        use ironrdp_pdu::orders::ClientCacheLimits;
+        use ironrdp_pdu::rdp::capability_sets::{
+            BITMAP_CACHE_ENTRIES_NUM, BitmapCache, BitmapCacheRev2, Brush, CODEC_ID_NSCODEC, CacheDefinition,
+            CacheEntry, CacheFlags, CellInfo, CodecId, CodecProperty, GLYPH_CACHE_NUM, GlyphCache, GlyphSupportLevel,
+            OffscreenBitmapCache, Order, OrderFlags, OrderSupportExFlags, OrderSupportIndex, SupportLevel,
+        };
+
+        if !enabled {
+            return Self {
+                order: CapabilitySet::Order(Order::new(
+                    OrderFlags::NEGOTIATE_ORDER_SUPPORT | OrderFlags::ZERO_BOUNDS_DELTAS_SUPPORT,
+                    OrderSupportExFlags::empty(),
+                    0,
+                    0,
+                )),
+                bitmap_cache: CapabilitySet::BitmapCache(BitmapCache {
+                    caches: [CacheEntry {
+                        entries: 0,
+                        max_cell_size: 0,
+                    }; BITMAP_CACHE_ENTRIES_NUM],
+                }),
+                brush: CapabilitySet::Brush(Brush {
+                    support_level: SupportLevel::Default,
+                }),
+                glyph_cache: CapabilitySet::GlyphCache(GlyphCache {
+                    glyph_cache: [CacheDefinition {
+                        entries: 0,
+                        max_cell_size: 0,
+                    }; GLYPH_CACHE_NUM],
+                    frag_cache: CacheDefinition {
+                        entries: 0,
+                        max_cell_size: 0,
+                    },
+                    glyph_support_level: GlyphSupportLevel::None,
+                }),
+                offscreen_bitmap_cache: CapabilitySet::OffscreenBitmapCache(OffscreenBitmapCache {
+                    is_supported: false,
+                    cache_size: 0,
+                    cache_entries: 0,
+                }),
+            };
+        }
+
+        let limits = ClientCacheLimits::DEFAULT;
+
+        // A Cache Bitmap (Revision 3) order may carry its bitmap uncompressed or encoded with any codec of the Bitmap
+        // Codecs Capability Set ([MS-RDPEGDI] 2.2.2.2.1.2.8).
+        // The session decodes uncompressed bitmaps and NSCodec bitmaps under the codec ID 1 only, so the order is
+        // advertised only when no other codec is.
+        let cache_bitmap_rev3 = codecs.is_none_or(|codecs| {
+            codecs.0.iter().all(|codec| {
+                matches!(codec.property, CodecProperty::NsCodec(_))
+                    && CodecId::from_u8(codec.id) == Some(CODEC_ID_NSCODEC)
+            })
+        });
+        let mut support_ex = OrderSupportExFlags::ALTSEC_FRAME_MARKER_SUPPORT;
+        if cache_bitmap_rev3 {
+            support_ex |= OrderSupportExFlags::CACHE_BITMAP_REV3_SUPPORT;
+        }
+
+        let mut order = Order::new(
+            OrderFlags::NEGOTIATE_ORDER_SUPPORT
+                | OrderFlags::ZERO_BOUNDS_DELTAS_SUPPORT
+                | OrderFlags::COLOR_INDEX_SUPPORT
+                | OrderFlags::ORDER_FLAGS_EXTRA_FLAGS,
+            support_ex,
+            ClientCacheLimits::DESKTOP_SAVE_SIZE,
+            0,
+        );
+        // The client advertises exactly the primary orders that the session's GDI (`draw_primary`) renders: the server
+        // may send any order whose orderSupport entry is set ([MS-RDPBCGR] 2.2.7.1.3), and an order it cannot render
+        // would leave the screen wrong.
+        // An index joins this list together with its renderer and drawing tests.
+        // OpaqueRect has no index of its own: TS_NEG_PATBLT_INDEX covers it ([MS-RDPBCGR] 2.2.7.1.3).
+        // The nine-grid orders draw from the NineGrid Bitmap Cache, which needs the Create NineGrid Bitmap order and
+        // the DrawNineGrid Cache Capability Set ([MS-RDPEGDI] 2.2.2.2.1.1.2.21), neither of which the session has.
+        for index in [
+            OrderSupportIndex::DstBlt,
+            OrderSupportIndex::PatBlt,
+            OrderSupportIndex::ScrBlt,
+            OrderSupportIndex::MemBlt,
+            OrderSupportIndex::Mem3Blt,
+            OrderSupportIndex::LineTo,
+            OrderSupportIndex::MultiDstBlt,
+            OrderSupportIndex::MultiPatBlt,
+            OrderSupportIndex::MultiScrBlt,
+            OrderSupportIndex::MultiOpaqueRect,
+            OrderSupportIndex::Fast,
+            OrderSupportIndex::Polyline,
+            OrderSupportIndex::FastGlyph,
+            OrderSupportIndex::Index,
+            OrderSupportIndex::SaveBitmap,
+            OrderSupportIndex::PolygonSC,
+            OrderSupportIndex::PolygonCB,
+            OrderSupportIndex::EllipseSC,
+            OrderSupportIndex::EllipseCB,
+        ] {
+            order.set_support_flag(index, true);
+        }
+
+        let mut cache_cell_info = [CellInfo {
+            num_entries: 0,
+            is_cache_persistent: false,
+        }; 5];
+        for (cell, entries) in cache_cell_info.iter_mut().zip(limits.bitmap_cache_entries) {
+            cell.num_entries = u32::from(entries);
+        }
+
+        let glyph_cache = limits
+            .glyph_caches
+            .map(|(entries, max_cell_size)| CacheDefinition { entries, max_cell_size });
+
+        Self {
+            order: CapabilitySet::Order(order),
+            bitmap_cache: CapabilitySet::BitmapCacheRev2(BitmapCacheRev2 {
+                cache_flags: CacheFlags::ALLOW_CACHE_WAITING_LIST_FLAG,
+                num_cell_caches: 3,
+                cache_cell_info,
+            }),
+            // The session draws 8x8 color brushes only.
+            brush: CapabilitySet::Brush(Brush {
+                support_level: SupportLevel::Color8x8,
+            }),
+            glyph_cache: CapabilitySet::GlyphCache(GlyphCache {
+                glyph_cache,
+                frag_cache: CacheDefinition {
+                    entries: limits.fragment_cache.0,
+                    max_cell_size: limits.fragment_cache.1,
+                },
+                glyph_support_level: GlyphSupportLevel::Full,
+            }),
+            offscreen_bitmap_cache: CapabilitySet::OffscreenBitmapCache(OffscreenBitmapCache {
+                is_supported: true,
+                cache_size: limits.offscreen_cache.0,
+                cache_entries: limits.offscreen_cache.1,
+            }),
+        }
+    }
+}
+
 /// Returns the color depth requested by the client configuration for the Bitmap Capability Set.
 ///
 /// [MS-RDPBCGR] requires `preferredBitsPerPixel` to match the requested Client Core Data color
@@ -723,8 +1031,8 @@ mod tests {
     };
 
     use super::{
-        create_client_confirm_active, negotiated_window_support_level, remote_app_rail_capability,
-        requested_bitmap_color_depth, server_window_list,
+        create_client_confirm_active, negotiated_rail_support_level, negotiated_window_support_level,
+        remote_app_rail_capability, requested_bitmap_color_depth, server_window_list,
     };
     use crate::{BitmapConfig, Config, Credentials, DesktopSize};
 
@@ -736,6 +1044,7 @@ mod tests {
                 color_depth: u32::from(expected_color_depth),
                 lossy_compression: false,
                 codecs: BitmapCodecs(Vec::new()),
+                drawing_orders: false,
             };
 
             assert_eq!(
@@ -743,6 +1052,29 @@ mod tests {
                 expected_color_depth
             );
         }
+    }
+
+    // oracle: spec MS-RDPERP §2.2.1.1.1 (an optional RemoteApp feature needs its RailSupportLevel bit
+    // from both the client and the server)
+    #[test]
+    fn rail_support_level_is_what_both_endpoints_advertise() {
+        let client = RailSupportLevel::SUPPORTED | RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED;
+        let server = |level| vec![CapabilitySet::Rail(Rail { support_level: level })];
+
+        assert_eq!(
+            negotiated_rail_support_level(
+                true,
+                client,
+                &server(client | RailSupportLevel::DOCKED_LANGBAR_SUPPORTED)
+            ),
+            Some(client)
+        );
+        assert_eq!(
+            negotiated_rail_support_level(true, client, &server(RailSupportLevel::SUPPORTED)),
+            Some(RailSupportLevel::SUPPORTED)
+        );
+        assert_eq!(negotiated_rail_support_level(true, client, &[]), None);
+        assert_eq!(negotiated_rail_support_level(false, client, &server(client)), None);
     }
 
     #[test]
@@ -821,6 +1153,35 @@ mod tests {
     }
 
     #[test]
+    fn input_capability_carries_configured_keyboard_layout() {
+        // oracle: spec MS-RDPBCGR §2.2.7.1.6
+        let mut config = test_config(None);
+        config.keyboard_layout = 0x409;
+
+        let confirm = create_client_confirm_active(
+            &config,
+            Vec::new(),
+            DesktopSize {
+                width: 1024,
+                height: 768,
+            },
+            None,
+            false,
+        )
+        .unwrap();
+
+        let input = confirm
+            .pdu
+            .capability_sets
+            .iter()
+            .find_map(|capability| match capability {
+                CapabilitySet::Input(input) => Some(input),
+                _ => None,
+            });
+        assert_eq!(input.map(|input| input.keyboard_layout), Some(0x409));
+    }
+
+    #[test]
     fn confirm_active_omits_surface_capabilities_without_bitmap_codecs() {
         for bitmap in [
             None,
@@ -828,6 +1189,7 @@ mod tests {
                 color_depth: 32,
                 lossy_compression: false,
                 codecs: BitmapCodecs(Vec::new()),
+                drawing_orders: false,
             }),
         ] {
             let confirm = create_client_confirm_active(
@@ -838,6 +1200,7 @@ mod tests {
                     height: 768,
                 },
                 None,
+                false,
             )
             .unwrap();
 
@@ -879,6 +1242,7 @@ mod tests {
                 color_depth: 32,
                 lossy_compression: false,
                 codecs: codecs.clone(),
+                drawing_orders: false,
             })),
             Vec::new(),
             DesktopSize {
@@ -886,6 +1250,7 @@ mod tests {
                 height: 768,
             },
             None,
+            false,
         )
         .unwrap();
 
@@ -910,6 +1275,10 @@ mod tests {
         )));
     }
 
+    #[expect(
+        deprecated,
+        reason = "a `Config` literal must name every field, including the deprecated one"
+    )]
     fn test_config(bitmap: Option<BitmapConfig>) -> Config {
         Config {
             desktop_size: DesktopSize {
@@ -948,14 +1317,18 @@ mod tests {
             autologon: false,
             enable_audio_playback: false,
             enable_audio_capture: false,
+            redirect_multiple_audio_devices: false,
+            audio_playback_mode: None,
             license_cache: None,
             compression_type: None,
             enable_server_pointer: false,
             pointer_software_rendering: false,
             multitransport_flags: None,
             support_dyn_vc_gfx_protocol: false,
+            rdp_version: gcc::RdpVersion::V5_PLUS,
             performance_flags: Default::default(),
             timezone_info: Default::default(),
+            dynamic_time_zone: None,
             alternate_shell: String::new(),
             work_dir: String::new(),
             remote_application_mode: false,

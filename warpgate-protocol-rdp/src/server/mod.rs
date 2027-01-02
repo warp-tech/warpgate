@@ -8,12 +8,10 @@
 //! * the target-facing [`crate::client`] (via [`crate::connect`]) drives the RDP client
 //!   toward the configured target.
 //!
-//! Warpgate keeps ownership of the listener, the session/audit lifecycle, and
-//! authentication. Credentials the viewer submits arrive as [`ServerEvent::AuthRequest`];
-//! Warpgate authenticates them with the same [`AuthSelector`] flow used by the native VNC
-//! server, connects to the resolved target, and bridges target framebuffer events back to
-//! the viewer while recording them — so native RDP records exactly like the in-browser
-//! path.
+//! Warpgate keeps the listener, the session and audit lifecycle, and authentication. The
+//! viewer's credentials arrive as [`ServerEvent::AuthRequest`] and go through
+//! [`warpgate_desktop_auth::authenticate`], as on native VNC. Target framebuffer events are
+//! recorded on their way to the viewer, the same as on the browser path
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -28,14 +26,14 @@ use warpgate_common::helpers::net::accept_loop;
 use warpgate_common::{ListenEndpoint, Protocol, TargetRdpOptions, WarpgateError};
 use warpgate_core::recordings::DesktopRecorder;
 use warpgate_core::{
-    DesktopInput, Services, State, TargetAuthorization, UserSessionStateInit, WarpgateServerHandle,
+    AbortSessionHandle, DesktopInput, Services, State, TargetAuthorization, UserSessionStateInit,
+    WarpgateServerHandle,
 };
 use warpgate_db_entities::Parameters;
 use warpgate_desktop_ui::{DEFAULT_SCREEN_H, DEFAULT_SCREEN_W};
 use warpgate_tls::{PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey};
 
 use crate::PROTOCOL_NAME;
-use crate::session_handle::RdpSessionHandle;
 
 mod bridge;
 mod clipboard;
@@ -106,7 +104,7 @@ pub async fn bind_server(
                 let services = services.clone();
                 let tls = tls.clone();
                 async move {
-                    let (session_handle, mut abort_rx) = RdpSessionHandle::new();
+                    let (session_handle, mut abort_rx) = AbortSessionHandle::new();
 
                     let (server_handle, viewer_stream) = State::register_user_session_with_stream(
                         &services.state,
@@ -212,11 +210,9 @@ async fn control_loop(
     server_in_tx: Sender<ServerInput>,
 ) -> Result<()> {
     let mut backend: Option<BackendBridge> = None;
-    // Authorized target awaiting the first `Size` event before we dial it. The RDP
-    // sequence delivers the viewer's credentials (CredSSP) *before* its desktop size
-    // (capability exchange), so we hold the authorized target here and dial once the
-    // negotiated resolution arrives — otherwise the target would be dialed at the
-    // pre-negotiation default and the whole session would run at that size.
+    // The authorized target waits here for the first `Size` event. The viewer's credentials
+    // (Client Info PDU) arrive before the capability exchange reports its desktop size.
+    // Dialing at once would run the whole session at the default size
     let mut pending_dial: Option<PendingDial> = None;
     // What the RDP server settled on with the viewer, which is what we ask the target for.
     // Seeded with the size we advertised, used only if the viewer never negotiates one.
@@ -250,8 +246,8 @@ async fn control_loop(
                 .await
                 {
                     Ok(DesktopAuthOutcome::Authorized { authorization }) => {
-                        // Accept the NLA so the capability exchange proceeds and reports
-                        // the viewer's desktop size; defer the target dial to that `Size`.
+                        // Starting the session runs the capability exchange, which reports
+                        // the viewer's desktop size. The target is dialed on that `Size`
                         if reply.send(AuthVerdict::StartSession).is_err() {
                             break;
                         }
@@ -283,9 +279,8 @@ async fn control_loop(
                         }
                     }
                     Ok(DesktopAuthOutcome::NeedsInteractive(interactive)) => {
-                        // Accept the NLA so the RDP session starts, then collect the second
-                        // factor (TOTP / web approval) on a Warpgate-rendered holding screen
-                        // before connecting to the target.
+                        // The hold screen is drawn in the viewer's RDP session, which has to
+                        // start first. The target is dialed afterwards
                         if reply.send(AuthVerdict::StartSession).is_err() {
                             break;
                         }

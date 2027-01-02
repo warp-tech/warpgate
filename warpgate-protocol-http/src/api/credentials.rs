@@ -17,6 +17,7 @@ use warpgate_common::{
 };
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_core::logging::CredentialChange;
+use warpgate_core::sso_providers::ExistingSsoCredential;
 use warpgate_db_entities::Parameters::MfaEnforcement;
 use warpgate_db_entities::{
     self as entities, CertificateCredential, PasswordCredential, PublicKeyCredential, begin_write,
@@ -33,25 +34,6 @@ enum PasswordState {
     Unset,
     Set,
     MultipleSet,
-}
-
-#[derive(Object)]
-struct ExistingSsoCredential {
-    id: Uuid,
-    provider: Option<String>,
-    email: Option<String>,
-    subject: Option<String>,
-}
-
-impl From<entities::SsoCredential::Model> for ExistingSsoCredential {
-    fn from(credential: entities::SsoCredential::Model) -> Self {
-        Self {
-            id: credential.id,
-            provider: credential.provider,
-            email: credential.email,
-            subject: credential.subject,
-        }
-    }
 }
 
 #[derive(Object)]
@@ -284,7 +266,7 @@ impl Api {
             otp: otp_creds.into_iter().map(Into::into).collect(),
             public_keys: pk_creds.into_iter().map(Into::into).collect(),
             certificates: cert_creds.into_iter().map(Into::into).collect(),
-            sso: sso_creds.into_iter().map(Into::into).collect(),
+            sso: ExistingSsoCredential::load(db, sso_creds).await?,
             credential_policy: user_cfg.credential_policy.unwrap_or_default(),
             ldap_linked: user.ldap_server_id.is_some(),
             password_policy: parameters.password_policy(),

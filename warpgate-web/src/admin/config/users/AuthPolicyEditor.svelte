@@ -40,6 +40,7 @@
         { id: 'kubernetes', name: 'Kubernetes' },
         { id: 'vnc', name: 'VNC' },
         { id: 'rdp', name: 'RDP' },
+        { id: 'socks', name: 'SOCKS' },
     ]
 
     const possibleCredentialsByProtocol = $derived(
@@ -75,6 +76,7 @@
         ]),
         http: new Map(),
         mysql: new Map(),
+        socks: new Map(),
         ssh: new Map(),
         vnc: new Map([
             [
@@ -219,7 +221,7 @@
 
 <div class="list-group list-group-flush mb-3">
     {#each protocols as protocol (protocol.id)}
-        {@const tips = activeTipsFor(protocol)}
+        {const tips = $derived(activeTipsFor(protocol))}
         <div class="list-group-item">
             <div class="d-flex align-items-center">
                 <strong>{protocol.name}</strong>
@@ -231,7 +233,7 @@
                         class="mb-0 ms-auto"
                         label="Any credential"
                         checked={!value[protocol.id]}
-                        on:change={() => toggleAny(protocol)}
+                        onchange={() => toggleAny(protocol)}
                     />
                 {:else}
                     <span class="text-muted ms-auto">
@@ -242,20 +244,25 @@
             {#if value[protocol.id]}
                 <div class="d-flex flex-wrap gap-3 mt-2 mb-2">
                     {#each shownKinds(protocol) as { kind, label } (kind)}
-                        {@const enabled =
-                            value[protocol.id]?.includes(kind) ?? false}
-                        {@const mandatory =
+                        {const enabled = $derived(
+                            value[protocol.id]?.includes(kind) ?? false,
+                        )}
+                        {const mandatory = $derived(
                             requiresPassword(protocol.id) &&
-                            kind === CredentialKind.Password}
-                        {@const enforced =
-                            mfaEnforcedFactor(protocol.id) === kind}
-                        {@const missingCredential =
+                                kind === CredentialKind.Password,
+                        )}
+                        {const enforced = $derived(
+                            mfaEnforcedFactor(protocol.id) === kind,
+                        )}
+                        {const missingCredential = $derived(
                             enabled &&
-                            availableKinds &&
-                            !availableKinds.has(kind)}
-                        {@const unsupported =
+                                availableKinds &&
+                                !availableKinds.has(kind),
+                        )}
+                        {const unsupported = $derived(
                             (enabled || enforced) &&
-                            !possibleCredentials(protocol.id).has(kind)}
+                                !possibleCredentials(protocol.id).has(kind),
+                        )}
                         <div
                             class="d-flex align-items-center gap-2"
                             id={`policy-editor-${protocol.id}${kind}-wrap`}
@@ -267,7 +274,7 @@
                                 {label}
                                 checked={enabled || mandatory || enforced}
                                 disabled={mandatory || enforced}
-                                on:change={() => toggle(protocol.id, kind)}
+                                onchange={() => toggle(protocol.id, kind)}
                             />
                             {#if missingCredential || unsupported}
                                 <Fa icon={faWarning} class="text-warning" />

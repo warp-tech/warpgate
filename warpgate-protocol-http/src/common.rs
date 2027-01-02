@@ -431,12 +431,7 @@ pub async fn get_auth_state_for_request(
         return Ok(None);
     };
 
-    Ok(ctx
-        .services()
-        .auth_state_store
-        .lock()
-        .await
-        .get(&session_id))
+    Ok(ctx.services().auth_state_store.get(&session_id))
 }
 
 pub async fn session_id_for_request(

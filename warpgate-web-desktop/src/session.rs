@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use warpgate_common::{UserId, UserSessionId};
 use warpgate_core::recordings::DesktopRecorder;
-use warpgate_core::{DesktopEvent, DesktopInput, DesktopRect, Framebuffer, Rect};
+use warpgate_core::{DesktopEvent, DesktopInput, DesktopRect, Framebuffer};
 use warpgate_web_clients_common::{ManagedSession, Sheddable, WebSession};
 
 use crate::protocol::{ServerMessage, WsRect};
@@ -110,16 +110,7 @@ impl WebDesktopSession {
     pub async fn refinement(&self, rect: DesktopRect) -> Option<DesktopEvent> {
         let mut guard = self.framebuffer.lock().await;
         let (framebuffer, scratch) = &mut *guard;
-        let clipped = framebuffer.region_png(
-            Rect {
-                x: u32::from(rect.x),
-                y: u32::from(rect.y),
-                width: u32::from(rect.width),
-                height: u32::from(rect.height),
-            },
-            &mut scratch.rgba,
-            &mut scratch.png,
-        )?;
+        let clipped = framebuffer.region_png(rect.into(), &mut scratch.rgba, &mut scratch.png)?;
         Some(DesktopEvent::PngImage {
             rect: DesktopRect {
                 x: u16::try_from(clipped.x).ok()?,

@@ -19,6 +19,8 @@
         disabled?: boolean
         outline?: boolean
         type?: 'button' | 'submit' | 'reset'
+        // Runs the action even if the enclosing form is invalid
+        formnovalidate?: boolean
         class?: string
         size?: 'sm' | 'lg'
         id?: string
@@ -32,6 +34,7 @@
         disabled = false,
         outline = false,
         type = 'submit',
+        formnovalidate = false,
         class: cls = '',
         id = '',
         size,
@@ -50,7 +53,7 @@
         }
 
         const parentForm = button.closest<HTMLFormElement>('form')
-        if (parentForm) {
+        if (parentForm && !formnovalidate) {
             parentForm.classList.add('was-validated')
             if (!parentForm.checkValidity()) {
                 return
@@ -84,7 +87,7 @@
 </script>
 
 <Button
-    on:click={event => {
+    onclick={event => {
         if (!(st === State.Progress || st === State.ProgressWithSpinner)) {
             _click(event)
         }

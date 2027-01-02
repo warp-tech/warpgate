@@ -6,6 +6,104 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [[0.14.0](https://github.com/Devolutions/IronRDP/compare/ironrdp-connector-v0.13.0...ironrdp-connector-v0.14.0)] - 2026-12-18
+
+### <!-- 0 -->Security
+
+- [**breaking**] Support Standard RDP Security: `ClientConnector::with_rc4_encryption` opts in to RC4 for servers that require it, and the connector keeps the same cipher streams across licensing, activation, session traffic and reactivation ([#2105](https://github.com/Devolutions/IronRDP/issues/2105)) ([0b6e29b62a](https://github.com/Devolutions/IronRDP/commit/0b6e29b62ab7f2fdd06ca5bfcc0eb067a1a4b307))
+
+### <!-- 1 -->Features
+
+- [**breaking**] `Config` gains `dynamic_time_zone`; when it is set, the client announces Dynamic DST support and sends the key name if the server supports it ([#2716](https://github.com/Devolutions/IronRDP/issues/2716)) ([088d9747aa](https://github.com/Devolutions/IronRDP/commit/088d9747aa074eed9cd0c73d9c9e6c65ab4ee473))
+
+- [**breaking**] `Config` gains `redirect_multiple_audio_devices`, which sets `ClientInfoFlags::MULTIPLE_AUDIO_DEVICES` as Windows App does when it redirects audio endpoints ([#2856](https://github.com/Devolutions/IronRDP/issues/2856)) ([d14eb16788](https://github.com/Devolutions/IronRDP/commit/d14eb16788384a785c5c13ca8fd1834a4bd0693b))
+
+- Announce Server Status Info PDU support in the early capability flags, so a server can report progress while it prepares the session ([#2755](https://github.com/Devolutions/IronRDP/issues/2755)) ([e867607e1b](https://github.com/Devolutions/IronRDP/commit/e867607e1b3dccf36effb0dbe3f339390a8d50f5))
+
+- Advertise the SaveBitmap, polygon and ellipse orders, the `desktopSaveSize` they need and, when every configured codec allows it, Cache Bitmap Revision 3 ([#2757](https://github.com/Devolutions/IronRDP/issues/2757)) ([7304e2216d](https://github.com/Devolutions/IronRDP/commit/7304e2216dd216b5b50ed01237a214aabb7f6dcb))
+
+- Add `multitransport_request_data`, which keeps the multitransport request for the AVD Nano transport ([#2786](https://github.com/Devolutions/IronRDP/issues/2786)) ([87e3b738c4](https://github.com/Devolutions/IronRDP/commit/87e3b738c48ab6e37fbe1a773ca045cd50b66470))
+
+- Connect as the expert to Windows Remote Assistance invitations ([#2756](https://github.com/Devolutions/IronRDP/issues/2756)) ([a316635b78](https://github.com/Devolutions/IronRDP/commit/a316635b78bc37b92fe0e9ddfab9e6310d71b068))
+
+- Answer web sign-in redirection on its newer channel name ([#2792](https://github.com/Devolutions/IronRDP/issues/2792)) ([af34c45c0f](https://github.com/Devolutions/IronRDP/commit/af34c45c0ffe05185dc8f88de30cec4ced356f0d))
+
+### <!-- 4 -->Bug Fixes
+
+- Read the server redirection strings of `ironrdp-pdu` 0.12, which keeps them as UTF-16 ([#2821](https://github.com/Devolutions/IronRDP/issues/2821)) ([50d8b04758](https://github.com/Devolutions/IronRDP/commit/50d8b047583ae66841e104e42e1395b1ab0c40d6))
+
+### <!-- 7 -->Build
+
+- [**breaking**] Update `ironrdp-dvc` public dependency to 0.11
+
+- Update `ironrdp-rdpear` dependency to 0.2
+
+- [**breaking**] Update `ironrdp-svc` public dependency to 0.11
+
+- [**breaking**] Update `ironrdp-pdu` public dependency to 0.12
+
+
+
+## [[0.13.0](https://github.com/Devolutions/IronRDP/compare/ironrdp-connector-v0.12.0...ironrdp-connector-v0.13.0)] - 2026-12-11
+
+### <!-- 0 -->Security
+
+- The connector rejects a server desktop size with a zero dimension or a dimension above 32766 during the capabilities exchange, so a server can no longer make the client allocate an oversized framebuffer ([#2084](https://github.com/Devolutions/IronRDP/issues/2084)) ([9409486b6f](https://github.com/Devolutions/IronRDP/commit/9409486b6fbec130b7f90fa907d0ec64c1aa873f))
+
+- `Credentials` and `SmartCardIdentity` no longer print passwords, smart card PINs, certificates or private keys in their `Debug` output ([#2266](https://github.com/Devolutions/IronRDP/issues/2266)) ([fedaf9474b](https://github.com/Devolutions/IronRDP/commit/fedaf9474b2d91f7ba37655899111e9eb501d91b))
+
+- Licensing PDUs the connector logs no longer print secrets such as the premaster secret, license keys and randoms, only their length; the Server License Request, the client's reply to it and a licensing error message are now logged at the debug level, like the rest of the exchange ([#2344](https://github.com/Devolutions/IronRDP/issues/2344)) ([5c4dcfa7b1](https://github.com/Devolutions/IronRDP/commit/5c4dcfa7b1160a64ec0578f71c947b3bce5982ef))
+
+### <!-- 1 -->Features
+
+- [**breaking**] `CredsspSequence::init` and `init_for_connector` take a `CredsspAuth` (`Ntlm`, `Negotiate(Option<KerberosConfig>)` or `Kerberos(Option<KerberosConfig>)`) instead of an `Option<KerberosConfig>`, so a caller can require Kerberos without NTLM fallback ([#2488](https://github.com/Devolutions/IronRDP/issues/2488)) ([a0ad31cb86](https://github.com/Devolutions/IronRDP/commit/a0ad31cb864a25ec077034db2d4ced19575d5c20))
+
+- [**breaking**] Add `KdcResolution` (`IAKerb` or `KdcUrl`), which replaces `KerberosConfig::kdc_proxy_url` with `KerberosConfig::kdc_resolution`; `KerberosConfig::new` is renamed `new_with_kdc_url`, and `new_with_iakerb` resolves the KDC through an IAKERB proxy ([#1987](https://github.com/Devolutions/IronRDP/issues/1987)) ([d23348621a](https://github.com/Devolutions/IronRDP/commit/d23348621a05ee4fcc82de9bffd8806df0e3d789))
+
+- [**breaking**] Add `Config::rdp_version` to choose the RDP version announced in the Client Core Data; relative mouse input still raises it to at least RDP 10.12 ([#2115](https://github.com/Devolutions/IronRDP/issues/2115)) ([ab029ff7d1](https://github.com/Devolutions/IronRDP/commit/ab029ff7d1c3597c52c3fac743a30b9fa0f712fa))
+
+- [**breaking**] Add the `LicenseRng` trait, the public `LicenseExchangeSequence::rng` field and `ClientConnector::with_license_rng` to supply the randomness used for the client random and the premaster secret; the default stays `rand::rng()` ([#2368](https://github.com/Devolutions/IronRDP/issues/2368)) ([4bbeaaf67f](https://github.com/Devolutions/IronRDP/commit/4bbeaaf67fe7f8a9d7b3b1617bec24bb37bcdea0))
+
+- [**breaking**] Add `ClientConnector::server_rdp_version` and `ConnectionResult::server_rdp_version`, the RDP version the server announced in its Server Core Data ([#2434](https://github.com/Devolutions/IronRDP/issues/2434)) ([50200fd7ee](https://github.com/Devolutions/IronRDP/commit/50200fd7ee55c1dc1282cc8ebfdbe0687f73ec84))
+
+- [**breaking**] Add `NetworkCharacteristics` and `ConnectionResult::network_characteristics`, the network characteristics the server reported during connect-time auto-detection; a result that omits the base RTT or the bandwidth keeps the value reported before ([#2437](https://github.com/Devolutions/IronRDP/issues/2437)) ([555f872f0f](https://github.com/Devolutions/IronRDP/commit/555f872f0ff4413c64f4b03bf7c3f4d333e20461)) ([#2447](https://github.com/Devolutions/IronRDP/issues/2447)) ([c759493afa](https://github.com/Devolutions/IronRDP/commit/c759493afaee87659baa5b8d9010c2545d4845b3))
+
+- [**breaking**] Add `AudioPlaybackMode` (`Client`, `Server` or `Disabled`, as the `audiomode` .rdp setting) and `Config::audio_playback_mode`, which takes precedence over `enable_audio_playback` and can ask the server to play audio itself; `Config::audio_playback_mode()` returns the effective mode ([#2527](https://github.com/Devolutions/IronRDP/issues/2527)) ([5eb8c371ba](https://github.com/Devolutions/IronRDP/commit/5eb8c371baf0cd5db9943c1109efa703c6aacce4))
+
+- [**breaking**] Add `ConnectionResult::rail_support_level`, the RemoteApp support levels both the client and the server advertise, which tells whether RemoteApp language and IME synchronization may be used ([#2574](https://github.com/Devolutions/IronRDP/issues/2574)) ([1e2c37e652](https://github.com/Devolutions/IronRDP/commit/1e2c37e652ac1bdebcf7522fe31eaad7938e06b7))
+
+- [**breaking**] `SmartCardIdentity::private_key` is replaced by `key: SmartCardKey`, so smart-card sign-in can use a physical card through an `sspi::SmartCardType` backend as well as an emulated card's key. `ConnectionResult::selected_protocol`, `ConnectionResult::kerberos_authenticated`, `CredsspSequence::kerberos_authenticated` and `ClientConnector::mark_credssp_as_done_with_kerberos` report the negotiated security protocol and whether CredSSP authenticated with Kerberos ([#2618](https://github.com/Devolutions/IronRDP/issues/2618)) ([58288e1d8b](https://github.com/Devolutions/IronRDP/commit/58288e1d8be7ebfa78c5b4050c6d9cd7102df3a3))
+
+- [**breaking**] Add `BitmapConfig::drawing_orders`, which advertises the MS-RDPEGDI drawing orders the session can render together with the matching bitmap, glyph, brush and offscreen caches, and `ConnectionResult::drawing_orders_color_depth` to hand to the session; it is off by default ([#2697](https://github.com/Devolutions/IronRDP/issues/2697)) ([06cbafbc45](https://github.com/Devolutions/IronRDP/commit/06cbafbc45684bf7fb8d5b0aaee120a2905678e7))
+
+- Add the `remote-guard` feature with `ClientConnector::with_remote_guard`, `with_remote_guard_ntlm` and `with_remote_guard_ntlm_only`, which run Remote Credential Guard over the MS-RDPEAR dynamic channel instead of delegating credentials through CredSSP ([#2256](https://github.com/Devolutions/IronRDP/issues/2256)) ([376eb8f566](https://github.com/Devolutions/IronRDP/commit/376eb8f56634e5c92d7137886e62ddeb6bbb280f))
+
+- Make the `entra` module public (`server_nonce`, `authentication_result`, `write_assertion` and `ENTRA_JSON_HINT`) so the RDS AAD exchange can be reused outside the connection sequence ([#2292](https://github.com/Devolutions/IronRDP/issues/2292)) ([24ecb8ee30](https://github.com/Devolutions/IronRDP/commit/24ecb8ee30933cd1b7292c4068ec5f2cb2b6c5c6))
+
+- Add `ClientConnector::with_rdstls_redirection` to follow a server redirection whose password is encrypted for the target server by authenticating through RDSTLS; a refused authentication is reported as `ConnectorErrorKind::Rdstls` ([#2498](https://github.com/Devolutions/IronRDP/issues/2498)) ([90d07834c6](https://github.com/Devolutions/IronRDP/commit/90d07834c674981cb35b50ad3e8634cf978825cb))
+
+- Add `ClientConnector::with_restricted_admin` for Restricted Admin Mode: the connection fails unless the server confirms support, CredSSP delegates no credentials and the Client Info PDU carries no password ([#2594](https://github.com/Devolutions/IronRDP/issues/2594)) ([3b38869f57](https://github.com/Devolutions/IronRDP/commit/3b38869f57eea47266fad71dd3343729b62a347a))
+
+### <!-- 2 -->Improvements
+
+- Deprecate `Config::enable_audio_playback` in favor of `Config::audio_playback_mode` ([#2533](https://github.com/Devolutions/IronRDP/issues/2533)) ([6f4229f5f7](https://github.com/Devolutions/IronRDP/commit/6f4229f5f7a790cd2fd1a9d390757b8fba701b20))
+
+### <!-- 4 -->Bug Fixes
+
+- The connector answers Auto-Detect Requests that arrive after the connect-time auto-detection phase, for example during licensing, instead of failing the connection; Windows Server 2022 hosts with RDS licensing send them ([#2128](https://github.com/Devolutions/IronRDP/issues/2128)) ([905c28b3a4](https://github.com/Devolutions/IronRDP/commit/905c28b3a4e67b15fac274c5d808ef3cef0eb813))
+
+- The Client Core Data carries `Config::keyboard_layout` instead of always 0 ([#2424](https://github.com/Devolutions/IronRDP/issues/2424)) ([24abb00fbb](https://github.com/Devolutions/IronRDP/commit/24abb00fbb8406ad838e0d96a818dd45b40d6b07))
+
+- Set `LONG_CREDENTIALS_SUPPORTED` in the General Capability Set; Windows Server 2012 sends no graphics updates to a client without it ([#2529](https://github.com/Devolutions/IronRDP/issues/2529)) ([be86727bce](https://github.com/Devolutions/IronRDP/commit/be86727bcecd64b3cb79290f7c23307f927ecc10))
+
+- Set `INFO_HIDEF_RAIL_SUPPORTED` in the Client Info PDU in RemoteApp mode when `Config::support_dyn_vc_gfx_protocol` is set; FreeRDP-based servers such as WSLg refuse RemoteApp without it ([#2572](https://github.com/Devolutions/IronRDP/issues/2572)) ([ec369d1d44](https://github.com/Devolutions/IronRDP/commit/ec369d1d44e4345cbc1df4ae63b9a2c5b54e167a))
+
+### <!-- 7 -->Build
+
+- [**breaking**] Update `sspi` public dependency to 0.24 and `picky` to 7.0.0-rc.31 ([#2699](https://github.com/Devolutions/IronRDP/issues/2699)) ([64e7e5af29](https://github.com/Devolutions/IronRDP/commit/64e7e5af293e117e352512a9243f2941d90226b9))
+
+
+
 ## [[0.12.0](https://github.com/Devolutions/IronRDP/compare/ironrdp-connector-v0.11.0...ironrdp-connector-v0.12.0)] - 2026-10-27
 
 ### <!-- 0 -->Security

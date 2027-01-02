@@ -118,6 +118,12 @@ mod m00110_ssh_post_quantum_client_key;
 mod m00111_post_quantum_services;
 mod m00112_ssh_timeouts;
 mod m00113_user_role_sso_groups;
+mod m00114_sso_providers;
+mod m00115_sso_providers_permission;
+mod m00116_sso_subject_binding;
+mod m00117_desktop_password_prompt;
+mod m00118_desktop_recording_frame_rate;
+mod m00119_secret_backend_allowed_tags;
 
 pub(crate) mod helpers;
 
@@ -240,6 +246,12 @@ impl MigratorTrait for Migrator {
             Box::new(m00111_post_quantum_services::Migration),
             Box::new(m00112_ssh_timeouts::Migration),
             Box::new(m00113_user_role_sso_groups::Migration),
+            Box::new(m00114_sso_providers::Migration),
+            Box::new(m00115_sso_providers_permission::Migration),
+            Box::new(m00116_sso_subject_binding::Migration),
+            Box::new(m00117_desktop_password_prompt::Migration),
+            Box::new(m00118_desktop_recording_frame_rate::Migration),
+            Box::new(m00119_secret_backend_allowed_tags::Migration),
         ]
     }
 }

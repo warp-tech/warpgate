@@ -155,6 +155,24 @@ export const protocolInfo: Partial<Record<TargetKind, string>> = {
 * Ticket
 `,
 
+    [TargetKind.Tcp]: `
+## Warpgate ↔ target
+
+* A plain TCP connection to the specified host and port.
+* Every connection is recorded as a packet capture.
+
+## Warpgate ↔ client
+
+* SSH: accepts port forwards only and forwards them to the target.
+* SOCKS5: all connections are forwarded to the target.
+* SOCKS is not encrypted and is off by default.
+
+## Supported Warpgate credentials
+
+* SSH: everything an SSH target supports
+* SOCKS: password or ticket
+`,
+
     [TargetKind.Vnc]: `
 ## Warpgate ↔ target
 

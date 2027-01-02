@@ -20,7 +20,7 @@ use warpgate_common::{
 use warpgate_db_entities::{SessionApprovalRequest, TargetSession, UserSession};
 
 use crate::rate_limiting::{RateLimiterRegistry, RateLimiterStackHandle};
-use crate::{CachedParameter, SessionHandle, WarpgateServerHandle};
+use crate::{AuthStateStore, CachedParameter, SessionHandle, WarpgateServerHandle};
 
 pub struct State {
     pub user_sessions: HashMap<UserSessionId, Arc<Mutex<UserSessionState>>>,
@@ -29,6 +29,7 @@ pub struct State {
     rate_limiter_registry: Arc<Mutex<RateLimiterRegistry>>,
     change_sender: broadcast::Sender<()>,
     post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
+    auth_states: Arc<AuthStateStore>,
 }
 
 impl State {
@@ -37,6 +38,7 @@ impl State {
         rate_limiter_registry: &Arc<Mutex<RateLimiterRegistry>>,
         node_id: NodeId,
         post_quantum_policy: Arc<CachedParameter<PostQuantumPolicy>>,
+        auth_states: &Arc<AuthStateStore>,
     ) -> Arc<Mutex<Self>> {
         let sender = broadcast::channel(2).0;
         Arc::new(Mutex::new(Self {
@@ -46,6 +48,7 @@ impl State {
             rate_limiter_registry: rate_limiter_registry.clone(),
             change_sender: sender,
             post_quantum_policy,
+            auth_states: auth_states.clone(),
         }))
     }
 
@@ -94,6 +97,7 @@ impl State {
             state,
             self_.change_sender.clone(),
             pre_auth,
+            node_owned,
         )));
 
         {
@@ -167,6 +171,7 @@ impl State {
             state,
             self_.change_sender.clone(),
             None,
+            false,
         )));
         self_.install_user_session(this, id, state, protocol, false)
     }
@@ -222,6 +227,7 @@ impl State {
     /// part of the attempt and are discarded with it.
     pub async fn discard_session(&mut self, id: UserSessionId) {
         self.user_sessions.remove(&id);
+        self.auth_states.remove(&id);
 
         if let Err(error) = TargetSession::Entity::delete_many()
             .filter(TargetSession::Column::UserSessionId.eq(id))
@@ -265,6 +271,7 @@ impl State {
         // handle dropped just before this call detaches the entry without
         // ending anything, and ending the row is the whole point of the call.
         self.user_sessions.remove(&id);
+        self.auth_states.remove(&id);
 
         if let Err(error) =
             crate::user_sessions::mark_ended_including_target_sessions(&self.db, id).await
@@ -309,6 +316,8 @@ pub struct UserSessionState {
     /// The connection's unauthenticated phase. `None` for sessions that are not
     /// a single connection
     pre_auth: Option<PreAuth>,
+    /// The session's row has this node as its `node_id`
+    node_owned: bool,
 }
 
 // not Condition because it matches both against DB and active session list
@@ -357,6 +366,7 @@ impl UserSessionState {
         init: UserSessionStateInit,
         change_sender: broadcast::Sender<()>,
         pre_auth: Option<PreAuth>,
+        node_owned: bool,
     ) -> Self {
         Self {
             remote_address: init.remote_address,
@@ -366,11 +376,16 @@ impl UserSessionState {
             change_sender,
             rate_limiter_handles: vec![],
             pre_auth,
+            node_owned,
         }
     }
 
     pub(crate) const fn pre_auth(&self) -> Option<&PreAuth> {
         self.pre_auth.as_ref()
+    }
+
+    pub(crate) const fn node_owned(&self) -> bool {
+        self.node_owned
     }
 
     pub fn emit_change(&self) {
@@ -450,6 +465,10 @@ mod tests {
         ))
     }
 
+    fn auth_states() -> Arc<AuthStateStore> {
+        Arc::new(AuthStateStore::without_request_recording())
+    }
+
     fn test_state(db: &DatabaseConnection) -> Arc<Mutex<State>> {
         let rate_limiters = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
         State::new(
@@ -457,6 +476,7 @@ mod tests {
             &rate_limiters,
             NodeId(Uuid::new_v4()),
             stored_policy(db),
+            &auth_states(),
         )
     }
 
@@ -1026,12 +1046,14 @@ mod tests {
             &rate_limiters,
             NodeId(Uuid::new_v4()),
             stored_policy(&db),
+            &auth_states(),
         );
         let second_state = State::new(
             &db,
             &rate_limiters,
             NodeId(Uuid::new_v4()),
             stored_policy(&db),
+            &auth_states(),
         );
         let first_parent = State::register_nonlocal_user_session(
             &first_state,
@@ -1117,7 +1139,13 @@ mod tests {
         let db = test_db().await;
         let rate_limiters = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
         let node_id = NodeId(Uuid::new_v4());
-        let state = State::new(&db, &rate_limiters, node_id, stored_policy(&db));
+        let state = State::new(
+            &db,
+            &rate_limiters,
+            node_id,
+            stored_policy(&db),
+            &auth_states(),
+        );
 
         let init = || UserSessionStateInit {
             remote_address: None,

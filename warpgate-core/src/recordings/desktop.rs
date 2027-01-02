@@ -1,29 +1,27 @@
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
-use tracing::error;
+use tracing::{Instrument, error};
 use warpgate_db_entities::Parameters;
 use warpgate_db_entities::Recording::RecordingKind;
 
 use super::{Error, Recorder, Result};
-use crate::protocols::framebuffer::{
-    Framebuffer, Rect, decode_jpeg_rgb, decode_png_rgba, encode_png_rgba,
-};
+use crate::protocols::framebuffer::{Framebuffer, Rect, encode_png_rgba};
 use crate::recordings::RecordingWriterOpener;
 use crate::recordings::writer::NDJsonRecordingWriter;
-use crate::{DesktopEvent, DesktopInput, DesktopRect, LogonState};
+use crate::{DesktopEvent, DesktopInput, DesktopRect, LogonState, WheelNotches};
 
 const MAX_GOP_BYTES: usize = 2_000_000;
 const MAX_GOP_SECONDS: f32 = 10.0;
 const PNG_OFFLOAD_ENCODING_ABOVE_SIZE: usize = 64 * 1024;
-/// Minimum wall-clock gap between PNG-encoded delta frames. A busy target (e.g. a window
-/// drag) emits hundreds of tiny rects per second; without a cap the recorder PNG-encodes
-/// every one and pins a core. We instead composite them into the framebuffer and encode the
-/// coalesced dirty region at most this often — a recording only needs a handful of fps.
-const MIN_RECORD_FRAME_INTERVAL: f32 = 1.0 / 30.0;
+/// Extra pixels that are cheaper to encode than a separate PNG
+const MERGE_SLACK: u64 = 64 * 64;
+/// Bounds the cost of a target that floods tiny updates
+const MAX_PENDING: usize = 1024;
 
 /// A rectangle as serialised in the recording stream. Matches the shape of the
 /// `rect` field in the web-desktop WebSocket `ServerMessage`, so the browser can
@@ -43,6 +41,19 @@ impl From<DesktopRect> for RecordingRect {
             y: r.y,
             width: r.width,
             height: r.height,
+        }
+    }
+}
+
+impl From<Rect> for RecordingRect {
+    /// The rect must be converted from a `DesktopRect` or clipped to a framebuffer. Larger
+    /// sides are truncated
+    fn from(r: Rect) -> Self {
+        Self {
+            x: r.x as u16,
+            y: r.y as u16,
+            width: r.width as u16,
+            height: r.height as u16,
         }
     }
 }
@@ -121,7 +132,8 @@ pub enum DesktopRecordingItem {
         extended: bool,
         down: bool,
     },
-    /// A viewer mouse-wheel scroll (client -> server), captured for audit.
+    /// A viewer mouse-wheel scroll (client -> server), captured for audit. `delta` is in
+    /// whole notches. Positive is up or right
     WheelInput {
         time: f32,
         x: u16,
@@ -157,42 +169,218 @@ enum IndexEntry {
     End { time: f32 },
 }
 
-/// Mutable recorder state, guarded by one mutex so event/input writes stay ordered and byte
-/// offsets always match the file.
-#[derive(Default)]
+/// An update waiting for the next frame
+struct Pending {
+    rect: Rect,
+    pixels: Pixels,
+}
+
+enum Pixels {
+    /// Encoded from the framebuffer when written
+    Raw,
+    /// Written unchanged. A re-encoded JPEG loses quality, or is larger as PNG
+    Jpeg(Bytes),
+    Png(Bytes),
+}
+
+/// Recorder state and its output files, guarded by one mutex so event, input and timer
+/// writes stay ordered and byte offsets always match the file.
+///
+/// Pixel updates are composited into `fb` right away but held for up to one
+/// `frame_interval` before they are written. A window drag emits hundreds of tiny rects
+/// per second, and encoding each one would pin a core
 struct RecorderState {
+    data_writer: NDJsonRecordingWriter,
+    index_writer: NDJsonRecordingWriter,
+    started_at: Instant,
+    frame_interval: Duration,
     fb: Framebuffer,
     /// Current `data.ndjson` byte offset (== bytes written so far).
     offset: usize,
     bytes_since_keyframe: usize,
     last_keyframe_time: f32,
     duration: f32,
-    /// Union of framebuffer pixels blitted but not yet PNG-encoded — deferred by
-    /// `MIN_RECORD_FRAME_INTERVAL` and flushed as one rect.
-    dirty: Option<Rect>,
-    /// Time of the last encoded delta frame; gates the frame-rate cap.
-    last_frame_time: f32,
+    /// Oldest first
+    pending: Vec<Pending>,
+    flush_scheduled: bool,
+    wheel: WheelNotches,
     // reusable scratch buffers (cleared + refilled, never reallocated per frame)
     rgba_scratch: Vec<u8>,
     png_out: Vec<u8>,
 }
 
 impl RecorderState {
-    /// Grow the pending dirty region to include `rect` (framebuffer coords).
-    fn mark_dirty(&mut self, rect: Rect) {
-        self.dirty = Some(match self.dirty {
-            Some(existing) => existing.union(rect),
-            None => rect,
+    fn new(
+        data_writer: NDJsonRecordingWriter,
+        index_writer: NDJsonRecordingWriter,
+        frame_interval: Duration,
+    ) -> Self {
+        Self {
+            data_writer,
+            index_writer,
+            started_at: Instant::now(),
+            frame_interval,
+            fb: Framebuffer::default(),
+            offset: 0,
+            bytes_since_keyframe: 0,
+            last_keyframe_time: 0.0,
+            duration: 0.0,
+            pending: Vec::new(),
+            flush_scheduled: false,
+            wheel: WheelNotches::default(),
+            rgba_scratch: Vec::new(),
+            png_out: Vec::new(),
+        }
+    }
+
+    /// The timestamp for an item about to be written. Taking it under the lock keeps
+    /// timestamps in file order
+    fn tick(&mut self) -> f32 {
+        self.duration = self.started_at.elapsed().as_secs_f32();
+        self.duration
+    }
+
+    fn add_pending(&mut self, rect: Rect, pixels: Pixels) {
+        self.pending.retain(|p| rect.union(p.rect) != rect);
+        if let (Pixels::Raw, Some(last)) = (&pixels, self.pending.last_mut())
+            && matches!(last.pixels, Pixels::Raw)
+        {
+            let union = rect.union(last.rect);
+            if union.area() <= rect.area() + last.rect.area() + MERGE_SLACK {
+                last.rect = union;
+                return;
+            }
+        }
+        self.pending.push(Pending { rect, pixels });
+    }
+
+    fn too_much_pending(&self) -> bool {
+        let bytes = self.pending.iter().map(|p| match &p.pixels {
+            Pixels::Raw => 0,
+            Pixels::Jpeg(data) | Pixels::Png(data) => data.len(),
         });
+        self.pending.len() > MAX_PENDING || bytes.sum::<usize>() > MAX_GOP_BYTES
+    }
+
+    async fn write_index_item(&self, item: &IndexEntry) -> Result<()> {
+        self.index_writer.write_json_line(item).await?;
+        Ok(())
+    }
+
+    async fn write_data_item(&mut self, item: &DesktopRecordingItem) -> Result<()> {
+        let len = self.data_writer.write_json_line(item).await?;
+        self.offset += len;
+        self.bytes_since_keyframe += len;
+        Ok(())
+    }
+
+    /// PNG-encode the RGBA already in `rgba_scratch` (a delta rect or the full framebuffer),
+    /// recycling `png_out`. Heavy encodes go to a blocking worker.
+    async fn png_encode_scratch_rgba_buffer(&mut self, w: u32, h: u32) -> Result<Bytes> {
+        let rgba = std::mem::take(&mut self.rgba_scratch);
+        let out = std::mem::take(&mut self.png_out);
+        let (rgba, out, result) = png_encode(w, h, rgba, out).await;
+        self.rgba_scratch = rgba;
+        let png = Bytes::copy_from_slice(&out);
+        self.png_out = out;
+        result?;
+        Ok(png)
+    }
+
+    /// Write everything pending as one frame
+    async fn flush_pending(&mut self, time: f32) -> Result<()> {
+        for Pending { mut rect, pixels } in std::mem::take(&mut self.pending) {
+            let data = match pixels {
+                Pixels::Jpeg(data) => {
+                    let rect = rect.into();
+                    self.write_data_item(&DesktopRecordingItem::JpegImage { time, rect, data })
+                        .await?;
+                    continue;
+                }
+                Pixels::Png(data) => data,
+                Pixels::Raw => {
+                    let Some(clipped) = self.fb.copy_region_rgba(rect, &mut self.rgba_scratch)
+                    else {
+                        continue;
+                    };
+                    rect = clipped;
+                    self.png_encode_scratch_rgba_buffer(rect.width, rect.height)
+                        .await?
+                }
+            };
+            self.write_data_item(&DesktopRecordingItem::PngImage {
+                time,
+                rect: rect.into(),
+                keyframe: false,
+                data,
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Inject a full-frame keyframe between packets when enough has changed, and flush the
+    /// index (keyframes are its only seek anchors, so flushing here bounds crash tail-loss).
+    async fn maybe_keyframe(&mut self, time: f32) -> Result<()> {
+        if self.fb.is_empty() {
+            return Ok(());
+        }
+
+        let due = self.bytes_since_keyframe >= MAX_GOP_BYTES
+            || (time - self.last_keyframe_time) >= MAX_GOP_SECONDS;
+        if !due {
+            return Ok(());
+        }
+
+        let (width, height) = self.fb.size();
+        self.rgba_scratch.clear();
+        self.rgba_scratch.extend_from_slice(self.fb.rgba());
+        let data = self.png_encode_scratch_rgba_buffer(width, height).await?;
+
+        // Index the checkpoint at the offset where this keyframe line will start.
+        let offset = self.offset;
+        self.write_data_item(&DesktopRecordingItem::PngImage {
+            time,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            }
+            .into(),
+            keyframe: true,
+            data,
+        })
+        .await?;
+        self.bytes_since_keyframe = 0;
+        self.last_keyframe_time = time;
+        // The keyframe already contains everything pending
+        self.pending.clear();
+        self.write_index_item(&IndexEntry::Keyframe { time, offset })
+            .await
     }
 }
 
-/// Copy the pending dirty region out of the framebuffer into `out` (RGBA), clearing `dirty`.
-/// Returns the clipped rect, or `None` if nothing is pending. Shared by the live
-/// frame-rate-capped flush and the finalize (drop) flush.
-fn take_dirty_region(st: &mut RecorderState, out: &mut Vec<u8>) -> Option<Rect> {
-    let rect = st.dirty.take()?;
-    st.fb.copy_region_rgba(rect, out)
+async fn png_encode(
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+    mut out: Vec<u8>,
+) -> (Vec<u8>, Vec<u8>, Result<()>) {
+    if rgba.len() >= PNG_OFFLOAD_ENCODING_ABOVE_SIZE {
+        match tokio::task::spawn_blocking(move || {
+            let r = encode_png_rgba(w, h, &rgba, &mut out).map_err(Error::PngEncode);
+            (rgba, out, r)
+        })
+        .await
+        {
+            Ok(t) => t,
+            Err(e) => (Vec::new(), Vec::new(), Err(Error::Codec(e.to_string()))),
+        }
+    } else {
+        let r = encode_png_rgba(w, h, &rgba, &mut out).map_err(Error::PngEncode);
+        (rgba, out, r)
+    }
 }
 
 /// Keys and pasted text are what a viewer enters a password with, so neither is kept while
@@ -207,9 +395,6 @@ const fn records_input(input: &DesktopInput, record_keyboard: bool, at_logon_scr
 }
 
 pub struct DesktopRecorder {
-    data_writer: Arc<NDJsonRecordingWriter>,
-    index_writer: Arc<NDJsonRecordingWriter>,
-    started_at: Instant,
     state: Arc<Mutex<RecorderState>>,
 
     // we do not record keyboard/clipboard inputs at windows logon screen
@@ -230,206 +415,94 @@ impl DesktopRecorder {
         records_input(input, self.record_keyboard, at_logon_screen)
     }
 
-    fn get_time(&self) -> f32 {
-        self.started_at.elapsed().as_secs_f32()
-    }
-
-    async fn write_index_item(&self, item: &IndexEntry) -> Result<()> {
-        self.index_writer.write_json_line(item).await?;
-        Ok(())
-    }
-
-    /// Serialize + write one line, tracking the byte offset atomically (under the state
-    /// lock held by the caller) so offsets stay aligned with the file even across the two
-    /// writer tasks (events + input).
-    async fn write_data_item(
+    /// Hold an update already composited into the framebuffer until the next frame
+    async fn record_pixels(
         &self,
         st: &mut RecorderState,
-        item: &DesktopRecordingItem,
+        time: f32,
+        rect: DesktopRect,
+        pixels: Pixels,
     ) -> Result<()> {
-        let len = self.data_writer.write_json_line(item).await?;
-        st.offset += len;
-        st.bytes_since_keyframe += len;
-        Ok(())
-    }
-
-    /// PNG-encode the RGBA already in `st.rgba_scratch` (a delta rect) or the full framebuffer,
-    /// recycling `st.png_out`. Heavy encodes go to a blocking worker.
-    async fn png_encode_scratch_rgba_buffer(
-        &self,
-        st: &mut RecorderState,
-        w: u32,
-        h: u32,
-    ) -> Result<Bytes> {
-        let rgba = std::mem::take(&mut st.rgba_scratch);
-        let out = std::mem::take(&mut st.png_out);
-        let (rgba, out, result) = Self::png_encode(w, h, rgba, out).await;
-        st.rgba_scratch = rgba;
-        let png = Bytes::copy_from_slice(&out);
-        st.png_out = out;
-        result?;
-        Ok(png)
-    }
-
-    async fn png_encode(
-        w: u32,
-        h: u32,
-        rgba: Vec<u8>,
-        mut out: Vec<u8>,
-    ) -> (Vec<u8>, Vec<u8>, Result<()>) {
-        if rgba.len() >= PNG_OFFLOAD_ENCODING_ABOVE_SIZE {
-            match tokio::task::spawn_blocking(move || {
-                let r = encode_png_rgba(w, h, &rgba, &mut out).map_err(Error::PngEncode);
-                (rgba, out, r)
-            })
-            .await
-            {
-                Ok(t) => t,
-                Err(e) => (Vec::new(), Vec::new(), Err(Error::Codec(e.to_string()))),
-            }
-        } else {
-            let r = encode_png_rgba(w, h, &rgba, &mut out).map_err(Error::PngEncode);
-            (rgba, out, r)
+        st.add_pending(rect.into(), pixels);
+        if st.too_much_pending() {
+            return st.flush_pending(time).await;
         }
-    }
-
-    /// Encode the coalesced dirty region (deferred by the frame-rate cap) as one PNG delta
-    /// and write it. No-op when nothing is pending.
-    async fn flush_delta(&self, st: &mut RecorderState, time: f32) -> Result<()> {
-        let mut rgba = std::mem::take(&mut st.rgba_scratch);
-        let region = take_dirty_region(st, &mut rgba);
-        st.rgba_scratch = rgba;
-        let Some(r) = region else {
+        if std::mem::replace(&mut st.flush_scheduled, true) {
             return Ok(());
-        };
-        let png = self
-            .png_encode_scratch_rgba_buffer(st, r.width, r.height)
-            .await?;
-        let item = DesktopRecordingItem::PngImage {
-            time,
-            rect: RecordingRect {
-                x: r.x as u16,
-                y: r.y as u16,
-                width: r.width as u16,
-                height: r.height as u16,
-            },
-            keyframe: false,
-            data: png,
-        };
-        self.write_data_item(st, &item).await?;
-        st.last_frame_time = time;
+        }
+        let interval = st.frame_interval;
+        // A sleeping timer must not delay the end of the recording. `Drop` writes what is
+        // left
+        let state = Arc::downgrade(&self.state);
+        tokio::spawn(
+            async move {
+                tokio::time::sleep(interval).await;
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                let mut st = state.lock().await;
+                st.flush_scheduled = false;
+                let time = st.tick();
+                if let Err(error) = st.flush_pending(time).await {
+                    error!(%error, "Failed to record a desktop frame");
+                }
+            }
+            .in_current_span(),
+        );
         Ok(())
     }
 
-    /// Record a renderable desktop event, compositing it into the framebuffer and
-    /// (re-)compressing pixel rects to PNG. Non-visual events are ignored.
+    /// Record a renderable desktop event. Non-visual events are ignored
     pub async fn write_event(&self, event: &DesktopEvent) -> Result<()> {
-        let time = self.get_time();
         let mut st = self.state.lock().await;
-        st.duration = st.duration.max(time);
+        let time = st.tick();
 
         match event {
             DesktopEvent::Resize { width, height } => {
-                // Flush pending pixels first: they belong to the old size / earlier in the stream.
-                self.flush_delta(&mut st, time).await?;
-                st.fb.resize(u32::from(*width), u32::from(*height));
-                let item = DesktopRecordingItem::Resize {
+                // Pending pixels belong to the old size
+                st.flush_pending(time).await?;
+                st.fb.apply(event);
+                st.write_data_item(&DesktopRecordingItem::Resize {
                     time,
                     width: *width,
                     height: *height,
-                };
-                self.write_data_item(&mut st, &item).await?;
-                self.write_index_item(&IndexEntry::Resize {
+                })
+                .await?;
+                st.write_index_item(&IndexEntry::Resize {
                     time,
                     width: *width,
                     height: *height,
                 })
                 .await?;
             }
-            DesktopEvent::RawImage { rect, data } => {
-                let rect: RecordingRect = (*rect).into();
-                st.fb.blit_bgra(
-                    u32::from(rect.x),
-                    u32::from(rect.y),
-                    u32::from(rect.width),
-                    u32::from(rect.height),
-                    data,
-                );
-                // Coalesce into the dirty region; encode at most once per frame interval.
-                st.mark_dirty(Rect {
-                    x: u32::from(rect.x),
-                    y: u32::from(rect.y),
-                    width: u32::from(rect.width),
-                    height: u32::from(rect.height),
-                });
-                if time - st.last_frame_time >= MIN_RECORD_FRAME_INTERVAL {
-                    self.flush_delta(&mut st, time).await?;
-                }
+            DesktopEvent::RawImage { rect, .. } => {
+                st.fb.apply(event);
+                self.record_pixels(&mut st, time, *rect, Pixels::Raw)
+                    .await?;
             }
             DesktopEvent::JpegImage { rect, data } => {
-                // Ordered before this JPEG in the stream: flush any pending raw pixels.
-                self.flush_delta(&mut st, time).await?;
-                let rect: RecordingRect = (*rect).into();
-                // Composite into the framebuffer (best-effort) so keyframes stay accurate;
-                // pass the already-compressed JPEG through to the stream unchanged.
-                if let Some(rgb) = decode_jpeg_rgb(data, rect.width, rect.height) {
-                    st.fb.blit_rgb(
-                        u32::from(rect.x),
-                        u32::from(rect.y),
-                        u32::from(rect.width),
-                        u32::from(rect.height),
-                        &rgb,
-                    );
-                }
-                let item = DesktopRecordingItem::JpegImage {
-                    time,
-                    rect,
-                    data: data.clone(),
-                };
-                self.write_data_item(&mut st, &item).await?;
+                st.fb.apply(event);
+                self.record_pixels(&mut st, time, *rect, Pixels::Jpeg(data.clone()))
+                    .await?;
             }
             DesktopEvent::PngImage { rect, data } => {
-                // Ordered before this PNG in the stream: flush any pending raw pixels.
-                self.flush_delta(&mut st, time).await?;
-                let rect: RecordingRect = (*rect).into();
-                // Composite so keyframes carry the refined pixels, and pass the already
-                // lossless PNG through to the stream unchanged.
-                if let Some((_, _, rgba)) = decode_png_rgba(data) {
-                    st.fb.blit_rgba(
-                        u32::from(rect.x),
-                        u32::from(rect.y),
-                        u32::from(rect.width),
-                        u32::from(rect.height),
-                        &rgba,
-                    );
-                }
-                let item = DesktopRecordingItem::PngImage {
-                    time,
-                    rect,
-                    keyframe: false,
-                    data: data.clone(),
-                };
-                self.write_data_item(&mut st, &item).await?;
+                st.fb.apply(event);
+                self.record_pixels(&mut st, time, *rect, Pixels::Png(data.clone()))
+                    .await?;
             }
+            // Written at once. The item is a few bytes, and holding it would mean encoding
+            // the copied pixels
             DesktopEvent::CopyRect { dst, src_x, src_y } => {
-                // The copy applies after the pixels it moves: flush them first.
-                self.flush_delta(&mut st, time).await?;
-                let dst: RecordingRect = (*dst).into();
-                st.fb.copy_rect(
-                    u32::from(dst.x),
-                    u32::from(dst.y),
-                    u32::from(dst.width),
-                    u32::from(dst.height),
-                    u32::from(*src_x),
-                    u32::from(*src_y),
-                );
-                let item = DesktopRecordingItem::CopyRect {
+                // The copy may read pending pixels
+                st.flush_pending(time).await?;
+                st.fb.apply(event);
+                st.write_data_item(&DesktopRecordingItem::CopyRect {
                     time,
-                    dst,
+                    dst: (*dst).into(),
                     src_x: *src_x,
                     src_y: *src_y,
-                };
-                self.write_data_item(&mut st, &item).await?;
+                })
+                .await?;
             }
             // Cursor isn't composited into the framebuffer (server renders the pointer into
             // it); non-visual events carry no pixels.
@@ -442,82 +515,24 @@ impl DesktopRecorder {
             | DesktopEvent::Error(_) => return Ok(()),
         }
 
-        self.maybe_keyframe(&mut st, time).await?;
-        Ok(())
+        st.maybe_keyframe(time).await
     }
 
     /// Record a JPEG tile whose source pixels are still at hand (a tile the gateway itself
     /// re-encoded from raw): composites the keyframe surface from the BGRA directly, with
-    /// no decode round-trip, and passes the JPEG through to the stream unchanged.
+    /// no decode round-trip
     pub async fn write_jpeg_with_raw(
         &self,
         rect: DesktopRect,
         jpeg: &Bytes,
         raw_bgra: &[u8],
     ) -> Result<()> {
-        let time = self.get_time();
         let mut st = self.state.lock().await;
-        st.duration = st.duration.max(time);
-
-        // Ordered before this JPEG in the stream: flush any pending raw pixels.
-        self.flush_delta(&mut st, time).await?;
-        let rect: RecordingRect = rect.into();
-        st.fb.blit_bgra(
-            u32::from(rect.x),
-            u32::from(rect.y),
-            u32::from(rect.width),
-            u32::from(rect.height),
-            raw_bgra,
-        );
-        let item = DesktopRecordingItem::JpegImage {
-            time,
-            rect,
-            data: jpeg.clone(),
-        };
-        self.write_data_item(&mut st, &item).await?;
-        self.maybe_keyframe(&mut st, time).await
-    }
-
-    /// Inject a full-frame keyframe between packets when enough has changed, and flush the
-    /// index (keyframes are its only seek anchors, so flushing here bounds crash tail-loss).
-    async fn maybe_keyframe(&self, st: &mut RecorderState, time: f32) -> Result<()> {
-        if st.fb.is_empty() {
-            return Ok(());
-        }
-
-        let due = st.bytes_since_keyframe >= MAX_GOP_BYTES
-            || (time - st.last_keyframe_time) >= MAX_GOP_SECONDS;
-        if !due {
-            return Ok(());
-        }
-
-        let (w, h) = st.fb.size();
-        st.rgba_scratch.clear();
-        st.rgba_scratch.extend_from_slice(st.fb.rgba());
-        let png = self.png_encode_scratch_rgba_buffer(st, w, h).await?;
-
-        // Index the checkpoint at the offset where this keyframe line will start.
-        let offset = st.offset;
-        let item = DesktopRecordingItem::PngImage {
-            time,
-            rect: RecordingRect {
-                x: 0,
-                y: 0,
-                width: w as u16,
-                height: h as u16,
-            },
-            keyframe: true,
-            data: png,
-        };
-        self.write_data_item(st, &item).await?;
-        st.bytes_since_keyframe = 0;
-        st.last_keyframe_time = time;
-        // The keyframe is the whole framebuffer, so any coalesced deltas are already in it.
-        st.dirty = None;
-        st.last_frame_time = time;
-        self.write_index_item(&IndexEntry::Keyframe { time, offset })
+        let time = st.tick();
+        st.fb.blit_bgra(rect.into(), raw_bgra);
+        self.record_pixels(&mut st, time, rect, Pixels::Jpeg(jpeg.clone()))
             .await?;
-        Ok(())
+        st.maybe_keyframe(time).await
     }
 
     /// Record a viewer input (client -> server) for audit: written to the stream and added
@@ -526,7 +541,8 @@ impl DesktopRecorder {
         if !self.should_record(input) {
             return Ok(());
         }
-        let time = self.get_time();
+        let mut st = self.state.lock().await;
+        let time = st.tick();
         let item = match input {
             // Prefer the keysym: it is what the user actually typed, whereas the scancode
             // only names a key position that the target's layout reinterprets.
@@ -559,14 +575,22 @@ impl DesktopRecorder {
                 x,
                 y,
                 vertical,
-                delta,
-            } => DesktopRecordingItem::WheelInput {
-                time,
-                x: *x,
-                y: *y,
-                vertical: *vertical,
-                delta: *delta,
-            },
+                rotation,
+            } => {
+                // A touchpad gesture is hundreds of events. One item per notch keeps
+                // the audit track short
+                let delta = st.wheel.add(*vertical, *rotation);
+                if delta == 0 {
+                    return Ok(());
+                }
+                DesktopRecordingItem::WheelInput {
+                    time,
+                    x: *x,
+                    y: *y,
+                    vertical: *vertical,
+                    delta,
+                }
+            }
             DesktopInput::Clipboard(text) => DesktopRecordingItem::ClipboardInput {
                 time,
                 text: text.clone(),
@@ -577,50 +601,21 @@ impl DesktopRecorder {
             // A key with neither representation carries nothing to replay.
             DesktopInput::Key { .. } => return Ok(()),
         };
-        let mut st = self.state.lock().await;
-        st.duration = st.duration.max(time);
-        self.write_data_item(&mut st, &item).await?;
-        self.write_index_item(&IndexEntry::Input { time }).await?;
-        Ok(())
+        st.write_data_item(&item).await?;
+        st.write_index_item(&IndexEntry::Input { time }).await
     }
 }
 
 impl Drop for DesktopRecorder {
     fn drop(&mut self) {
         let state = self.state.clone();
-        let index_writer = self.index_writer.clone();
-        let data_writer = self.data_writer.clone();
-
         tokio::spawn(async move {
-            let mut state = state.lock().await;
-            let time = state.duration;
-
-            // Flush pixels the frame-rate cap deferred, so the final frame is recorded.
-            let mut rgba = std::mem::take(&mut state.rgba_scratch);
-            if let Some(r) = take_dirty_region(&mut state, &mut rgba) {
-                let mut out = std::mem::take(&mut state.png_out);
-                if encode_png_rgba(r.width, r.height, &rgba, &mut out).is_ok() {
-                    let item = DesktopRecordingItem::PngImage {
-                        time,
-                        rect: RecordingRect {
-                            x: r.x as u16,
-                            y: r.y as u16,
-                            width: r.width as u16,
-                            height: r.height as u16,
-                        },
-                        keyframe: false,
-                        data: Bytes::copy_from_slice(&out),
-                    };
-                    let _ = data_writer.write_json_line(&item).await;
-                }
-                state.png_out = out;
+            let mut st = state.lock().await;
+            let time = st.duration;
+            if let Err(error) = st.flush_pending(time).await {
+                error!(%error, "Failed to record the last desktop frame");
             }
-            state.rgba_scratch = rgba;
-
-            let entry = IndexEntry::End {
-                time: state.duration,
-            };
-            if let Err(error) = index_writer.write_json_line(&entry).await {
+            if let Err(error) = st.write_index_item(&IndexEntry::End { time }).await {
                 error!(%error, "Failed to write the recording index footer");
             }
         });
@@ -633,15 +628,16 @@ impl Recorder for DesktopRecorder {
     }
 
     async fn new(opener: &RecordingWriterOpener) -> Result<Self> {
+        let parameters = Parameters::Entity::get(&opener.db).await?;
         Ok(Self {
-            data_writer: Arc::new(opener.open_ndjson_data().await?),
-            index_writer: Arc::new(opener.open_index().await?),
-            started_at: Instant::now(),
-            state: Arc::new(Mutex::new(RecorderState::default())),
+            state: Arc::new(Mutex::new(RecorderState::new(
+                opener.open_ndjson_data().await?,
+                opener.open_index().await?,
+                Duration::from_secs(1)
+                    .div_f32(parameters.desktop_recording_frame_rate.max(1).into()),
+            ))),
             sign_in: OnceLock::new(),
-            record_keyboard: Parameters::Entity::get(&opener.db)
-                .await?
-                .record_desktop_keyboard_input,
+            record_keyboard: parameters.record_desktop_keyboard_input,
         })
     }
 }

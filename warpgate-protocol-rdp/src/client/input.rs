@@ -3,10 +3,12 @@
 use std::time::Duration;
 
 use ironrdp_input::{MouseButton, MousePosition, Operation, Scancode, WheelRotations};
+use ironrdp_pdu::input::MousePdu;
 use tokio::time::{Instant, sleep_until};
 use warpgate_core::DesktopInput;
 
 use crate::clipboard::OfferAcks;
+use crate::us_layout;
 
 /// inputs queued while waiting for clipboard ack from target to avoid races between clipboard sets and pasting
 pub struct InputHold {
@@ -50,20 +52,18 @@ impl InputHold {
     }
 }
 
-/// RDP expresses wheel movement in rotation units; one notch is 120 of them.
-const WHEEL_UNITS_PER_NOTCH: i16 = 120;
-
 /// Append the IronRDP operations for one input event. Events RDP has no equivalent for
 /// (clipboard, refresh) produce nothing.
 pub fn translate(input: &DesktopInput, ops: &mut Vec<Operation>) {
     match *input {
         DesktopInput::Pointer { x, y, buttons } => {
             ops.push(Operation::MouseMove(MousePosition { x, y }));
-            // Reconcile button state from the bitmask (bit0=left, bit1=middle, bit2=right).
             for (bit, button) in [
                 (0u8, MouseButton::Left),
                 (1, MouseButton::Middle),
                 (2, MouseButton::Right),
+                (3, MouseButton::X1),
+                (4, MouseButton::X2),
             ] {
                 if buttons & (1 << bit) != 0 {
                     ops.push(Operation::MouseButtonPressed(button));
@@ -73,12 +73,22 @@ pub fn translate(input: &DesktopInput, ops: &mut Vec<Operation>) {
             }
         }
         DesktopInput::Wheel {
-            vertical, delta, ..
+            vertical, rotation, ..
         } => {
-            ops.push(Operation::WheelRotations(WheelRotations {
-                is_vertical: vertical,
-                rotation_units: delta.saturating_mul(WHEEL_UNITS_PER_NOTCH),
-            }));
+            // The rotation field of one event is 9 bits wide. `ironrdp_input` clamps a
+            // larger value
+            let mut remaining = rotation;
+            while remaining != 0 {
+                let rotation_units = remaining.clamp(
+                    *MousePdu::WHEEL_ROTATION_RANGE.start(),
+                    *MousePdu::WHEEL_ROTATION_RANGE.end(),
+                );
+                ops.push(Operation::WheelRotations(WheelRotations {
+                    is_vertical: vertical,
+                    rotation_units,
+                }));
+                remaining -= rotation_units;
+            }
         }
         DesktopInput::Key {
             keysym,
@@ -147,59 +157,7 @@ fn keysym_to_scancode(keysym: u32) -> Option<(bool, u8)> {
     }
 
     // Printable ASCII -> base-key scancode (shift is sent separately).
-    let ch = char::from_u32(keysym)?.to_ascii_lowercase();
-    let code = match ch {
-        '1' | '!' => 0x02,
-        '2' | '@' => 0x03,
-        '3' | '#' => 0x04,
-        '4' | '$' => 0x05,
-        '5' | '%' => 0x06,
-        '6' | '^' => 0x07,
-        '7' | '&' => 0x08,
-        '8' | '*' => 0x09,
-        '9' | '(' => 0x0A,
-        '0' | ')' => 0x0B,
-        '-' | '_' => 0x0C,
-        '=' | '+' => 0x0D,
-        'q' => 0x10,
-        'w' => 0x11,
-        'e' => 0x12,
-        'r' => 0x13,
-        't' => 0x14,
-        'y' => 0x15,
-        'u' => 0x16,
-        'i' => 0x17,
-        'o' => 0x18,
-        'p' => 0x19,
-        '[' | '{' => 0x1A,
-        ']' | '}' => 0x1B,
-        'a' => 0x1E,
-        's' => 0x1F,
-        'd' => 0x20,
-        'f' => 0x21,
-        'g' => 0x22,
-        'h' => 0x23,
-        'j' => 0x24,
-        'k' => 0x25,
-        'l' => 0x26,
-        ';' | ':' => 0x27,
-        '\'' | '"' => 0x28,
-        '`' | '~' => 0x29,
-        '\\' | '|' => 0x2B,
-        'z' => 0x2C,
-        'x' => 0x2D,
-        'c' => 0x2E,
-        'v' => 0x2F,
-        'b' => 0x30,
-        'n' => 0x31,
-        'm' => 0x32,
-        ',' | '<' => 0x33,
-        '.' | '>' => 0x34,
-        '/' | '?' => 0x35,
-        ' ' => 0x39,
-        _ => return None,
-    };
-    Some((false, code))
+    Some((false, us_layout::scancode(char::from_u32(keysym)?)?))
 }
 
 #[cfg(test)]
@@ -315,5 +273,56 @@ mod tests {
         assert_eq!(xs(&hold.released().await), [1]);
         assert_eq!(started.elapsed(), TIMEOUT);
         assert_eq!(xs(&hold.admit(moves(&[2])).unwrap()), [2]);
+    }
+
+    #[test]
+    fn back_and_forward_buttons_are_forwarded() {
+        let mut ops = vec![];
+        translate(
+            &DesktopInput::Pointer {
+                x: 0,
+                y: 0,
+                buttons: 1 << 3,
+            },
+            &mut ops,
+        );
+        let pressed = |button| {
+            ops.iter()
+                .any(|op| matches!(op, Operation::MouseButtonPressed(b) if *b == button))
+        };
+        assert!(pressed(MouseButton::X1));
+        assert!(!pressed(MouseButton::X2) && !pressed(MouseButton::Left));
+    }
+
+    fn wheel_rotations(rotation: i16) -> Vec<i16> {
+        let mut ops = vec![];
+        translate(
+            &DesktopInput::Wheel {
+                x: 0,
+                y: 0,
+                vertical: true,
+                rotation,
+            },
+            &mut ops,
+        );
+        ops.into_iter()
+            .map(|op| match op {
+                Operation::WheelRotations(wheel) => wheel.rotation_units,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wheel_rotation_passes_through() {
+        assert_eq!(wheel_rotations(15), [15]);
+        assert_eq!(wheel_rotations(-240), [-240]);
+        assert!(wheel_rotations(0).is_empty());
+    }
+
+    #[test]
+    fn wheel_rotation_beyond_one_event_is_split() {
+        assert_eq!(wheel_rotations(600), [255, 255, 90]);
+        assert_eq!(wheel_rotations(-600), [-256, -256, -88]);
     }
 }

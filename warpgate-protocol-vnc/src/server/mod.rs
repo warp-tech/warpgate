@@ -2,7 +2,6 @@ mod bridge;
 mod hold_screen;
 mod protocol;
 mod rfb;
-mod session_handle;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -16,7 +15,9 @@ use tracing::{Instrument, debug, error, info, info_span, warn};
 use warpgate_common::helpers::net::accept_loop;
 use warpgate_common::{ListenEndpoint, Protocol, TargetVncOptions};
 use warpgate_core::recordings::DesktopRecorder;
-use warpgate_core::{Services, State, UserSessionStateInit, WarpgateServerHandle};
+use warpgate_core::{
+    AbortSessionHandle, Services, State, UserSessionStateInit, WarpgateServerHandle,
+};
 use warpgate_desktop_auth::{DesktopAuthOutcome, authenticate, finalize_user_auth};
 use warpgate_desktop_ui as ui;
 use warpgate_tls::{PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey};
@@ -31,7 +32,6 @@ use self::rfb::{
     SecurityType, server_apple_dh_auth, server_negotiate_security, server_read_client_init,
     server_read_plain_credentials, server_vencrypt_sub_negotiate, server_write_security_result,
 };
-use self::session_handle::VncSessionHandle;
 use crate::PROTOCOL_NAME;
 
 pub async fn bind_server(
@@ -57,7 +57,7 @@ pub async fn bind_server(
                 let tls_config = tls_config.clone();
                 let services = services.clone();
                 async move {
-                    let (session_handle, mut abort_rx) = VncSessionHandle::new();
+                    let (session_handle, mut abort_rx) = AbortSessionHandle::new();
 
                     let (server_handle, viewer_stream) = State::register_user_session_with_stream(
                         &services.state,
@@ -267,7 +267,7 @@ async fn negotiate_and_authorize(
     )
     .await??;
 
-    info!(target=%admitted.target().name, "Authorized");
+    info!(target_name=%admitted.target().name, "Authorized");
 
     show_banner(&mut viewer_wr, &mut events_rx, &mut render, services).await?;
 
@@ -355,6 +355,8 @@ impl ViewerCaps {
 struct RenderState {
     caps: ViewerCaps,
     pending_request: bool,
+    /// A paint was skipped because no frame request was pending
+    frame_owed: bool,
     reader_done: bool,
     tick: u64,
 }
@@ -364,6 +366,7 @@ impl RenderState {
         Self {
             caps: ViewerCaps::new(),
             pending_request: false,
+            frame_owed: false,
             reader_done: false,
             tick: 0,
         }
@@ -381,7 +384,7 @@ impl RenderState {
                 self.caps.supports_desktop_size = *desktop_size;
                 self.caps.viewer_supports_tight = *tight;
             }
-            Some(ClientEvent::WantsFrame) => self.pending_request = true,
+            Some(ClientEvent::WantsFrame { .. }) => self.pending_request = true,
             Some(ClientEvent::Key { down: true, keysym }) => return Some(*keysym),
             // A key release, pointer motion or clipboard update is irrelevant to the
             // hold screen; the recording session loop handles input once it takes over.
@@ -405,6 +408,7 @@ impl RenderState {
         write_raw_rect(viewer_wr, 0, 0, screen.width, screen.height, &pixels).await?;
         self.tick += 1;
         self.pending_request = false;
+        self.frame_owed = false;
         Ok(())
     }
 }

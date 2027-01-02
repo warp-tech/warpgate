@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bytes::Bytes;
-use ironrdp_displaycontrol::pdu::{DisplayControlMonitorLayout, MonitorLayoutEntry};
+use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
 use ironrdp_server::{
     BitmapUpdate, CredentialDecision, CredentialValidationError, CredentialValidator, Credentials,
     DesktopSize, DisplayContext, DisplayUpdate, KeyboardEvent, MouseButton, MouseEvent,
@@ -19,7 +19,7 @@ use ironrdp_server::{
     RdpServerInputHandler, ServerResult,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tracing::{Instrument as _, Span, debug, warn};
 use warpgate_core::{DesktopInput, Scancode};
 #[cfg(test)]
@@ -89,7 +89,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
 {
     let (frame_tx, frame_rx) = mpsc::channel::<DisplayUpdate>(256);
-    let size = Arc::new(Mutex::new(DesktopSize {
+    let size = Arc::new(watch::Sender::new(DesktopSize {
         width: size.0,
         height: size.1,
     }));
@@ -155,9 +155,14 @@ where
     Ok(())
 }
 
+/// The desktop size last negotiated with the viewer. A `watch` sender needs no receiver to
+/// hold a value, and reading it never blocks: ironrdp-server calls
+/// [`RdpServerDisplay::request_layout`] on a runtime thread
+type SharedSize = Arc<watch::Sender<DesktopSize>>;
+
 /// Shared display state used while routing Warpgate framebuffer messages.
 struct DisplayRouteState {
-    size: Arc<Mutex<DesktopSize>>,
+    size: SharedSize,
     out: mpsc::UnboundedSender<Event>,
 }
 
@@ -190,7 +195,7 @@ async fn route_input(
                 // down to the acceptor and renegotiates capabilities with the viewer. Skip
                 // it when the size is unchanged so an already-correct session is never
                 // disturbed.
-                let previous = core::mem::replace(&mut *display.size.lock().await, new);
+                let previous = display.size.send_replace(new);
                 if previous == new {
                     continue;
                 }
@@ -316,10 +321,9 @@ fn primary_monitor_size(layout: &DisplayControlMonitorLayout) -> Option<DesktopS
         .iter()
         .find(|monitor| monitor.is_primary())?;
     let (width, height) = monitor.dimensions();
-    let (width, height) = MonitorLayoutEntry::adjust_display_size(width, height);
     Some(clamp_desktop_size(DesktopSize {
-        width: u16::try_from(width).ok()?,
-        height: u16::try_from(height).ok()?,
+        width: u16::try_from(width).unwrap_or(u16::MAX),
+        height: u16::try_from(height).unwrap_or(u16::MAX),
     }))
 }
 
@@ -329,7 +333,7 @@ struct DisplayHandler {
     /// `size()` is re-queried on every deactivation-reactivation to build the new
     /// `UpdateEncoder`, so this has to track the size last renegotiated with the client,
     /// not the one the session started at.
-    size: Arc<Mutex<DesktopSize>>,
+    size: SharedSize,
     /// Whether the initial viewer-driven size has been adopted. Gates
     /// [`Self::request_initial_size`] so reactivations keep the committed size instead of
     /// re-adopting a stale one the viewer echoes.
@@ -344,7 +348,7 @@ struct DisplayHandler {
 #[async_trait::async_trait]
 impl RdpServerDisplay for DisplayHandler {
     async fn size(&mut self) -> DesktopSize {
-        *self.size.lock().await
+        *self.size.borrow()
     }
 
     /// Whatever this returns is what the session runs at; RDP lets the server dictate, and
@@ -360,7 +364,7 @@ impl RdpServerDisplay for DisplayHandler {
     /// a Display Control resize — is authoritative and the viewer conforms to it.
     async fn request_initial_size(&mut self, client_size: DesktopSize) -> DesktopSize {
         if self.initial_size_negotiated {
-            let committed = *self.size.lock().await;
+            let committed = *self.size.borrow();
             debug!(
                 ?client_size,
                 ?committed,
@@ -371,7 +375,7 @@ impl RdpServerDisplay for DisplayHandler {
         self.initial_size_negotiated = true;
         let size = clamp_desktop_size(client_size);
         debug!(?client_size, adopted = ?size, "initial viewer size negotiated");
-        *self.size.lock().await = size;
+        self.size.send_replace(size);
         let _ = self.out.send(Event::Size {
             width: size.width,
             height: size.height,
@@ -394,9 +398,7 @@ impl RdpServerDisplay for DisplayHandler {
         let Some(size) = primary_monitor_size(&layout) else {
             return;
         };
-        // ironrdp-server calls this from `spawn_blocking`, never on the runtime thread, which
-        // is what makes blocking on the lock legal here.
-        if *self.size.blocking_lock() == size {
+        if *self.size.borrow() == size {
             return;
         }
         debug!(requested = ?size, "viewer requested a dynamic resize");
@@ -465,6 +467,17 @@ struct InputHandler {
 }
 
 impl InputHandler {
+    fn wheel(&self, vertical: bool, rotation: i16) {
+        if rotation != 0 {
+            let _ = self.out.send(Event::Input(DesktopInput::Wheel {
+                x: self.x,
+                y: self.y,
+                vertical,
+                rotation,
+            }));
+        }
+    }
+
     fn emit_pointer(&self) {
         let _ = self.out.send(Event::Input(DesktopInput::Pointer {
             x: self.x,
@@ -494,10 +507,10 @@ impl InputHandler {
 impl RdpServerInputHandler for InputHandler {
     fn keyboard(&mut self, event: KeyboardEvent) {
         match event {
-            KeyboardEvent::Pressed { code, extended } => {
+            KeyboardEvent::Pressed { code, extended, .. } => {
                 self.send_key(None, Some(Scancode { code, extended }), true);
             }
-            KeyboardEvent::Released { code, extended } => {
+            KeyboardEvent::Released { code, extended, .. } => {
                 self.send_key(None, Some(Scancode { code, extended }), false);
             }
             KeyboardEvent::UnicodePressed(unit) => {
@@ -538,25 +551,11 @@ impl RdpServerInputHandler for InputHandler {
                 self.y = self.y.saturating_add_signed(clamp_to_i16(y));
                 self.set_button(button_bit(button), pressed);
             }
-            MouseEvent::VerticalScroll { value } => {
-                let _ = self.out.send(Event::Input(DesktopInput::Wheel {
-                    x: self.x,
-                    y: self.y,
-                    vertical: true,
-                    delta: wheel_notches(value),
-                }));
-            }
+            MouseEvent::VerticalScroll { value } => self.wheel(true, value),
+            MouseEvent::HorizontalScroll { value } => self.wheel(false, value),
             MouseEvent::Scroll { x, y } => {
-                // High-resolution (ainput) 2D scroll: prefer the vertical axis.
-                let (vertical, magnitude) = if y != 0 { (true, y) } else { (false, x) };
-                if magnitude != 0 {
-                    let _ = self.out.send(Event::Input(DesktopInput::Wheel {
-                        x: self.x,
-                        y: self.y,
-                        vertical,
-                        delta: i16::try_from(magnitude.signum()).unwrap_or(0),
-                    }));
-                }
+                self.wheel(true, ainput_wheel_rotation(y));
+                self.wheel(false, ainput_wheel_rotation(x));
             }
             MouseEvent::RelMove { x, y } => {
                 self.x = self.x.saturating_add_signed(clamp_to_i16(x));
@@ -569,20 +568,13 @@ impl RdpServerInputHandler for InputHandler {
     }
 }
 
-/// RDP carries wheel rotation in units of 120 per detent; Warpgate's shared `Wheel` input
-/// is a notch count (re-multiplied by 120 downstream), so divide, preserving sign for
-/// sub-detent high-resolution wheels.
-const fn wheel_notches(value: i16) -> i16 {
-    let notches = value / 120;
-    if notches == 0 {
-        value.signum()
-    } else {
-        notches
-    }
+/// Wheel rotation on the ainput channel is 16.16 fixed point. FreeRDP sends the classic
+/// rotation units shifted left by 16 bits
+fn ainput_wheel_rotation(value: i32) -> i16 {
+    clamp_to_i16(value / 0x1_0000)
 }
 
-/// Bit index of `button` in the viewer-side button mask (matches the browser's
-/// `MouseEvent.buttons` order).
+/// Bit index of `button` in the `DesktopInput::Pointer` button mask
 const fn button_bit(button: MouseButton) -> u8 {
     match button {
         MouseButton::Left => 0,
@@ -603,7 +595,7 @@ mod desktop_size_tests {
     use std::sync::Arc;
 
     use ironrdp_displaycontrol::pdu::{DisplayControlMonitorLayout, MonitorLayoutEntry};
-    use tokio::sync::{Mutex, mpsc};
+    use tokio::sync::{Mutex, mpsc, watch};
 
     use super::{
         DEFAULT_SIZE, DesktopSize, DisplayHandler, MAX_DESKTOP_DIM, MAX_FRAME_BYTES,
@@ -623,6 +615,11 @@ mod desktop_size_tests {
     #[test]
     fn honours_a_reasonable_request() {
         assert_eq!(clamp_desktop_size(size(2560, 1440)), size(2560, 1440));
+    }
+
+    #[test]
+    fn rounds_an_odd_width_down() {
+        assert_eq!(clamp_desktop_size(size(1205, 799)), size(1204, 799));
     }
 
     #[test]
@@ -673,7 +670,7 @@ mod desktop_size_tests {
         let (_tx, rx) = mpsc::channel(1);
         let (out, events) = mpsc::unbounded_channel();
         let display = DisplayHandler {
-            size: Arc::new(Mutex::new(committed)),
+            size: Arc::new(watch::Sender::new(committed)),
             initial_size_negotiated,
             updates: Arc::new(Mutex::new(rx)),
             out,
@@ -682,8 +679,9 @@ mod desktop_size_tests {
     }
 
     /// A layout at the committed size is noise; a different one is a request for the target.
-    #[test]
-    fn dynamic_layout_request_is_forwarded_to_the_target() {
+    /// ironrdp-server calls `request_layout` on a runtime thread, where blocking panics
+    #[tokio::test]
+    async fn dynamic_layout_request_is_forwarded_to_the_target() {
         let (mut display, mut events) = display_handler(size(800, 600), true);
 
         display.request_layout(single_primary_layout(800, 600));
@@ -899,6 +897,63 @@ mod tls_tests {
                 .unwrap()
                 .name(),
             rustls::NamedGroup::X25519MLKEM768
+        );
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+
+    /// (vertical, rotation) of each wheel input that the handler forwards for `events`
+    fn forwarded(events: impl IntoIterator<Item = MouseEvent>) -> Vec<(bool, i16)> {
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let mut handler = InputHandler {
+            out,
+            x: 0,
+            y: 0,
+            buttons: 0,
+        };
+        for event in events {
+            handler.mouse(event);
+        }
+        let mut wheels = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let Event::Input(DesktopInput::Wheel {
+                vertical, rotation, ..
+            }) = event
+            {
+                wheels.push((vertical, rotation));
+            }
+        }
+        wheels
+    }
+
+    #[test]
+    fn rotation_is_forwarded_exactly() {
+        assert_eq!(
+            forwarded([
+                MouseEvent::VerticalScroll { value: 15 },
+                MouseEvent::VerticalScroll { value: -240 },
+                MouseEvent::HorizontalScroll { value: 120 },
+                MouseEvent::VerticalScroll { value: 0 },
+            ]),
+            [(true, 15), (true, -240), (false, 120)]
+        );
+    }
+
+    #[test]
+    fn ainput_rotation_is_scaled_down_on_both_axes() {
+        assert_eq!(
+            forwarded([
+                MouseEvent::Scroll { x: 0, y: 120 << 16 },
+                MouseEvent::Scroll {
+                    x: -(15 << 16),
+                    y: 30 << 16
+                },
+                MouseEvent::Scroll { x: 0, y: 0 },
+            ]),
+            [(true, 120), (true, 30), (false, -15)]
         );
     }
 }

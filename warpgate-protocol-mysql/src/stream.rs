@@ -4,6 +4,7 @@ use mysql_common::proto::codec::PacketCodec;
 use mysql_common::proto::codec::error::PacketCodecError;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing::trace;
+use warpgate_common::helpers::net::recv_waiting_for_connection_close;
 use warpgate_database_protocols::io::Encode;
 use warpgate_tls::{MaybeTlsStream, MaybeTlsStreamError, UpgradableStream};
 
@@ -49,6 +50,10 @@ where
         packet.encode_with(&mut buf, context);
         self.codec.encode(&mut &*buf, &mut self.outbound_buffer)?;
         Ok(())
+    }
+
+    pub async fn closed(&mut self) -> std::io::Error {
+        recv_waiting_for_connection_close(&mut self.stream, &mut self.inbound_buffer).await
     }
 
     pub async fn flush(&mut self) -> std::io::Result<()> {

@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use sea_orm::query::JsonValue;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, DbErr};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, DbErr, EntityTrait};
 use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -43,15 +43,34 @@ where
     })
 }
 
+/// The most entries stored in one statement. A full batch stays under the bind parameter
+/// limit of every supported database
+const BATCH_SIZE: usize = 256;
+
 pub fn install_database_logger(database: DatabaseConnection) {
     tokio::spawn(async move {
         let mut receiver = QUEUE.receiver.lock().await;
-        while let Some(entry) = receiver.recv().await {
-            if let Err(error) = entry.insert(&database).await {
-                error!(?error, "Failed to store log entry");
-            }
+        let mut batch = Vec::with_capacity(BATCH_SIZE);
+        while receiver.recv_many(&mut batch, BATCH_SIZE).await > 0 {
+            store_batch(&database, &mut batch).await;
         }
     });
+}
+
+async fn store_batch(database: &DatabaseConnection, batch: &mut Vec<LogEntry::ActiveModel>) {
+    if LogEntry::Entity::insert_many(batch.clone())
+        .exec_without_returning(database)
+        .await
+        .is_ok()
+    {
+        batch.clear();
+        return;
+    }
+    for entry in batch.drain(..) {
+        if let Err(error) = entry.insert(database).await {
+            error!(?error, "Failed to store log entry");
+        }
+    }
 }
 
 /// Stores the entries logged so far, for a command that exits without running
@@ -133,5 +152,30 @@ mod tests {
         }
         flush_database_logger(&db).await.unwrap();
         assert_eq!(LogEntry::Entity::find().count(&db).await.unwrap(), 2000);
+    }
+
+    fn entry() -> LogEntry::ActiveModel {
+        let mut values = SerializedRecordValues::new();
+        values.insert("message", "event".into());
+        values_to_log_entry_data(values, "audit".into()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_batch_is_stored_whole() {
+        let db = db().await;
+        let mut batch: Vec<_> = (0..10).map(|_| entry()).collect();
+        store_batch(&db, &mut batch).await;
+        assert!(batch.is_empty());
+        assert_eq!(LogEntry::Entity::find().count(&db).await.unwrap(), 10);
+    }
+
+    #[tokio::test]
+    async fn a_bad_entry_loses_only_itself() {
+        let db = db().await;
+        let duplicate = entry();
+        let mut batch = vec![duplicate.clone(), duplicate, entry()];
+        store_batch(&db, &mut batch).await;
+        assert!(batch.is_empty());
+        assert_eq!(LogEntry::Entity::find().count(&db).await.unwrap(), 2);
     }
 }

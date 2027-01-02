@@ -7,6 +7,7 @@ use warpgate_common::{ListenEndpoint, Protocol};
 use warpgate_core::{ProtocolServer, Services};
 use warpgate_tls::TlsCertificateAndPrivateKey;
 
+mod buttons;
 mod client;
 mod server;
 

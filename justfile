@@ -38,10 +38,13 @@ svelte-check:
     cd warpgate-web && npm run check
 
 openapi-all:
-    cd warpgate-web && npm run openapi:schema:admin && npm run openapi:schema:gateway && npm run openapi:client:admin && npm run openapi:client:gateway
+    cd warpgate-web && npm run openapi:schema:admin && npm run openapi:schema:gateway && just openapi && just openapi-tests
 
 openapi:
     cd warpgate-web && npm run openapi:client:admin && npm run openapi:client:gateway
+
+openapi-tests:
+    just npm run openapi:tests-sdk
 
 config-schema:
     cargo run -p warpgate-common --bin config-schema > config-schema.json
@@ -50,6 +53,3 @@ gitops-schema:
     cargo run -p warpgate-gitops --bin gitops-schema > gitops-schema.json
 
 cleanup: (fix "--allow-dirty") (clippy "--fix" "--allow-dirty") fmt svelte-check lint
-
-udeps:
-    cargo udeps --all-features --all-targets

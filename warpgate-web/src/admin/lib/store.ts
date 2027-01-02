@@ -139,6 +139,13 @@ export const ADMIN_PERMISSIONS = [
             'A GitOps sync can change any target, access role and SSH key, and an export contains their credentials; use with care.',
     },
     {
+        key: 'ssoProvidersManage' as const,
+        label: 'Manage SSO providers',
+        category: 'Configuration' as const,
+        dangerous:
+            'An SSO provider can create users and assign admin roles; use with care.',
+    },
+    {
         key: 'ticketRequestsManage' as const,
         label: 'Manage',
         category: 'Ticket requests' as const,

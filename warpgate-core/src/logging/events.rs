@@ -32,6 +32,8 @@ pub enum CredentialChange {
 pub enum CredentialChangedVia {
     Admin,
     SelfService,
+    /// The user's first SSO login stored its subject on the credential
+    Login,
 }
 
 impl Display for CredentialChangedVia {
@@ -39,6 +41,7 @@ impl Display for CredentialChangedVia {
         match self {
             Self::Admin => write!(f, "admin"),
             Self::SelfService => write!(f, "self-service"),
+            Self::Login => write!(f, "login"),
         }
     }
 }
@@ -152,6 +155,18 @@ pub enum AuditEvent {
         role_name: String,
         by: ChangedBy,
     },
+    SocksConnectionClosed {
+        session_id: Uuid,
+        target_name: String,
+        target_id: TargetId,
+        user_id: UserId,
+        username: String,
+        /// From the client to the target
+        bytes_sent: u64,
+        /// From the target to the client
+        bytes_received: u64,
+        reason: &'static str,
+    },
     // currently used for RDP logon PDU
     TargetLogon {
         session_id: Uuid,
@@ -167,19 +182,30 @@ pub enum AuditEvent {
         ticket_id: Uuid,
         user_id: UserId,
         username: String,
-        target: String,
+        target_name: String,
         actor_user_id: UserId,
     },
     TicketDeleted {
         ticket_id: Uuid,
         user_id: UserId,
         username: String,
-        target: String,
+        target_name: String,
         actor_user_id: UserId,
     },
     SecretResolved {
         backend: String,
         reference: String,
+        success: bool,
+    },
+    /// The items of a backend were listed, or the versions and field names of one
+    /// secret
+    SecretBackendBrowsed {
+        backend: String,
+        what: String,
+        /// Address and sign-in method of an unsaved configuration. `None` for a saved
+        /// backend
+        address: Option<String>,
+        auth: Option<String>,
         success: bool,
     },
     SshCertificateIssued {
@@ -590,6 +616,31 @@ impl AuditEvent {
                     "Target session ended"
                 );
             }
+            Self::SocksConnectionClosed {
+                session_id,
+                target_name,
+                target_id,
+                user_id,
+                username,
+                bytes_sent,
+                bytes_received,
+                reason,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "SocksConnectionClosed1",
+                    session_id = %session_id,
+                    target_id = %target_id,
+                    target_name = %target_name,
+                    user_id = %user_id,
+                    username = %username,
+                    bytes_sent,
+                    bytes_received,
+                    reason,
+                    related_users = %format_related_ids(&[*user_id]),
+                    "SOCKS connection closed"
+                );
+            }
             Self::TargetLogon {
                 session_id,
                 target_name,
@@ -617,15 +668,15 @@ impl AuditEvent {
                 ticket_id,
                 user_id,
                 username,
-                target,
+                target_name,
                 actor_user_id,
             } => {
                 info!(
                     target: "audit",
-                    _type = "TicketCreated1",
+                    _type = "TicketCreated2",
                     ticket_id = %ticket_id,
                     username = %username,
-                    target = %target,
+                    target_name = %target_name,
                     related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Created ticket"
                 );
@@ -634,15 +685,15 @@ impl AuditEvent {
                 ticket_id,
                 user_id,
                 username,
-                target,
+                target_name,
                 actor_user_id,
             } => {
                 info!(
                     target: "audit",
-                    _type = "TicketDeleted1",
+                    _type = "TicketDeleted2",
                     ticket_id = %ticket_id,
                     username = %username,
-                    target = %target,
+                    target_name = %target_name,
                     related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Deleted ticket"
                 );
@@ -659,6 +710,24 @@ impl AuditEvent {
                     reference = %reference,
                     success = %success,
                     "Resolved secret from backend"
+                );
+            }
+            Self::SecretBackendBrowsed {
+                backend,
+                what,
+                address,
+                auth,
+                success,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "SecretBackendBrowsed1",
+                    backend = %backend,
+                    what = %what,
+                    address = address.as_deref().unwrap_or(""),
+                    auth = auth.as_deref().unwrap_or(""),
+                    success = %success,
+                    "Listed items of a secret backend"
                 );
             }
             Self::SshCertificateIssued {
@@ -950,14 +1019,14 @@ impl AuditEvent {
             } => {
                 let (event, message) = match step {
                     SessionApprovalStep::Requested => (
-                        "SessionApprovalRequested1",
+                        "SessionApprovalRequested2",
                         "Session is awaiting administrator approval",
                     ),
                     SessionApprovalStep::TimedOut => {
-                        ("SessionApprovalTimedOut1", "Session approval timed out")
+                        ("SessionApprovalTimedOut2", "Session approval timed out")
                     }
                     SessionApprovalStep::Bypassed => (
-                        "AdminApprovalBypassed1",
+                        "AdminApprovalBypassed2",
                         "Administrator approval bypassed within grace period",
                     ),
                 };
@@ -969,7 +1038,7 @@ impl AuditEvent {
                     user_id = %user_id,
                     username = %username,
                     protocol = %protocol,
-                    target = %target_name,
+                    target_name = %target_name,
                     related_users = %format_related_ids(&[*user_id]),
                     "{message}",
                 );
@@ -993,13 +1062,13 @@ impl AuditEvent {
                 }
                 info!(
                     target: "audit",
-                    _type = "SessionApprovalResolved1",
+                    _type = "SessionApprovalResolved2",
                     session = %session_id,
                     client_ip = %client_ip,
                     user_id = %user_id,
                     username = %username,
                     protocol = %protocol,
-                    target = %target_name,
+                    target_name = %target_name,
                     kind = ?kind,
                     resolved_by = %resolved_by,
                     approved = approved,

@@ -16,7 +16,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 use warpgate_core::recordings::ConnectionRecorder;
 
-use super::session::TrafficRecording;
+use super::session::{LoggedConnection, TrafficRecording};
 use crate::RCEvent;
 use crate::channel_audit::ChannelAudit;
 use crate::common::{PtyRequest, ServerChannelId};
@@ -90,6 +90,7 @@ pub struct Channel {
     pub audit: ChannelAudit,
     pub pty_size: Option<PtyRequest>,
     pub traffic_recorder: Option<ConnectionRecorder>,
+    pub connection: Option<LoggedConnection>,
     /// A session channel holds the target's EOF back until the exit status:
     /// an OpenSSH ControlMaster closes on EOF and would miss it (#2872).
     awaits_exit: bool,
@@ -112,6 +113,7 @@ impl Channel {
             audit: ChannelAudit::new(id),
             pty_size: None,
             traffic_recorder: None,
+            connection: None,
             awaits_exit,
             held_eof: false,
         }
@@ -247,11 +249,13 @@ impl ChannelRegistry {
         session: bool,
         handle: ChannelOpenHandle,
         recording: Option<TrafficRecording>,
+        connection: Option<LoggedConnection>,
     ) -> Uuid {
         let uuid = Uuid::new_v4();
         let open = PendingOpen::Client(Box::new(ClientOpen { handle, recording }));
-        self.channels
-            .insert(uuid, Channel::new(uuid, Some(server_id), session, open));
+        let mut channel = Channel::new(uuid, Some(server_id), session, open);
+        channel.connection = connection;
+        self.channels.insert(uuid, channel);
         uuid
     }
 
@@ -337,8 +341,8 @@ impl ChannelRegistry {
     /// resolve, and refuses a client open still waiting for the target.
     /// Idempotent — the SSH close handshake reaches here from both the client
     /// and the target side.
-    pub fn close(&mut self, id: Uuid) {
-        self.channels.remove(&id);
+    pub fn close(&mut self, id: Uuid) -> Option<LoggedConnection> {
+        self.channels.remove(&id)?.connection
     }
 
     pub fn get(&self, id: &Uuid) -> Option<&Channel> {

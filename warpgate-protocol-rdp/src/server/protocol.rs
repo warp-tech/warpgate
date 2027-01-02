@@ -8,9 +8,8 @@ use warpgate_core::DesktopInput;
 /// Warpgate's verdict on a viewer's credentials, returned through the
 /// [`Event::AuthRequest`] reply channel.
 pub enum AuthVerdict {
-    /// The password check passed — let the RDP session start. Target authorization and any
-    /// second factor may still be pending (collected on the hold screen); this only unblocks
-    /// the NLA so the session can proceed to that point, and must not be read as "authorized".
+    /// Let the RDP session start. The hold screen may still have to collect the password or a
+    /// second factor. This verdict does not mean "authorized"
     StartSession,
     /// Reject the credential; the session does not start.
     Deny,

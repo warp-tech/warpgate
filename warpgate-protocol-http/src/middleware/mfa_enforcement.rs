@@ -9,6 +9,7 @@ use warpgate_common_http::auth::{
     AuthenticatedRequestContext, RequestAuthorization, SessionAuthorization,
 };
 use warpgate_common_http::ext::is_navigation_request;
+use warpgate_common_http::is_cluster_peer_request;
 use warpgate_db_entities::Parameters::MfaEnforcement;
 
 use crate::common::SessionExt;
@@ -108,6 +109,13 @@ pub async fn assert_mfa_setup_gate(
         surface,
         Some(SurfacePath::Bootstrap | SurfacePath::MfaSetup)
     ) {
+        return Ok(());
+    }
+
+    // The forwarding node has already run this check against the browser
+    // session. A request forwarded as a user comes without the session
+    // cookie. Writing to its empty session would store a new one
+    if is_cluster_peer_request(req) {
         return Ok(());
     }
 

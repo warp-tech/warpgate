@@ -194,13 +194,20 @@ input:-webkit-autofill:focus {
     text-decoration: underline;
 }
 
-// Fix placeholder text with floating FormGroup labels
-.form-floating > .form-control::placeholder {
-    color: revert;
-}
+// The label stays raised to keep the placeholder visible. Fields without one have
+// an empty or blank attribute
+.form-floating
+    > .form-control[placeholder]:not([placeholder=""], [placeholder=" "]) {
+    padding-top: $form-floating-input-padding-t;
+    padding-bottom: $form-floating-input-padding-b;
 
-.form-floating > .form-control:not(:focus)::placeholder {
-    color: transparent;
+    &::placeholder {
+        color: revert;
+    }
+
+    ~ label {
+        transform: $form-floating-label-transform;
+    }
 }
 
 @include media-breakpoint-up(md) {
@@ -364,6 +371,47 @@ code {
     padding: 0.2rem 0.4rem;
     border-radius: 5px;
 }
+
+// One focus indicator for every control: a 2px outline in the accent colour.
+// Fields mark focus with their own border; list rows draw the outline inside
+// so neighbouring rows don't cover it. Elements focused from script
+// (tabindex="-1", such as an opening dialog) get no outline.
+@mixin focus-ring {
+    outline: 2px solid var(--#{$prefix}primary);
+    outline-offset: 2px;
+}
+
+:where(a, button, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+    @include focus-ring;
+}
+
+// Bootstrap replaces the outline with a shadow on these, at a higher
+// specificity than the rule above
+.btn,
+.btn-close,
+.nav-link,
+.page-link,
+.dropdown-item,
+.form-check-input {
+    /* biome-ignore lint/style/noDescendingSpecificity: . */
+    &:focus-visible {
+        @include focus-ring;
+        box-shadow: none;
+    }
+}
+
+.list-group-item:focus-visible {
+    outline-offset: -2px;
+}
+
+.form-control,
+.form-select {
+    &:focus {
+        border-color: var(--#{$prefix}primary);
+        box-shadow: 0 0 0 1px var(--#{$prefix}primary);
+    }
+}
+
 .input-group .form-floating + .form-select {
     border-width: 1px;
 }

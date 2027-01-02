@@ -10,7 +10,9 @@ use warpgate_common::{
     SshHostKeyKind, StoredSecrets, TargetOptions, WarpgateError, emit_runtime_warning,
 };
 use warpgate_db_entities::Parameters::RecordingsStorageConfig;
-use warpgate_db_entities::{Parameters, SecretBackend, SshClientKey, Target, begin_write};
+use warpgate_db_entities::{
+    Parameters, SecretBackend, SshClientKey, SsoProvider, Target, begin_write,
+};
 
 use crate::cluster::alive_nodes;
 
@@ -168,7 +170,7 @@ async fn cas_key_state(
 
 fn parsed_options(target: &Target::Model) -> Option<TargetOptions> {
     serde_json::from_value(target.options.clone())
-        .map_err(|error| warn!(target = %target.name, %error, "Skipping a target with unreadable options"))
+        .map_err(|error| warn!(target_name = %target.name, %error, "Skipping a target with unreadable options"))
         .ok()
 }
 
@@ -198,6 +200,12 @@ async fn probe_undecryptable(db: &DatabaseConnection) -> Result<Vec<String>, War
     for backend in SecretBackend::Entity::find().all(db).await? {
         if !backend.auth.clone().all_decryptable() {
             undecryptable.push(format!("secret backend `{}`", backend.name));
+        }
+    }
+
+    for provider in SsoProvider::Entity::find().all(db).await? {
+        if !provider.config.clone().all_decryptable() {
+            undecryptable.push(format!("SSO provider `{}`", provider.name));
         }
     }
 
@@ -314,6 +322,20 @@ async fn rewrite_all(db: &DatabaseConnection) -> Result<usize, WarpgateError> {
             let mut model: SecretBackend::ActiveModel = backend.into();
             model.auth = Set(auth);
             rewritten += update_unless_deleted(model.update(db).await)?;
+        }
+    }
+
+    for id in row_ids::<SsoProvider::Entity>(db, SsoProvider::Column::Id).await? {
+        let Some((txn, provider)) = lock_row::<SsoProvider::Entity>(db, id).await? else {
+            continue;
+        };
+        let mut config = provider.config.clone();
+        if matches!(config.reencrypt_all(), Ok(true)) {
+            let mut model: SsoProvider::ActiveModel = provider.into();
+            model.config = Set(config);
+            model.update(&txn).await?;
+            txn.commit().await?;
+            rewritten += 1;
         }
     }
 

@@ -12,16 +12,21 @@ pub const DATABASE_TARGET_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 mod desktop;
 pub mod framebuffer;
 mod handle;
+mod tcp;
 mod terminal_screen;
 
 pub use desktop::{
     DESKTOP_CONNECT_TIMEOUT, DESKTOP_HANDSHAKE_TIMEOUT, DESKTOP_INPUT_CHANNEL_CAPACITY,
     DesktopClientHandles, DesktopConnectionError, DesktopEvent, DesktopInput, DesktopRect,
-    DesktopState, LogonState, MAX_CLIPBOARD_BYTES, MAX_DESKTOP_DIM, Scancode, check_desktop_size,
-    truncate_clipboard_contents, truncate_clipboard_contents_in_place, within_deadline,
+    DesktopState, LogonState, MAX_CLIPBOARD_BYTES, MAX_DESKTOP_DIM, Scancode,
+    WHEEL_UNITS_PER_NOTCH, WheelNotches, check_desktop_size, truncate_clipboard_contents,
+    truncate_clipboard_contents_in_place, within_deadline,
 };
 pub use framebuffer::{Framebuffer, PngEncodeError, Rect, decode_png_rgba};
-pub use handle::{AdmittedTarget, SessionHandle, TargetSessionStart, WarpgateServerHandle};
+pub use handle::{
+    AbortSessionHandle, AdmittedTarget, SessionHandle, TargetSessionStart, WarpgateServerHandle,
+};
+pub use tcp::{TCP_TARGET_CONNECT_TIMEOUT, connect_tcp_target};
 pub use terminal_screen::{
     MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS, TerminalScreen, sane_terminal_size,
 };

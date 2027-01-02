@@ -11,23 +11,21 @@
     // Movement in pixels before a press turns into a drag rather than a menu toggle.
     const DRAG_THRESHOLD = 5
 
-    let ready = false
-    let menuVisible = false
+    let ready = $state(false)
+    let menuVisible = $state(false)
     let dragging = false
-    let savedPosition = { x: 0.1, y: 0.8 }
-    let position = { x: 0.1, y: 0.8 }
+    let savedPosition: { x: number; y: number } =
+        localStorage.warpgateMenuLocation
+            ? JSON.parse(localStorage.warpgateMenuLocation)
+            : { x: 0.1, y: 0.8 }
+    let position = $state.raw(savedPosition)
     let dragStartCoords: { x: number; y: number } | undefined
     let controlPlane: string | undefined
-    let banner = ''
+    let banner = $state('')
     let localLogoutDisabled = false
     // The embedded UI is also injected when only the banner is enabled, so the
     // floating menu renders separately from it.
-    let showMenu = false
-
-    if (localStorage.warpgateMenuLocation) {
-        position = JSON.parse(localStorage.warpgateMenuLocation)
-        savedPosition = position
-    }
+    let showMenu = $state(false)
 
     onMount(async () => {
         ready = true
@@ -39,6 +37,7 @@
     })
 
     function startDragging(e: PointerEvent) {
+        e.preventDefault()
         dragStartCoords = { x: e.clientX, y: e.clientY }
         dragging = false
         // Capture guarantees the matching pointerup/pointermove reach the icon even
@@ -90,36 +89,37 @@
     }
 </script>
 
-<svelte:window on:pointerup={() => (menuVisible = false)} />
+<svelte:window onpointerup={() => (menuVisible = false)} />
 
 <BannerModal {banner} />
 
 {#if showMenu}
     <div
-        class="embedded-ui"
-        class:wg-hidden={!ready}
+        class={['embedded-ui', { 'wg-hidden': !ready }]}
         style="left: {position.x * 100}%; top: {position.y * 100}%"
     >
-        <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <img
             class="menu-toggle"
             src={logo}
             alt="Warpgate"
-            on:pointerdown|preventDefault={startDragging}
-            on:pointermove={drag}
-            on:pointerup|stopPropagation|preventDefault={() => {
+            onpointerdown={startDragging}
+            onpointermove={drag}
+            onpointerup={e => {
+                e.stopPropagation()
+                e.preventDefault()
                 if (!dragging) {
                     menuVisible = !menuVisible
                 }
                 endDragging()
             }}
-            on:pointercancel={endDragging}
+            onpointercancel={endDragging}
         >
 
         {#if menuVisible}
             <div class="menu">
-                <button type="button" on:pointerup={goHome}>Home</button>
-                <button type="button" on:pointerup={logout}>Log out</button>
+                <button type="button" onpointerup={goHome}>Home</button>
+                <button type="button" onpointerup={logout}>Log out</button>
             </div>
         {/if}
     </div>

@@ -18,7 +18,7 @@
     import { PlaybackController } from './playbackController'
     import { fetchNdjson, type Keyframe } from './rangeStream'
 
-    export let recording: Recording
+    let { recording }: { recording: Recording } = $props()
 
     // How long a click ring animates / a pressed key stays on the overlay (seconds).
     const CLICK_ANIM_S = 0.6
@@ -26,9 +26,11 @@
     // Number of time buckets in the scrubber input-density heatmap.
     const HEATMAP_BUCKETS = 200
 
-    const DATA_URL = `/@warpgate/admin/api/recordings/${recording.id}/data`
-    const INDEX_URL = `/@warpgate/admin/api/recordings/${recording.id}/index`
-    const STREAM_URL = `wss://${location.host}/@warpgate/admin/api/recordings/${recording.id}/stream`
+    // svelte-ignore state_referenced_locally
+    const BASE_URL = `/@warpgate/admin/api/recordings/${recording.id}`
+    const DATA_URL = `${BASE_URL}/data`
+    const INDEX_URL = `${BASE_URL}/index`
+    const STREAM_URL = `wss://${location.host}${BASE_URL}/stream`
 
     type Frame = DesktopFrame & { time: number }
     type InputItem =
@@ -62,25 +64,28 @@
     let ctx: CanvasRenderingContext2D | null = null
 
     // Per-bucket viewer-input density (0..1) drawn behind the scrubber.
-    let heatmap: number[] = []
+    let heatmap: number[] = $state.raw([])
 
     // Viewer input, extracted for the live-input overlay. Populated in time order.
-    let keyPresses: KeyPress[] = []
-    let clicks: Click[] = []
+    let keyPresses: KeyPress[] = $state.raw([])
+    let clicks: Click[] = $state.raw([])
     let prevButtons = 0
     // Intrinsic framebuffer size, for positioning click rings as a % of the canvas.
-    let canvasW = 0
-    let canvasH = 0
+    let canvasW = $state(0)
+    let canvasH = $state(0)
 
     // Derived purely from `timestamp`, so overlays stay correct across seek/scrub.
-    $: activeKeys = keyPresses.filter(
-        k => k.time <= $timestamp && k.time > $timestamp - KEY_DISPLAY_S,
+    const activeKeys = $derived(
+        keyPresses.filter(
+            k => k.time <= $timestamp && k.time > $timestamp - KEY_DISPLAY_S,
+        ),
     )
-    $: activeClicks = clicks.filter(
-        c => c.time <= $timestamp && c.time > $timestamp - CLICK_ANIM_S,
+    const activeClicks = $derived(
+        clicks.filter(
+            c => c.time <= $timestamp && c.time > $timestamp - CLICK_ANIM_S,
+        ),
     )
-    let seekInputValue = 0
-    let loading = true
+    let loading = $state(true)
 
     // Apply one item: framebuffer frames to the canvas, viewer input to the overlay.
     async function applyItem(item: Frame | InputItem) {
@@ -114,7 +119,7 @@
     )
 
     const { mode, timestamp, duration, seekPercent, sessionIsLive } = player
-    $: seekInputValue = $seekPercent
+    let seekInputValue = $derived($seekPercent)
 
     onDestroy(() => player.destroy())
 
@@ -231,18 +236,20 @@
         <Spinner color="primary" />
     {/if}
 
-    <div class="stage-container" class:invisible={loading}>
+    <div class={['stage-container', { invisible: loading }]}>
         <div class="stage">
-            <!-- svelte-ignore a11y-no-interactive-element-to-noninteractive-role -->
+            <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
             <canvas
                 bind:this={canvas}
-                on:click={() => player.togglePlaying()}
+                onclick={() => player.togglePlaying()}
                 role="img"
             ></canvas>
 
             <div class="click-layer">
                 {#each activeClicks as click (click)}
-                    {@const progress = ($timestamp - click.time) / CLICK_ANIM_S}
+                    {const progress = $derived(
+                        ($timestamp - click.time) / CLICK_ANIM_S,
+                    )}
                     <span
                         class="click-ring"
                         style="left: {canvasW ? (100 * click.x) / canvasW : 0}%;

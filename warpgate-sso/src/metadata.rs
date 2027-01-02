@@ -8,10 +8,10 @@ use openidconnect::http::Uri;
 use openidconnect::url::Url;
 use openidconnect::{AsyncHttpClient, HttpRequest, IssuerUrl, ProviderMetadataWithLogout};
 use tokio::sync::Mutex;
+use warpgate_common::SsoInternalProviderConfig;
 use warpgate_common_cache::Cache;
 
-use crate::config::SsoInternalProviderConfig;
-use crate::{HttpClient, SsoError};
+use crate::{HttpClient, SsoError, provider};
 
 const METADATA_CACHE_TTL: Duration = Duration::from_secs(300);
 
@@ -148,11 +148,11 @@ pub async fn discover_metadata(
     config: &SsoInternalProviderConfig,
     http_client: &HttpClient,
 ) -> Result<ProviderMetadataWithLogout, SsoError> {
-    let issuer = config.issuer_url()?;
+    let issuer = provider::issuer_url(config)?;
     METADATA_CACHE
         .get_or_build(&metadata_cache_key(config)?, &(), || async {
-            let metadata = match config.discovery_url() {
-                Some(url) => discover_at(issuer, url, http_client).await?,
+            let metadata = match config.discovery_url()? {
+                Some(url) => discover_at(issuer, &url, http_client).await?,
                 None => discover(issuer, http_client).await?,
             };
 
@@ -166,8 +166,8 @@ pub async fn discover_metadata(
 
 fn metadata_cache_key(config: &SsoInternalProviderConfig) -> Result<MetadataCacheKey, SsoError> {
     Ok((
-        config.issuer_url()?.to_string(),
-        config.discovery_url().map(ToString::to_string),
+        config.issuer_url()?,
+        config.discovery_url()?.map(|url| url.to_string()),
     ))
 }
 
@@ -409,7 +409,10 @@ pub mod tests {
         crate::HttpClient::new(reqwest::Client::new())
     }
 
-    fn custom_config(issuer: &str, discovery: Option<String>) -> crate::SsoInternalProviderConfig {
+    fn custom_config(
+        issuer: &str,
+        discovery: Option<String>,
+    ) -> warpgate_common::SsoInternalProviderConfig {
         serde_json::from_value(json!({
             "type": "custom",
             "client_id": "test-client",

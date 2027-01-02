@@ -118,7 +118,7 @@
                 </FormGroup>
             </div>
         {/if}
-        <div class="col" style="flex-grow: 2">
+        <div class="col" style="flex-grow: 2;">
             <FormGroup floating label="Target host">
                 <input
                     class="form-control"

@@ -124,8 +124,8 @@
                 bind:value={
                     () => options.cryptoLevel ?? TlsCryptoLevel.Normal,
                     level => {
-        options.cryptoLevel = level
-    }
+                        options.cryptoLevel = level
+                    }
                 }
             >
                 <option value={TlsCryptoLevel.Normal}>Normal</option>

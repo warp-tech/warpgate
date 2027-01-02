@@ -7,9 +7,9 @@
     } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
     import { withMember } from 'common/helpers'
+    import { link } from 'common/link'
     import { TARGET_KIND_LABELS } from 'common/targetKinds'
     import { untrack } from 'svelte'
-    import { link } from 'svelte-spa-router'
 
     interface Props {
         clients: Protocol[]
@@ -23,7 +23,8 @@
         sshPostQuantumHostKey,
     }: Props = $props()
 
-    const PROTOCOLS: Protocol[] = [
+    // SOCKS is the one protocol without a target kind of its own
+    const PROTOCOLS: Exclude<Protocol, 'Socks'>[] = [
         Protocol.Http,
         Protocol.Ssh,
         Protocol.Kubernetes,
@@ -63,6 +64,24 @@
     )
 </script>
 
+{#snippet toggle(
+    label: string,
+    checked: boolean,
+    disabled: boolean,
+    set?: (on: boolean) => void,
+)}
+    <div class="form-check form-switch mb-0">
+        <input
+            type="checkbox"
+            class="form-check-input"
+            aria-label={label}
+            {checked}
+            {disabled}
+            onchange={e => set?.(e.currentTarget.checked)}
+        >
+    </div>
+{/snippet}
+
 <table class="table table-sm align-middle w-auto mb-2">
     <thead>
         <tr>
@@ -79,63 +98,71 @@
     </thead>
     <tbody>
         {#each PROTOCOLS as protocol (protocol)}
-            {@const label = TARGET_KIND_LABELS[protocol]}
-            {@const target = targetProtocol(protocol)}
-            {@const lockOut = protocol === Protocol.Http && httpClientsLockOut}
+            {const label = $derived(TARGET_KIND_LABELS[protocol])}
+            {const target = $derived(targetProtocol(protocol))}
+            {const lockOut = $derived(
+                protocol === Protocol.Http && httpClientsLockOut,
+            )}
             <tr>
                 <th scope="row" class="fw-normal pe-5">{label}</th>
                 <td class="pe-5">
-                    <div class="form-check form-switch mb-0">
-                        <input
-                            type="checkbox"
-                            class="form-check-input"
-                            aria-label="Require post-quantum key exchange from {label} clients"
-                            checked={clients.includes(protocol)}
-                            disabled={lockOut}
-                            onchange={e => {
-                                clients = withMember(
-                                    clients,
-                                    protocol,
-                                    e.currentTarget.checked,
-                                )
-                            }}
-                        >
-                    </div>
+                    {@render toggle(
+                        `Require post-quantum key exchange from ${label} clients`,
+                        clients.includes(protocol),
+                        lockOut,
+                        on => (clients = withMember(clients, protocol, on)),
+                    )}
                 </td>
                 <td>
                     {#if target}
-                        <div class="form-check form-switch mb-0">
-                            <input
-                                type="checkbox"
-                                class="form-check-input"
-                                aria-label="Require post-quantum key exchange to {label} targets"
-                                checked={targets.includes(target)}
-                                onchange={e => {
-                                    targets = withMember(
-                                        targets,
-                                        target,
-                                        e.currentTarget.checked,
-                                    )
-                                }}
-                            >
-                        </div>
+                        {@render toggle(
+                            `Require post-quantum key exchange to ${label} targets`,
+                            targets.includes(target),
+                            false,
+                            on => (targets = withMember(targets, target, on)),
+                        )}
+                    {:else}
+                        {@render toggle(
+                            `${label} targets have no post-quantum key exchange`,
+                            false,
+                            true,
+                        )}
                     {/if}
                 </td>
             </tr>
         {/each}
+        <tr>
+            <th scope="row" class="fw-normal pe-5">SOCKS / TCP</th>
+            <td class="pe-5">
+                <!-- A value set through the API refuses every SOCKS client. It can be cleared here -->
+                {@render toggle(
+                    'SOCKS clients have no post-quantum key exchange',
+                    clients.includes(Protocol.Socks),
+                    !clients.includes(Protocol.Socks),
+                    on => (clients = withMember(clients, Protocol.Socks, on)),
+                )}
+            </td>
+            <td>
+                {@render toggle(
+                    'TCP targets have no post-quantum key exchange',
+                    false,
+                    true,
+                )}
+            </td>
+        </tr>
     </tbody>
 </table>
 
 <HelpText>
     When enabled, connections without post-quantum key exchange support are
-    refused. VNC targets do not support PQ crypto. Connections that are already
-    open stay open.
+    refused. SOCKS clients, VNC targets and TCP targets do not support PQ
+    crypto. Connections that are already open stay open.
 </HelpText>
 {#if clients.includes(Protocol.Ssh) && !sshPostQuantumHostKey}
     <HelpText>
         SSH clients are not offered the post-quantum host key, so they still
         verify Warpgate by a classical signature. It is switched on under
-        <a href="/config/parameters/ssh" use:link>SSH</a>
+        <a href="/config/parameters/ssh" {@attach link}>SSH</a>
         &gt; Host keys.
     </HelpText>
 {/if}
@@ -144,8 +171,7 @@
         {#if connection}
             This connection:
             <span
-                class:text-success={connection.postQuantum}
-                class:text-danger={!connection.postQuantum}
+                class={connection.postQuantum ? 'text-success' : 'text-danger'}
             >
                 {connection.tlsVersion}
                 {#if connection.keyExchange}

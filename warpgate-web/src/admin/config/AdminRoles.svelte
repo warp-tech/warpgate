@@ -6,8 +6,8 @@
         type LoadOptions,
         type PaginatedResponse,
     } from 'common/ItemList.svelte'
+    import { link } from 'common/link'
     import * as rx from 'rxjs'
-    import { link } from 'svelte-spa-router'
     import { adminPermissions } from '../lib/store'
     import AdminRolePermissionsBadge from './AdminRolePermissionsBadge.svelte'
 
@@ -40,7 +40,7 @@
             <a
                 class="btn btn-primary ms-auto"
                 href="/manage/admin-roles/create"
-                use:link
+                {@attach link}
             >
                 Create
             </a>
@@ -51,7 +51,7 @@
                 <a
                     class="list-group-item list-group-item-action d-flex align-items-center"
                     href="/manage/admin-roles/{role.id}"
-                    use:link
+                    {@attach link}
                 >
                     <div>
                         <strong class="me-auto">

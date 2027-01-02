@@ -12,7 +12,7 @@
     import Loadable from 'common/Loadable.svelte'
     import StickyActionBar from 'common/StickyActionBar.svelte'
     import { reloadServerInfo } from 'gateway/lib/store'
-    import type { Snippet } from 'svelte'
+    import { type Snippet, tick } from 'svelte'
 
     interface Props {
         title: string
@@ -49,7 +49,9 @@
         return parameters
     }
 
-    function refreshValidity() {
+    async function refreshValidity() {
+        // An edit can add fields or change which ones are required
+        await tick()
         formValid = formEl?.checkValidity() ?? false
     }
 

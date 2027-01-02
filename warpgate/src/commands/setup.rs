@@ -16,8 +16,8 @@ use warpgate_common::helpers::fs::{secure_directory, secure_file};
 use warpgate_common::version::{repository_file_url, warpgate_version};
 use warpgate_common::{
     GlobalParams, HttpConfig, KubernetesConfig, ListenEndpoint, MySqlConfig, PostgresConfig,
-    RdpConfig, RoleId, Secret, SshConfig, SshHostKeyVerificationMode, VncConfig, WarpgateConfig,
-    WarpgateConfigStore,
+    RdpConfig, RoleId, Secret, SocksConfig, SshConfig, SshHostKeyVerificationMode, VncConfig,
+    WarpgateConfig, WarpgateConfigStore,
 };
 use warpgate_core::consts::{BUILTIN_ADMIN_ROLE_NAME, BUILTIN_ADMIN_USERNAME};
 use warpgate_core::db::{connect_to_db_and_migrate, sqlite_url};
@@ -97,6 +97,7 @@ struct Answers {
     kubernetes: Listener,
     vnc: Listener,
     rdp: Listener,
+    socks: Listener,
     host_key_verification: SshHostKeyVerificationMode,
     record_sessions: bool,
     admin_password: Secret<String>,
@@ -122,6 +123,7 @@ impl Answers {
             kubernetes: listener(args.kubernetes_port, KubernetesConfig::default().listen),
             vnc: listener(args.vnc_port, VncConfig::default().listen),
             rdp: listener(args.rdp_port, RdpConfig::default().listen),
+            socks: listener(args.socks_port, SocksConfig::default().listen),
             host_key_verification: args.host_key_verification,
             record_sessions: args.record_sessions,
             admin_password: args.admin_password(),
@@ -205,6 +207,10 @@ impl Answers {
             kubernetes,
             vnc,
             rdp,
+            socks: Listener {
+                enable: false,
+                listen: SocksConfig::default().listen,
+            },
             host_key_verification: SshHostKeyVerificationMode::default(),
             record_sessions,
             admin_password,
@@ -242,10 +248,18 @@ impl Answers {
             ),
             (&self.vnc, &mut store.vnc.enable, &mut store.vnc.listen),
             (&self.rdp, &mut store.rdp.enable, &mut store.rdp.listen),
+            (
+                &self.socks,
+                &mut store.socks.enable,
+                &mut store.socks.listen,
+            ),
         ] {
             *enable = listener.enable;
             *listen = listener.listen.clone();
         }
+
+        store.socks.allow_cleartext =
+            self.socks.enable && !self.socks.listen.address().ip().is_loopback();
 
         let certificate = self
             .data_path

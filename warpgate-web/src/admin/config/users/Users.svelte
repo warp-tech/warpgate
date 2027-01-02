@@ -11,10 +11,10 @@
         type LoadOptions,
         type PaginatedResponse,
     } from 'common/ItemList.svelte'
-    import { compare as naturalCompareFactory } from 'natural-orderby'
+    import { link } from 'common/link'
     import { from, map, type Observable } from 'rxjs'
     import { onMount } from 'svelte'
-    import { link, push } from 'svelte-spa-router'
+    import { push } from 'svelte-spa-router'
 
     let ldapServers = $state<LdapServerResponse[]>([])
 
@@ -26,20 +26,11 @@
                 search: options.search,
             }),
         ).pipe(
-            map(users => {
-                const sorted = users.sort((a, b) =>
-                    naturalCompareFactory()(
-                        a.username.toLowerCase(),
-                        b.username.toLowerCase(),
-                    ),
-                )
-
-                return {
-                    items: sorted,
-                    offset: 0,
-                    total: sorted.length,
-                }
-            }),
+            map(users => ({
+                items: users,
+                offset: 0,
+                total: users.length,
+            })),
         )
     }
 
@@ -54,10 +45,12 @@
     <div class="page-summary-bar">
         <h1>users</h1>
         <a
-            class="btn btn-primary ms-auto"
+            class={[
+                'btn btn-primary ms-auto',
+                { disabled: !$adminPermissions.usersCreate },
+            ]}
             href="/manage/users/create"
-            class:disabled={!$adminPermissions.usersCreate}
-            use:link
+            {@attach link}
         >
             Add a user
         </a>
@@ -85,7 +78,7 @@
             <a
                 class="list-group-item list-group-item-action"
                 href="/manage/users/{user.id}"
-                use:link
+                {@attach link}
             >
                 <div>
                     <strong class="me-auto">

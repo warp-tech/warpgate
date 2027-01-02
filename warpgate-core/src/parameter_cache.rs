@@ -61,6 +61,11 @@ impl<T: Clone> CachedParameter<T> {
         *last = Some((Instant::now(), value.clone()));
         Ok(value?)
     }
+
+    /// Makes the next [`Self::get`] read the DB. A read in progress finishes first
+    pub async fn invalidate(&self) {
+        *self.last.lock().await = None;
+    }
 }
 
 #[cfg(test)]
@@ -99,5 +104,23 @@ mod tests {
         assert_eq!(cached.get().await.unwrap(), 1);
         assert_eq!(cached.get().await.unwrap(), 1);
         assert_eq!(loads.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn an_invalidated_value_is_read_again_within_the_interval() {
+        let value = Arc::new(AtomicUsize::new(1));
+        let cached = CachedParameter::new(DatabaseConnection::default(), {
+            let value = value.clone();
+            move |_| {
+                let value = value.load(Ordering::Relaxed);
+                Box::pin(async move { Ok(value) })
+            }
+        });
+
+        assert_eq!(cached.get().await.unwrap(), 1);
+        value.store(2, Ordering::Relaxed);
+        assert_eq!(cached.get().await.unwrap(), 1);
+        cached.invalidate().await;
+        assert_eq!(cached.get().await.unwrap(), 2);
     }
 }

@@ -5,9 +5,8 @@
         type LoadOptions,
         type PaginatedResponse,
     } from 'common/ItemList.svelte'
-    import { compare as naturalCompareFactory } from 'natural-orderby'
+    import { link } from 'common/link'
     import { from, map, type Observable } from 'rxjs'
-    import { link } from 'svelte-spa-router'
     import { adminPermissions } from '../lib/store'
 
     function getRoles(
@@ -18,20 +17,11 @@
                 search: options.search,
             }),
         ).pipe(
-            map(roles => {
-                const sorted = roles.sort((a, b) =>
-                    naturalCompareFactory()(
-                        a.name.toLowerCase(),
-                        b.name.toLowerCase(),
-                    ),
-                )
-
-                return {
-                    items: sorted,
-                    offset: 0,
-                    total: sorted.length,
-                }
-            }),
+            map(roles => ({
+                items: roles,
+                offset: 0,
+                total: roles.length,
+            })),
         )
     }
 </script>
@@ -40,10 +30,12 @@
     <div class="page-summary-bar">
         <h1>roles</h1>
         <a
-            class="btn btn-primary ms-auto"
+            class={[
+                'btn btn-primary ms-auto',
+                { disabled: !$adminPermissions.accessRolesCreate },
+            ]}
             href="/manage/access-roles/create"
-            class:disabled={!$adminPermissions.accessRolesCreate}
-            use:link
+            {@attach link}
         >
             Add a role
         </a>
@@ -54,7 +46,7 @@
             <a
                 class="list-group-item list-group-item-action"
                 href="/manage/access-roles/{role.id}"
-                use:link
+                {@attach link}
             >
                 <div>
                     <strong class="me-auto">

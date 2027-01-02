@@ -8,12 +8,12 @@
 //! panicking (Cranky denies indexing/unwrap/panic here).
 //!
 //! Each caller owns its **own** instance. The recorder's copy must only ever see events it
-//! actually wrote — its keyframes are indexed by byte offset, so compositing an event that
+//! records — its keyframes are indexed by byte offset, so compositing an event that
 //! was dropped from the recording stream would desync seeking.
 
 use zune_jpeg::zune_core::bytestream::ZCursor;
 
-use super::{DesktopEvent, MAX_DESKTOP_DIM};
+use super::{DesktopEvent, DesktopRect, MAX_DESKTOP_DIM};
 
 /// PNG encoding failed. Carries the codec's message; callers map it into their own error.
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +42,21 @@ impl Rect {
             y,
             width: right - x,
             height: bottom - y,
+        }
+    }
+
+    pub(crate) const fn area(self) -> u64 {
+        self.width as u64 * self.height as u64
+    }
+}
+
+impl From<DesktopRect> for Rect {
+    fn from(r: DesktopRect) -> Self {
+        Self {
+            x: r.x.into(),
+            y: r.y.into(),
+            width: r.width.into(),
+            height: r.height.into(),
         }
     }
 }
@@ -91,10 +106,9 @@ impl Framebuffer {
         self.rgba.resize(needed, 0);
     }
 
-    /// Blit a BGRA rectangle (RDP/VNC raw frames) at (x, y).
-    #[allow(clippy::many_single_char_names)]
-    pub(crate) fn blit_bgra(&mut self, x: u32, y: u32, w: u32, h: u32, data: &[u8]) {
-        self.blit::<4>(x, y, w, h, data, |px| {
+    /// Blit a BGRA rectangle (RDP/VNC raw frames).
+    pub(crate) fn blit_bgra(&mut self, rect: Rect, data: &[u8]) {
+        self.blit::<4>(rect, data, |px| {
             // BGRA -> RGBA; opaque.
             match (px.first(), px.get(1), px.get(2)) {
                 (Some(&b), Some(&g), Some(&r)) => [r, g, b, 255],
@@ -103,25 +117,20 @@ impl Framebuffer {
         });
     }
 
-    /// Blit an RGB rectangle (decoded JPEG) at (x, y).
-    #[allow(clippy::many_single_char_names)]
-    pub(crate) fn blit_rgb(&mut self, x: u32, y: u32, w: u32, h: u32, data: &[u8]) {
-        self.blit::<3>(x, y, w, h, data, rgb_opaque);
+    /// Blit an RGB rectangle (decoded JPEG).
+    pub(crate) fn blit_rgb(&mut self, rect: Rect, data: &[u8]) {
+        self.blit::<3>(rect, data, rgb_opaque);
     }
 
-    /// Blit an RGBA rectangle (decoded PNG) at (x, y). Alpha is dropped — the surface is
+    /// Blit an RGBA rectangle (decoded PNG). Alpha is dropped — the surface is
     /// opaque, so only the leading three channels differ from [`Self::blit_rgb`].
-    #[allow(clippy::many_single_char_names)]
-    pub(crate) fn blit_rgba(&mut self, x: u32, y: u32, w: u32, h: u32, data: &[u8]) {
-        self.blit::<4>(x, y, w, h, data, rgb_opaque);
+    pub(crate) fn blit_rgba(&mut self, rect: Rect, data: &[u8]) {
+        self.blit::<4>(rect, data, rgb_opaque);
     }
 
     fn blit<const SRC: usize>(
         &mut self,
-        x: u32,
-        y: u32,
-        w: u32,
-        h: u32,
+        rect: Rect,
         data: &[u8],
         convert: impl Fn(&[u8]) -> [u8; 4],
     ) {
@@ -130,7 +139,12 @@ impl Framebuffer {
         }
         let fb_w = self.width as usize;
         let fb_h = self.height as usize;
-        let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
+        let (x, y, w, h) = (
+            rect.x as usize,
+            rect.y as usize,
+            rect.width as usize,
+            rect.height as usize,
+        );
         if x >= fb_w || y >= fb_h {
             return;
         }
@@ -212,47 +226,22 @@ impl Framebuffer {
                 self.resize(u32::from(*width), u32::from(*height));
             }
             DesktopEvent::RawImage { rect, data } => {
-                self.blit_bgra(
-                    u32::from(rect.x),
-                    u32::from(rect.y),
-                    u32::from(rect.width),
-                    u32::from(rect.height),
-                    data,
-                );
+                self.blit_bgra((*rect).into(), data);
             }
             DesktopEvent::JpegImage { rect, data } => {
                 // Best-effort: on a decode failure that region stays stale until repainted.
                 if let Some(rgb) = decode_jpeg_rgb(data, rect.width, rect.height) {
-                    self.blit_rgb(
-                        u32::from(rect.x),
-                        u32::from(rect.y),
-                        u32::from(rect.width),
-                        u32::from(rect.height),
-                        &rgb,
-                    );
+                    self.blit_rgb((*rect).into(), &rgb);
                 }
             }
             DesktopEvent::PngImage { rect, data } => {
                 // Best-effort: on a decode failure that region stays stale until repainted.
                 if let Some((_, _, rgba)) = decode_png_rgba(data) {
-                    self.blit_rgba(
-                        u32::from(rect.x),
-                        u32::from(rect.y),
-                        u32::from(rect.width),
-                        u32::from(rect.height),
-                        &rgba,
-                    );
+                    self.blit_rgba((*rect).into(), &rgba);
                 }
             }
             DesktopEvent::CopyRect { dst, src_x, src_y } => {
-                self.copy_rect(
-                    u32::from(dst.x),
-                    u32::from(dst.y),
-                    u32::from(dst.width),
-                    u32::from(dst.height),
-                    u32::from(*src_x),
-                    u32::from(*src_y),
-                );
+                self.copy_rect((*dst).into(), (*src_x).into(), (*src_y).into());
             }
             DesktopEvent::Cursor { .. }
             | DesktopEvent::CursorDefault
@@ -276,17 +265,9 @@ impl Framebuffer {
         Some((width.try_into().ok()?, height.try_into().ok()?, out))
     }
 
-    /// Copy a `w`x`h` region from `(src_x, src_y)` to `(dst_x, dst_y)` (overlap-safe via a
-    /// scratch copy). Used for RDP/VNC CopyRect (scrolling).
-    pub(crate) fn copy_rect(
-        &mut self,
-        dst_x: u32,
-        dst_y: u32,
-        w: u32,
-        h: u32,
-        src_x: u32,
-        src_y: u32,
-    ) {
+    /// Copy a region the size of `dst` from `(src_x, src_y)` to `dst`, overlap-safe. Used
+    /// for RDP/VNC CopyRect (scrolling)
+    pub(crate) fn copy_rect(&mut self, dst: Rect, src_x: u32, src_y: u32) {
         if self.is_empty() {
             return;
         }
@@ -295,10 +276,10 @@ impl Framebuffer {
         let (sx, sy, dx, dy, w, h) = (
             src_x as usize,
             src_y as usize,
-            dst_x as usize,
-            dst_y as usize,
-            w as usize,
-            h as usize,
+            dst.x as usize,
+            dst.y as usize,
+            dst.width as usize,
+            dst.height as usize,
         );
         if sx >= fb_w || sy >= fb_h || dx >= fb_w || dy >= fb_h {
             return;
@@ -380,8 +361,17 @@ pub fn decode_jpeg_rgb(data: &[u8], width: u16, height: u16) -> Option<Vec<u8>> 
 mod tests {
     use std::sync::Arc;
 
-    use super::super::{DesktopConnectionError, DesktopRect};
+    use super::super::DesktopConnectionError;
     use super::*;
+
+    const fn rect(x: u32, y: u32, width: u32, height: u32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
 
     #[test]
     fn oversized_resize_leaves_the_framebuffer_empty() {
@@ -401,20 +391,11 @@ mod tests {
         fb.resize(4, 4);
         // Saturated colours, which is what catches a channel swap.
         let bgra: Vec<u8> = [0u8, 0, 255, 255].repeat(16);
-        fb.blit_bgra(0, 0, 4, 4, &bgra);
+        fb.blit_bgra(rect(0, 0, 4, 4), &bgra);
 
         let (mut rgba, mut png) = (Vec::new(), Vec::new());
         let clipped = fb
-            .region_png(
-                Rect {
-                    x: 1,
-                    y: 1,
-                    width: 2,
-                    height: 2,
-                },
-                &mut rgba,
-                &mut png,
-            )
+            .region_png(rect(1, 1, 2, 2), &mut rgba, &mut png)
             .expect("region inside the surface");
         assert_eq!(clipped.width, 2);
         assert_eq!(clipped.height, 2);
@@ -524,8 +505,8 @@ mod tests {
         let mut fb = Framebuffer::default();
         fb.resize(2, 1);
         // (0,0)=red, (1,0)=green (BGRA).
-        fb.blit_bgra(0, 0, 2, 1, &[0, 0, 255, 255, 0, 255, 0, 255]);
-        fb.copy_rect(1, 0, 1, 1, 0, 0); // copy red over green
+        fb.blit_bgra(rect(0, 0, 2, 1), &[0, 0, 255, 255, 0, 255, 0, 255]);
+        fb.copy_rect(rect(1, 0, 1, 1), 0, 0); // copy red over green
         assert_eq!(&fb.rgba()[4..8], &[255, 0, 0, 255]);
     }
 
@@ -535,10 +516,7 @@ mod tests {
         fb.resize(1, 1);
         // A 2x2 blit into a 1x1 buffer must clip to the single pixel.
         fb.blit_bgra(
-            0,
-            0,
-            2,
-            2,
+            rect(0, 0, 2, 2),
             &[10, 20, 30, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255],
         );
         assert_eq!(fb.size(), (1, 1));
@@ -550,22 +528,13 @@ mod tests {
         let mut fb = Framebuffer::default();
         fb.resize(2, 2);
         fb.blit_bgra(
-            0,
-            0,
-            2,
-            2,
+            rect(0, 0, 2, 2),
             &[
                 0, 0, 255, 255, 0, 255, 0, 255, // red, green
                 255, 0, 0, 255, 255, 255, 255, 255, // blue, white
             ],
         );
         let mut out = Vec::new();
-        let rect = |x, y, width, height| Rect {
-            x,
-            y,
-            width,
-            height,
-        };
         // Bottom-right 1x1 pixel (white).
         assert_eq!(
             fb.copy_region_rgba(rect(1, 1, 1, 1), &mut out),

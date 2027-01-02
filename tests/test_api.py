@@ -9,19 +9,20 @@ import hashlib
 import hmac
 import json
 import os
-import time
 import subprocess
+import time
 from dataclasses import dataclass
-from typing import Callable, Dict, Optional, Set
-from json import load
 from datetime import datetime, timedelta, timezone
+from json import load
 from pathlib import Path
+from typing import Callable, Dict, Optional, Set
 from uuid import uuid4
 
 import pytest
 import requests
 
-from .api_client import sdk, admin_client as new_admin_client
+from .api_client import admin_client as new_admin_client
+from .api_client import sdk
 from .conftest import ProcessManager, WarpgateProcess, binary_path, cargo_root
 from .test_http_common import *  # noqa
 from .util import wait_port
@@ -30,6 +31,7 @@ from .util import wait_port
 @dataclass
 class AdminApiTestCase:
     id: str
+    # Several permissions that are all required are joined with "+"
     permission: Optional[str]
     call: Callable[[sdk.DefaultApi, Dict[str, object]], sdk.ApiResponse]
     expected_statuses: Set[int]
@@ -90,8 +92,34 @@ def make_limited_admin_role_payload(**overrides):
         "ssh_keys_create": False,
         "ssh_keys_edit": False,
         "ssh_keys_delete": False,
+        "sso_providers_manage": False,
         **overrides,
     }
+
+
+def _sso_provider_config(name):
+    return sdk.SsoProviderConfig(
+        **_sso_provider_request(name).model_dump(exclude={"skip_verification"})
+    )
+
+
+def _sso_provider_request(name):
+    return sdk.SsoProviderRequest(
+        name=name,
+        provider=sdk.SsoProviderSettings(
+            sdk.SsoProviderSettingsCustomProviderConfig(
+                type="custom",
+                client_id="warpgate",
+                client_secret="secret",
+                issuer_url="https://idp.invalid",
+                scopes=["email"],
+            )
+        ),
+        return_url_domain=sdk.SsoReturnUrlDomainPreference.EXTERNAL_HOST,
+        return_url_prefix=sdk.SsoProviderReturnUrlPrefix.AT,
+        bootstrap_claim="email",
+        skip_verification=True,
+    )
 
 
 ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
@@ -358,7 +386,9 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
                 name="vault-missing",
                 backend_type="vault",
                 address="https://vault.invalid:8200",
-                auth=sdk.SecretBackendAuth(sdk.SecretBackendAuthVaultTokenAuth(method="Token", token="")),
+                auth=sdk.SecretBackendAuth(
+                    sdk.SecretBackendAuthVaultTokenAuth(method="Token", token="")
+                ),
             ),
         ),
         expected_statuses={404},
@@ -372,7 +402,41 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     AdminApiTestCase(
         id="check_secret_backend_health",
         permission="config_edit",
-        call=lambda api, r: api.check_secret_backend_health_with_http_info(str(uuid4())),
+        call=lambda api, r: api.check_secret_backend_health_with_http_info(
+            str(uuid4())
+        ),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
+        id="test_secret_backend",
+        permission="config_edit",
+        call=lambda api, r: api.test_secret_backend_with_http_info(
+            sdk.SecretBackendTestRequest(
+                id=str(uuid4()),
+                backend=sdk.SecretBackendRequest(
+                    name="preview",
+                    backend_type=sdk.BackendType.VAULT,
+                    address="https://vault.invalid",
+                    auth=sdk.SecretBackendAuth(
+                        sdk.SecretBackendAuthVaultTokenAuth(method="Token", token="t")
+                    ),
+                ),
+            )
+        ),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
+        id="list_secret_backend_items",
+        permission="targets_edit",
+        call=lambda api, r: api.list_secret_backend_items_with_http_info(str(uuid4())),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
+        id="get_secret_backend_item_details",
+        permission="targets_edit",
+        call=lambda api, r: api.get_secret_backend_item_details_with_http_info(
+            str(uuid4()), "item"
+        ),
         expected_statuses={404},
     ),
     AdminApiTestCase(
@@ -671,7 +735,10 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         permission="users_edit",
         call=lambda api, r: api.create_sso_credential_with_http_info(
             r["user_id"],
-            sdk.NewSsoCredential(email="test@example.com", provider="test"),
+            sdk.NewSsoCredential(
+                bootstrap_value=f"{uuid4()}@example.com",
+                provider_id=r["sso_provider_id"],
+            ),
         ),
         expected_statuses={201},
     ),
@@ -681,7 +748,10 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         call=lambda api, r: api.update_sso_credential_with_http_info(
             r["user_id"],
             r["sso_id"],
-            sdk.NewSsoCredential(email="test@example.com", provider="test"),
+            sdk.NewSsoCredential(
+                bootstrap_value=f"{uuid4()}@example.com",
+                provider_id=r["sso_provider_id"],
+            ),
         ),
         expected_statuses={200},
     ),
@@ -754,6 +824,61 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
             r["user_id"], r["otp_id"]
         ),
         expected_statuses={204},
+    ),
+    AdminApiTestCase(
+        id="get_sso_providers",
+        permission="sso_providers_manage",
+        call=lambda api, r: api.get_sso_providers_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="create_sso_provider",
+        permission="sso_providers_manage",
+        call=lambda api, r: api.create_sso_provider_with_http_info(
+            _sso_provider_request(f"sso-{uuid4()}"),
+        ),
+        expected_statuses={201},
+    ),
+    AdminApiTestCase(
+        id="test_sso_provider",
+        permission="sso_providers_manage",
+        call=lambda api, r: api.test_sso_provider_with_http_info(
+            _sso_provider_config("x"),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="preview_sso_provider_urls",
+        permission="sso_providers_manage",
+        call=lambda api, r: api.preview_sso_provider_urls_with_http_info(
+            _sso_provider_config("x"),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="get_sso_provider_config",
+        permission="sso_providers_manage",
+        call=lambda api, r: api.get_sso_provider_config_with_http_info(
+            r["sso_provider_id"]
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="update_sso_provider",
+        permission="sso_providers_manage",
+        call=lambda api, r: api.update_sso_provider_with_http_info(
+            r["sso_provider_id"],
+            _sso_provider_request(r["sso_provider_name"]),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="reset_sso_provider_bindings",
+        permission="sso_providers_manage+users_edit",
+        call=lambda api, r: api.reset_sso_provider_bindings_with_http_info(
+            r["sso_provider_id"]
+        ),
+        expected_statuses={200},
     ),
     AdminApiTestCase(
         id="get_ldap_servers",
@@ -1043,6 +1168,14 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={204},
     ),
     AdminApiTestCase(
+        id="delete_sso_provider",
+        permission="sso_providers_manage",
+        call=lambda api, r: api.delete_sso_provider_with_http_info(
+            r["sso_provider_id"]
+        ),
+        expected_statuses={204},
+    ),
+    AdminApiTestCase(
         id="delete_ldap_server",
         permission="config_edit",
         call=lambda api, r: api.delete_ldap_server_with_http_info(r["ldap_server_id"]),
@@ -1237,11 +1370,6 @@ def api_test_resources(
         resources["user_id"], sdk.NewPasswordCredential(password="123")
     )
     resources["password_id"] = pw.id
-    sso = ac.create_sso_credential(
-        resources["user_id"],
-        sdk.NewSsoCredential(email="test@example.com", provider="test"),
-    )
-    resources["sso_id"] = sso.id
     public_key = ac.create_public_key_credential(
         resources["user_id"],
         sdk.NewPublicKeyCredential(
@@ -1271,6 +1399,16 @@ def api_test_resources(
         )
     )
     resources["ldap_server_id"] = ldap.id
+    sso_provider = ac.create_sso_provider(_sso_provider_request(f"sso-{uuid4()}"))
+    resources["sso_provider_id"] = sso_provider.id
+    resources["sso_provider_name"] = sso_provider.name
+    sso = ac.create_sso_credential(
+        resources["user_id"],
+        sdk.NewSsoCredential(
+            bootstrap_value=f"{uuid4()}@example.com", provider_id=sso_provider.id
+        ),
+    )
+    resources["sso_id"] = sso.id
 
     return resources
 
@@ -1291,7 +1429,11 @@ def test_admin_api_permission_enforcement(
     # Base-check endpoints (permission=None) admit any admin. An admin holds at least one
     # permission — a permissionless role is not a real admin — so grant a benign baseline.
     allow_payload = make_limited_admin_role_payload(
-        **({case.permission: True} if case.permission else {"sessions_view": True})
+        **(
+            {p: True for p in case.permission.split("+")}
+            if case.permission
+            else {"sessions_view": True}
+        )
     )
     allowed_role = _create_admin_role(admin_client, allow_payload)
     allowed_user = _create_user_with_role(admin_client, allowed_role.id)
@@ -2206,13 +2348,17 @@ def test_admin_changes_to_admin_roles_users_and_tokens_are_audited(
         f"/admin/api/users/{user.id}/credentials/public-keys/{key.id}",
         {"label": f"key-{tag}", "openssh_public_key": key.openssh_public_key},
     )
+    sso_provider = admin_client.create_sso_provider(_sso_provider_request(f"sso-{tag}"))
     sso = admin_client.create_sso_credential(
-        user.id, sdk.NewSsoCredential(email=f"{tag}@example.com")
+        user.id,
+        sdk.NewSsoCredential(
+            bootstrap_value=f"{tag}@example.com", provider_id=sso_provider.id
+        ),
     )
     call(
         "PUT",
         f"/admin/api/users/{user.id}/credentials/sso/{sso.id}",
-        {"email": f"{tag}@example.org"},
+        {"bootstrap_value": f"{tag}@example.org", "provider_id": sso_provider.id},
     )
     cert = admin_client.issue_certificate_credential(
         user.id,

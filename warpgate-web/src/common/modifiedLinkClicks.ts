@@ -1,4 +1,4 @@
-// use:link cancels click events independently of modifier, undo it
+// The link attachment cancels click events independently of modifier, undo it
 window.addEventListener(
     'click',
     e => {

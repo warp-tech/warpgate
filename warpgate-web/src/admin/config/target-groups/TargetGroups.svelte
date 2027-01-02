@@ -10,10 +10,9 @@
         type PaginatedResponse,
     } from 'common/ItemList.svelte'
     import ListOverflowMenu from 'common/ListOverflowMenu.svelte'
+    import { link } from 'common/link'
     import OnboardingHint from 'common/OnboardingHint.svelte'
-    import { compare as naturalCompareFactory } from 'natural-orderby'
     import { from, map, type Observable } from 'rxjs'
-    import { link } from 'svelte-spa-router'
 
     function getTargetGroups(
         options: LoadOptions,
@@ -25,17 +24,10 @@
                 const matching = search
                     ? groups.filter(g => g.name.toLowerCase().includes(search))
                     : groups
-                const sorted = matching.sort((a, b) =>
-                    naturalCompareFactory()(
-                        a.name.toLowerCase(),
-                        b.name.toLowerCase(),
-                    ),
-                )
-
                 return {
-                    items: sorted,
+                    items: matching,
                     offset: 0,
-                    total: sorted.length,
+                    total: matching.length,
                 }
             }),
         )
@@ -77,10 +69,12 @@
     <div class="page-summary-bar">
         <h1>target groups</h1>
         <a
-            class="btn btn-primary ms-auto"
+            class={[
+                'btn btn-primary ms-auto',
+                { disabled: !$adminPermissions.targetsCreate },
+            ]}
             href="/manage/target-groups/create"
-            class:disabled={!$adminPermissions.targetsCreate}
-            use:link
+            {@attach link}
         >
             Add a group
         </a>
@@ -109,7 +103,7 @@
             <a
                 class="list-group-item list-group-item-action"
                 href="/manage/target-groups/{group.id}"
-                use:link
+                {@attach link}
             >
                 {@render cells(group)}
             </a>
