@@ -82,6 +82,15 @@ where
         }
     }
 
+    /// Waits for the peer's first bytes and keeps them for [`Self::recv`].
+    /// Returns false if the connection ends before any arrive.
+    pub async fn wait_for_peer(&mut self) -> bool {
+        matches!(
+            self.stream.read_buf(&mut self.inbound_buffer).await,
+            Ok(read_bytes) if read_bytes > 0
+        )
+    }
+
     pub fn reset_sequence_id(&mut self) {
         self.codec.reset_seq_id();
     }
@@ -120,7 +129,33 @@ fn effective_max_packet(negotiated: u32) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{DuplexStream, duplex};
+    use warpgate_tls::ServerTlsStream;
+
     use super::*;
+
+    fn stream(io: DuplexStream) -> MySqlStream<DuplexStream, ServerTlsStream<DuplexStream>> {
+        MySqlStream::new(io)
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_hangs_up_in_silence_is_not_waited_for() {
+        let (server, client) = duplex(64);
+        drop(client);
+        assert!(!stream(server).wait_for_peer().await);
+    }
+
+    #[tokio::test]
+    async fn the_first_bytes_of_a_peer_are_kept_for_recv() {
+        let (server, mut client) = duplex(64);
+        // One packet: 2 bytes of payload, sequence id 0
+        client.write_all(&[2, 0, 0, 0, b'h', b'i']).await.unwrap();
+        drop(client);
+
+        let mut stream = stream(server);
+        assert!(stream.wait_for_peer().await);
+        assert_eq!(stream.recv().await.unwrap().unwrap().as_ref(), b"hi");
+    }
 
     #[test]
     fn max_packet_is_clamped() {

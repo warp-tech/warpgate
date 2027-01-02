@@ -8,6 +8,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 use tracing::{error, info, info_span, trace, warn};
 use warpgate_common::auth::{AuthSelector, redacted_selector};
+use warpgate_common::helpers::net::PortKnock;
 use warpgate_common::helpers::rng::get_crypto_rng;
 use warpgate_common::{PostQuantumService, Protocol, Secret, TargetMySqlOptions, UserSessionId};
 use warpgate_core::{
@@ -151,7 +152,14 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> MySqlSession<S> {
             auth_plugin: Some(AuthPlugin::MySqlNativePassword),
         };
         self.stream.push(&handshake, ())?;
-        self.stream.flush().await?;
+        // A client only speaks after this handshake. One that closes the
+        // connection without sending a byte was a port knock.
+        let answered = self.stream.flush().await.is_ok() && self.stream.wait_for_peer().await;
+        if !answered {
+            // Deletes the session instead of ending it.
+            self.server_handle.lock().await.mark_provisional();
+            return Err(PortKnock.into());
+        }
 
         let resp = loop {
             let Some(payload) = self.stream.recv().await? else {

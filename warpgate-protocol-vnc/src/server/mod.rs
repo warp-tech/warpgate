@@ -12,7 +12,7 @@ use futures::future::BoxFuture;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{Instrument, debug, error, info, info_span, warn};
-use warpgate_common::helpers::net::accept_loop;
+use warpgate_common::helpers::net::{PortKnock, SpeaksFirst, accept_loop};
 use warpgate_common::{ListenEndpoint, Protocol, TargetVncOptions};
 use warpgate_core::recordings::DesktopRecorder;
 use warpgate_core::{
@@ -29,8 +29,9 @@ use self::protocol::{
     read_client_messages, write_desktop_size, write_raw_rect, write_server_init,
 };
 use self::rfb::{
-    SecurityType, server_apple_dh_auth, server_negotiate_security, server_read_client_init,
-    server_read_plain_credentials, server_vencrypt_sub_negotiate, server_write_security_result,
+    SecurityType, server_apple_dh_auth, server_exchange_versions, server_negotiate_security,
+    server_read_client_init, server_read_plain_credentials, server_vencrypt_sub_negotiate,
+    server_write_security_result,
 };
 use crate::PROTOCOL_NAME;
 
@@ -52,6 +53,7 @@ pub async fn bind_server(
             "VNC connection",
             listener,
             proxy_protocol,
+            SpeaksFirst::Server,
             services.login_protection.clone(),
             move |stream, remote_address, pre_auth| {
                 let tls_config = tls_config.clone();
@@ -87,6 +89,9 @@ pub async fn bind_server(
                             remote_address,
                         ).instrument(span.clone()) => span.in_scope(|| match result {
                             Ok(()) => info!("Session ended"),
+                            Err(error) if error.is::<PortKnock>() => {
+                                debug!(%remote_address, "Client closed connection without sending anything");
+                            }
                             Err(error) => error!(%error, "Session failed"),
                         }),
                         _ = abort_rx.recv() => span.in_scope(|| {
@@ -149,7 +154,15 @@ async fn negotiate_and_authorize(
     let ard_enabled = services.config.lock().await.store.vnc.enable_ard_auth;
     let allow_apple_dh = ard_enabled && !tls_config.post_quantum_required().await?;
 
-    // ProtocolVersion + security-type negotiation, then branch per chosen type to get
+    // A viewer only speaks after our ProtocolVersion. One that closes the
+    // connection without sending a byte was a port knock.
+    if !server_exchange_versions(&mut stream).await? {
+        // Deletes the session instead of ending it.
+        server_handle.lock().await.mark_provisional();
+        return Err(PortKnock.into());
+    }
+
+    // Security-type negotiation, then branch per chosen type to get
     // the (possibly TLS-upgraded) viewer stream and the credentials it carries.
     let (mut viewer, username, password): (Box<dyn ViewerStream>, _, _) =
         match server_negotiate_security(&mut stream, allow_apple_dh).await? {

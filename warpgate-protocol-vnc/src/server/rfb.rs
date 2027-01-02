@@ -56,21 +56,24 @@ impl SecurityType {
 /// the listener opts into it (it doesn't wrap the session in TLS); VeNCrypt is always offered.
 const VIEWER_SECURITY_TYPES: [SecurityType; 2] = [SecurityType::VeNCrypt, SecurityType::AppleDh];
 
-/// RFB ProtocolVersion exchange, then offer the supported security types and read
-/// the client's choice. `allow_apple_dh` gates the cleartext Apple-DH (ARD) type.
-pub async fn server_negotiate_security<S>(
-    stream: &mut S,
-    allow_apple_dh: bool,
-) -> Result<SecurityType>
+/// RFB ProtocolVersion exchange. Returns false if the connection ends before
+/// the viewer has sent anything.
+pub async fn server_exchange_versions<S>(stream: &mut S) -> Result<bool>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    stream.write_all(RFB_VERSION).await?;
-    stream.flush().await?;
-
     let mut client_version = [0u8; 12];
+    let (first, rest) = client_version.split_at_mut(1);
+    let answer = async {
+        stream.write_all(RFB_VERSION).await?;
+        stream.flush().await?;
+        stream.read(first).await
+    };
+    if !matches!(answer.await, Ok(1)) {
+        return Ok(false);
+    }
     stream
-        .read_exact(&mut client_version)
+        .read_exact(rest)
         .await
         .context("reading client RFB version")?;
 
@@ -78,7 +81,18 @@ where
         version = %String::from_utf8_lossy(&client_version).trim_end(),
         "viewer RFB version"
     );
+    Ok(true)
+}
 
+/// Offer the supported security types and read the client's choice.
+/// `allow_apple_dh` gates the cleartext Apple-DH (ARD) type.
+pub async fn server_negotiate_security<S>(
+    stream: &mut S,
+    allow_apple_dh: bool,
+) -> Result<SecurityType>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let offered: Vec<SecurityType> = VIEWER_SECURITY_TYPES
         .into_iter()
         .filter(|t| allow_apple_dh || *t != SecurityType::AppleDh)
@@ -298,4 +312,56 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     stream.read_u8().await.context("reading ClientInit")
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::duplex;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn versions_are_exchanged() {
+        let (mut server, mut viewer) = duplex(64);
+        viewer.write_all(RFB_VERSION).await.unwrap();
+
+        assert!(server_exchange_versions(&mut server).await.unwrap());
+        let mut greeting = [0u8; 12];
+        viewer.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(&greeting, RFB_VERSION);
+    }
+
+    /// A port knock that is still open after the listener's check.
+    #[tokio::test]
+    async fn a_viewer_that_hangs_up_in_silence_has_not_answered() {
+        let (mut server, mut viewer) = duplex(64);
+        let hang_up = async {
+            viewer.read_exact(&mut [0u8; 12]).await.unwrap();
+            drop(viewer);
+        };
+
+        let (answered, ()) = tokio::join!(server_exchange_versions(&mut server), hang_up);
+        assert!(!answered.unwrap());
+    }
+
+    /// A knock that resets the connection fails the write of the greeting.
+    #[tokio::test]
+    async fn a_viewer_that_is_gone_before_the_greeting_has_not_answered() {
+        let (mut server, viewer) = duplex(64);
+        drop(viewer);
+        assert!(!server_exchange_versions(&mut server).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_viewer_that_hangs_up_mid_version_is_an_error() {
+        let (mut server, mut viewer) = duplex(64);
+        let hang_up = async {
+            viewer.write_all(b"RFB").await.unwrap();
+            viewer.read_exact(&mut [0u8; 12]).await.unwrap();
+            drop(viewer);
+        };
+
+        let (answered, ()) = tokio::join!(server_exchange_versions(&mut server), hang_up);
+        assert!(answered.is_err());
+    }
 }

@@ -1,6 +1,7 @@
 use std::error::Error;
 
 use warpgate_common::WarpgateError;
+use warpgate_common::helpers::net::PortKnock;
 use warpgate_database_protocols::error::Error as SqlxError;
 use warpgate_tls::{MaybeTlsStreamError, RustlsSetupError};
 
@@ -12,6 +13,8 @@ pub enum MySqlError {
     ProtocolError(String),
     #[error("sudden disconnection")]
     Eof,
+    #[error(transparent)]
+    PortKnock(#[from] PortKnock),
     #[error("server doesn't offer TLS")]
     TlsNotSupported,
     #[error("client doesn't support TLS")]

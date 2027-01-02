@@ -23,6 +23,24 @@ use crate::WarpgateError;
 /// is assumed to be a port knock / LB test
 const KNOCK_TIMEOUT: Duration = Duration::from_millis(1000);
 
+/// Which side of a protocol sends the first bytes
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SpeaksFirst {
+    /// The client sends without waiting for the server
+    Client,
+    /// The client waits for the server's greeting. To the listener it looks
+    /// like a port knock that is still open. The handler tells them apart
+    /// after the greeting: see [`PortKnock`]
+    Server,
+}
+
+/// A port knock / LB test where the [server speaks first](SpeaksFirst::Server):
+/// the client closed the connection without answering the greeting. It is not
+/// an error and must leave no session behind
+#[derive(Debug, thiserror::Error)]
+#[error("client closed the connection without sending anything")]
+pub struct PortKnock;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreAuthLimits {
     /// Per-listener cap. At the cap, a new connection closes the oldest one of
@@ -270,6 +288,7 @@ pub async fn accept_loop<S, F, Fut>(
     tokio_task_name: &str,
     mut listener: S,
     proxy_protocol: bool,
+    speaks_first: SpeaksFirst,
     policy: Arc<dyn PreAuthPolicy>,
     handler: F,
 ) where
@@ -295,7 +314,9 @@ pub async fn accept_loop<S, F, Fut>(
         let spawned = tokio::task::Builder::new()
             .name(tokio_task_name)
             .spawn(async move {
-                let Some(remote_address) = accept_client(&mut stream, proxy_protocol).await else {
+                let Some(remote_address) =
+                    accept_client(&mut stream, proxy_protocol, speaks_first).await
+                else {
                     return;
                 };
                 let limits = match policy.limits().await {
@@ -436,15 +457,34 @@ fn log_failure(result: anyhow::Result<()>) {
 /// is on, reads the header.
 ///
 /// Returns None if the connection was a port knock
-pub async fn accept_client(stream: &mut TcpStream, proxy_protocol: bool) -> Option<SocketAddr> {
+pub async fn accept_client(
+    stream: &mut TcpStream,
+    proxy_protocol: bool,
+    speaks_first: SpeaksFirst,
+) -> Option<SocketAddr> {
     let _ = stream.set_nodelay(true);
 
-    if is_closed(stream, KNOCK_TIMEOUT).await {
+    // Only wait where the peer sends first: a PROXY header, or a protocol
+    // where the client speaks first. Elsewhere the client is waiting for the
+    // greeting, and a knock that is still open is left to the handler
+    let peer_sends_first = proxy_protocol || speaks_first == SpeaksFirst::Client;
+    let budget = if peer_sends_first {
+        KNOCK_TIMEOUT
+    } else {
+        Duration::ZERO
+    };
+    if is_closed(stream, budget).await {
         return None;
     }
 
     let address = match remote_address(stream, proxy_protocol).await {
         Ok(address) => address,
+        // Without the wait, a knock can reset the connection before its
+        // address is read. A reset connection has no peer address
+        Err(_) if !peer_sends_first && stream.peer_addr().is_err() => {
+            debug!("Client closed connection immediately");
+            return None;
+        }
         Err(error) => {
             warn!(%error, "Failed to read PROXY protocol header");
             return None;
@@ -486,9 +526,19 @@ mod tests {
 
     const V1_HEADER: &[u8] = b"PROXY TCP4 1.2.3.4 5.6.7.8 1111 2222\r\n";
 
+    /// A listener with PROXY protocol on, where the client speaks first.
+    async fn accept(payload: &'static [u8], keep_open: bool) -> Option<SocketAddr> {
+        accept_on(true, SpeaksFirst::Client, payload, keep_open).await
+    }
+
     /// Runs `accept_client` against a client that writes `payload` and then hangs up
     /// unless `keep_open` holds it.
-    async fn accept(payload: &'static [u8], keep_open: bool) -> Option<SocketAddr> {
+    async fn accept_on(
+        proxy_protocol: bool,
+        speaks_first: SpeaksFirst,
+        payload: &'static [u8],
+        keep_open: bool,
+    ) -> Option<SocketAddr> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
 
@@ -502,7 +552,12 @@ mod tests {
         });
 
         let (mut stream, _) = listener.accept().await.unwrap();
-        let result = accept_client(&mut stream, true).await;
+        if !keep_open {
+            // The client has to be done first: a listener that does not wait
+            // only finds a hangup that is already there
+            stream.peek(&mut [0]).await.unwrap();
+        }
+        let result = accept_client(&mut stream, proxy_protocol, speaks_first).await;
         client.abort();
         result
     }
@@ -522,12 +577,47 @@ mod tests {
     /// A client that has nothing to say yet (server-speaks-first protocols).
     #[tokio::test]
     async fn header_then_silence_is_a_client() {
-        assert!(accept(V1_HEADER, true).await.is_some());
+        assert!(
+            accept_on(true, SpeaksFirst::Server, V1_HEADER, true)
+                .await
+                .is_some()
+        );
     }
 
     #[tokio::test]
     async fn bare_connect_and_close_is_a_knock() {
         assert_eq!(accept(b"", false).await, None);
+    }
+
+    /// A MySQL or VNC client waits for the server's greeting. Waiting for the
+    /// client as well would hold every connection for `KNOCK_TIMEOUT`.
+    #[tokio::test]
+    async fn a_silent_client_is_admitted_at_once_where_the_server_speaks_first() {
+        let accepted = timeout(
+            KNOCK_TIMEOUT / 2,
+            accept_on(false, SpeaksFirst::Server, b"", true),
+        )
+        .await;
+        assert!(accepted.expect("waited for the client").is_some());
+    }
+
+    /// A silent SSH, Postgres, RDP or SOCKS client can still turn out to be a knock.
+    #[tokio::test]
+    async fn a_silent_client_is_waited_for_where_the_client_speaks_first() {
+        let accepted = timeout(
+            KNOCK_TIMEOUT / 2,
+            accept_on(false, SpeaksFirst::Client, b"", true),
+        )
+        .await;
+        assert!(accepted.is_err(), "did not wait for the client");
+    }
+
+    #[tokio::test]
+    async fn bare_connect_and_close_is_a_knock_where_the_server_speaks_first() {
+        assert_eq!(
+            accept_on(false, SpeaksFirst::Server, b"", false).await,
+            None
+        );
     }
 
     struct FakePolicy {
@@ -578,6 +668,7 @@ mod tests {
             "test",
             incoming,
             false,
+            SpeaksFirst::Client,
             policy.clone(),
             move |mut stream: TcpStream, _, pre_auth: PreAuth| {
                 pre_auths.pre_auths.lock().unwrap().push(pre_auth.clone());

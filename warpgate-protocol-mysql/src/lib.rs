@@ -9,12 +9,13 @@ use std::fmt::Debug;
 use anyhow::{Context, Result};
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use tracing::{Instrument, error, info, warn};
-use warpgate_common::helpers::net::accept_loop;
+use tracing::{Instrument, debug, error, info, warn};
+use warpgate_common::helpers::net::{SpeaksFirst, accept_loop};
 use warpgate_common::{ListenEndpoint, Protocol};
 use warpgate_core::{AbortSessionHandle, ProtocolServer, Services, State, UserSessionStateInit};
 use warpgate_tls::{PostQuantumPreferringServerConfig, TlsCertificateAndPrivateKey};
 
+use crate::error::MySqlError;
 use crate::session::MySqlSession;
 
 pub struct MySQLProtocolServer {
@@ -55,6 +56,7 @@ impl ProtocolServer for MySQLProtocolServer {
                 "MySQL connection",
                 listener,
                 proxy_protocol,
+                SpeaksFirst::Server,
                 services.login_protection.clone(),
                 move |stream, remote_address, pre_auth| {
                     let tls_config = tls_config.clone();
@@ -88,6 +90,9 @@ impl ProtocolServer for MySQLProtocolServer {
                         tokio::select! {
                             result = session.run().instrument(span) => match result {
                                 Ok(()) => info!("Session ended"),
+                                Err(MySqlError::PortKnock(_)) => {
+                                    debug!(%remote_address, "Client closed connection without sending anything");
+                                }
                                 Err(e) => error!(error=%e, "Session failed"),
                             },
                             _ = abort_rx.recv() => {

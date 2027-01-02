@@ -25,7 +25,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::*;
-use warpgate_common::helpers::net::{PreAuth, accept_loop};
+use warpgate_common::helpers::net::{PreAuth, SpeaksFirst, accept_loop};
 use warpgate_common::{ListenEndpoint, Protocol};
 use warpgate_core::{AbortSessionHandle, Services, State, UserSessionStateInit};
 use warpgate_db_entities::Parameters;
@@ -88,6 +88,7 @@ pub async fn bind_server(
             "SSH connection",
             listener,
             proxy_protocol,
+            SpeaksFirst::Client,
             services.login_protection.clone(),
             move |stream, remote_address, pre_auth| {
                 let russh_config_init = russh_config_init.clone();
