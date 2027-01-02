@@ -95,6 +95,49 @@ impl Recorder for KubernetesRecorder {
     }
 }
 
+/// Returns whether request and response bodies for `api_path` must be omitted
+/// from API recordings so Secret payloads and bearer tokens are not persisted.
+///
+/// Mirrors Kubernetes's own audit policy (`Metadata` level for Secrets,
+/// TokenRequests and TokenReviews):
+/// - `/api/v1/secrets` and `/api/v1/namespaces/{ns}/secrets[/{name}[/...]]`
+/// - `/api/v1/namespaces/{ns}/serviceaccounts/{name}/token`
+/// - `/apis/authentication.k8s.io/{version}/tokenreviews[/{...}]`
+///
+/// Percent-decodes and resolves `.`/`..` segments the same way the API server
+/// routes `URL.Path`, so encoded segments (`%73ecrets`, `..%2Fsecrets`) cannot
+/// bypass redaction.
+pub(crate) fn omits_recorded_bodies(api_path: &str) -> bool {
+    let decoded = percent_encoding::percent_decode_str(api_path).decode_utf8_lossy();
+    let mut segments = Vec::new();
+    for segment in decoded.split('/').filter(|s| !s.is_empty()) {
+        match segment {
+            "." => {}
+            ".." => {
+                segments.pop();
+            }
+            s => segments.push(s),
+        }
+    }
+
+    matches!(
+        segments.as_slice(),
+        ["api", "v1", "secrets", ..]
+            | ["api", "v1", "namespaces", _, "secrets", ..]
+            | [
+                "api",
+                "v1",
+                "namespaces",
+                _,
+                "serviceaccounts",
+                _,
+                "token",
+                ..
+            ]
+            | ["apis", "authentication.k8s.io", _, "tokenreviews", ..]
+    )
+}
+
 /// Decodes a gzip-encoded upstream response body for the recording. The proxy
 /// forwards the body still encoded; only the recording stores it decoded.
 ///
@@ -175,7 +218,7 @@ pub(crate) mod tests {
 
     use bytes::Bytes;
 
-    use super::decode_response_body_for_recording as decode;
+    use super::{decode_response_body_for_recording as decode, omits_recorded_bodies};
 
     pub(crate) fn gzip_member(data: &[u8]) -> Vec<u8> {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -245,5 +288,46 @@ pub(crate) mod tests {
     fn corrupt_gzip_is_recorded_empty() {
         let body = Bytes::from_static(b"definitely not gzip");
         assert!(decode(Some(&header("gzip")), &body, 1024).is_empty());
+    }
+
+    #[test]
+    fn sensitive_api_paths_omit_recorded_bodies() {
+        for path in [
+            "/api/v1/secrets",
+            "/api/v1/secrets/",
+            "/api/v1/namespaces/default/secrets",
+            "/api/v1/namespaces/default/secrets/db-creds",
+            "/api/v1/namespaces/default/secrets/db-creds/status",
+            "/api/v1//namespaces/default//secrets/db-creds",
+            "/api/v1/namespaces/default/serviceaccounts/app/token",
+            "/apis/authentication.k8s.io/v1/tokenreviews",
+            "/apis/authentication.k8s.io/v1beta1/tokenreviews",
+            "/api/v1/namespaces/default/%73ecrets/db-creds",
+            "/api/v1/namespaces/default/pods/..%2Fsecrets/db-creds",
+            "/api/v1/namespaces/default/serviceaccounts/app/%74oken",
+        ] {
+            assert!(omits_recorded_bodies(path), "expected redaction for {path}");
+        }
+    }
+
+    #[test]
+    fn non_sensitive_api_paths_keep_recorded_bodies() {
+        for path in [
+            "/api/v1/pods",
+            "/api/v1/namespaces/default/pods",
+            "/api/v1/namespaces/default/pods/secrets",
+            "/api/v1/namespaces/secrets/pods",
+            "/api/v1/namespaces/default/configmaps/app",
+            "/api/v1/namespaces/default/serviceaccounts",
+            "/api/v1/namespaces/default/serviceaccounts/app",
+            "/api/v1/namespaces/default/serviceaccounts/token",
+            "/apis/authentication.k8s.io/v1/selfsubjectreviews",
+            "/version",
+        ] {
+            assert!(
+                !omits_recorded_bodies(path),
+                "unexpected redaction for {path}"
+            );
+        }
     }
 }
