@@ -18,7 +18,7 @@ workflows:
         - 'actions/setup-node@v7.2.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'rlespinasse/github-slug-action@v5.7.1'
-        - 'softprops/action-gh-release@v3.1.0'
+        - 'softprops/action-gh-release@v3.1.1'
         - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/cargo-deny.yml':
         - 'actions/checkout@v7.0.1'
@@ -226,9 +226,9 @@ dependencies:
         commit: 'sha1-881c63bd87e38389154debd8331404ce7ca8a3ab'
         owner_id: 71096353
         repo_id: 351211695
-    'softprops/action-gh-release@v3.1.0':
-        ref: 'v3.1.0'
-        commit: 'sha1-b8fc24e13ab96efed5a0dd7ec0e96411a26065e3'
+    'softprops/action-gh-release@v3.1.1':
+        ref: 'v3.1.1'
+        commit: 'sha1-4b16ca36ffa01f3b44351ceb81325d21f48602d5'
         owner_id: 2242
         repo_id: 204253808
     'sonarsource/sonarqube-scan-action@v8.5.0':
