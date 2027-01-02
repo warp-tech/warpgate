@@ -183,7 +183,7 @@
                 <strong>
                     Anyone who can edit an item's tags
                     {isAzure
-                        ? '(Key Vault Secrets Officer or Crypto Officer)'
+                        ? '(Key Vault Secrets Officer, Crypto Officer or Crypto User)'
                         : '(write access to its custom metadata)'}
                     can make it available through this backend.
                 </strong>

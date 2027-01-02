@@ -452,18 +452,14 @@ fn check_signing_still_possible(
     if updated.refuses_signing() && !certificate_targets.is_empty() {
         return Err(WarpgateError::InvalidRequest(format!(
             "SSH signing roles have no tags, so an allowed path is needed (such as ssh/sign/role) for: {}",
-            join(certificate_targets)
+            certificate_targets
+                .into_iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
         )));
     }
     Ok(())
-}
-
-fn join<'a>(users: impl IntoIterator<Item = &'a SecretReferenceUsageInstance>) -> String {
-    users
-        .into_iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 #[derive(Default)]
@@ -481,12 +477,14 @@ impl BackendUsage {
     fn in_use_message(&self) -> String {
         format!(
             "This secret backend is used by {}",
-            join(
-                self.references
-                    .values()
-                    .flatten()
-                    .chain(&self.certificate_targets)
-            )
+            self.references
+                .values()
+                .flatten()
+                .chain(&self.certificate_targets)
+                .into_iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
         )
     }
 }
