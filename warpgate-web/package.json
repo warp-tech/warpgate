@@ -28,11 +28,11 @@
         "@fortawesome/free-brands-svg-icons": "^7.3.1",
         "@fortawesome/free-regular-svg-icons": "^7.3.1",
         "@fortawesome/free-solid-svg-icons": "^7.3.1",
-        "@openapitools/openapi-generator-cli": "^2.44.1",
+        "@openapitools/openapi-generator-cli": "^2.45.0",
         "@otplib/plugin-base32-enc-dec": "^12.0.1",
         "@otplib/plugin-crypto-js": "^12.0.1",
         "@otplib/preset-browser": "^12.0.1",
-        "@sveltejs/vite-plugin-svelte": "^7.3.3",
+        "@sveltejs/vite-plugin-svelte": "^7.4.0",
         "@sveltestrap/sveltestrap": "^7",
         "@tsconfig/svelte": "^5.0.9",
         "@types/qrcode": "^1.5.6",
@@ -49,8 +49,8 @@
         "rxjs": "^7.8.2",
         "sass": "1.78",
         "snarkdown": "^2.0.0",
-        "svelte": "^5.62.0",
-        "svelte-check": "^4.8.1",
+        "svelte": "^5.63.0",
+        "svelte-check": "^4.8.2",
         "svelte-fa": "^4.0.4",
         "svelte-intersection-observer": "^2.2.0",
         "svelte-observable": "^0.4.0",
@@ -59,7 +59,7 @@
         "thenby": "^1.4.1",
         "tslib": "^2.9.1",
         "typescript": "^5.9.3",
-        "vite": "^8.4.4",
+        "vite": "^8.4.6",
         "zmodem.js": "^0.1.10"
     },
     "overrides": {
@@ -68,7 +68,7 @@
         }
     },
     "dependencies": {
-        "@tanstack/svelte-virtual": "^3.14.4",
+        "@tanstack/svelte-virtual": "^3.14.6",
         "core-js": "^3.52.0",
         "natural-orderby": "^5.0.0"
     }
