@@ -1,8 +1,8 @@
 <script lang="ts">
     import { FormGroup } from '@sveltestrap/sveltestrap'
     import {
-        BackendType,
         type BackendItem,
+        BackendType,
         type SecretBackendSummary,
         type SSHTargetAuthSshTargetCertificateAuth,
     } from 'admin/lib/api'

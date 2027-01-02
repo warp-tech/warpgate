@@ -1,8 +1,8 @@
 <script module lang="ts">
     import {
         api,
-        BackendType,
         type BackendItem,
+        BackendType,
         type SecretBackendSummary,
         type SecretReferenceUsage,
         type SecretReferenceUsageInstance,
