@@ -154,6 +154,7 @@ pub struct SsoTestResult {
     pub manages_all_admin_roles: bool,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(ApiResponse)]
 enum GetSsoTestResultResponse {
     #[oai(status = 200)]
@@ -321,10 +322,15 @@ impl Api {
         code: Query<Option<String>>,
         state: Query<Option<String>>,
     ) -> Result<Response<ReturnToSsoResponse>, WarpgateError> {
-        let url = self
-            .api_return_to_sso_get_common(req, session, ctx, code.as_ref(), state.as_ref())
-            .await?
-            .unwrap_or_else(|x| make_redirect_url(&x));
+        let url = Box::pin(self.api_return_to_sso_get_common(
+            req,
+            session,
+            ctx,
+            code.as_ref(),
+            state.as_ref(),
+        ))
+        .await?
+        .unwrap_or_else(|x| make_redirect_url(&x));
 
         Ok(Response::new(ReturnToSsoResponse::Ok).header("Location", url))
     }
@@ -342,16 +348,15 @@ impl Api {
         data: Form<ReturnToSsoFormData>,
         state: Query<Option<String>>,
     ) -> Result<Response<HtmlRedirectResponse>, WarpgateError> {
-        let url = self
-            .api_return_to_sso_get_common(
-                req,
-                session,
-                ctx,
-                data.code.as_ref(),
-                data.state.as_ref().or(state.as_ref()),
-            )
-            .await?
-            .unwrap_or_else(|x| make_redirect_url(&x));
+        let url = Box::pin(self.api_return_to_sso_get_common(
+            req,
+            session,
+            ctx,
+            data.code.as_ref(),
+            data.state.as_ref().or(state.as_ref()),
+        ))
+        .await?
+        .unwrap_or_else(|x| make_redirect_url(&x));
 
         html_redirect(&url)
     }

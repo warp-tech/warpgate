@@ -412,15 +412,16 @@ impl ServerSession {
         mut recording: Option<TrafficRecording>,
         open_handle: ChannelOpenHandle,
     ) {
-        let mut connection = None;
-        if let (ChannelOperation::OpenDirectTCPIP(params), Some(target)) =
+        let connection = if let (ChannelOperation::OpenDirectTCPIP(params), Some(target)) =
             (&operation, self.target.tcp_target())
         {
             // The destination is the TCP target, not the address that the
             // client asked for
             recording = Some(direct_tcpip_recording(&target.host, target.port, params));
-            connection = Some(LoggedConnection::new(params));
-        }
+            Some(LoggedConnection::new(params))
+        } else {
+            None
+        };
         let session = matches!(operation, ChannelOperation::OpenShell);
         let id =
             self.channels

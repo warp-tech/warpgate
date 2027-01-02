@@ -417,7 +417,7 @@ async fn authenticate(
 
             let Some(username) = warpgate_core::resolve_and_map_sso_user(
                 services.config_provider.as_ref(),
-                &provider_config,
+                provider_config,
                 &response,
             )
             .await

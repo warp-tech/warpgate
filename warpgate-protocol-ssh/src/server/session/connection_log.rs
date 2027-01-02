@@ -1,5 +1,6 @@
 //! Port forward connections reported on the shell of a TCP target
 
+use std::fmt::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -69,7 +70,7 @@ impl ServerSession {
             return;
         };
         if skipped > 0 {
-            message += &format!(" ({skipped} lines skipped)");
+            let _ = write!(message, " ({skipped} lines skipped)");
         }
         let line = service_message_line(&message);
         for (channel, slot) in channels.into_iter().zip(slots) {
@@ -104,7 +105,7 @@ impl ServerSession {
     }
 
     /// A connection that the target never accepted has no closing line
-    pub(super) fn log_connection_closed(&mut self, connection: LoggedConnection) {
+    pub(super) fn log_connection_closed(&mut self, connection: &LoggedConnection) {
         if let Some(connected_at) = connection.connected_at {
             let lasted = Duration::from_secs(connected_at.elapsed().as_secs());
             let lasted = humantime::format_duration(lasted);

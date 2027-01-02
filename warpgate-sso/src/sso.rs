@@ -388,8 +388,8 @@ impl SsoClient {
             auth_url,
             csrf_token,
             nonce,
-            pkce_verifier,
             redirect_url,
+            pkce_verifier,
         })
     }
 

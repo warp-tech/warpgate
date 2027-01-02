@@ -173,7 +173,7 @@ impl SecretBackendRegistry {
                 .await
         }
         .await;
-        let version = version.map(|v| format!("/{v}")).unwrap_or_default();
+        let version = version.map_or_default(|v| format!("/{v}"));
         let fields = if with_fields { " with fields" } else { "" };
         audit_browse(name, &format!("{item}{version}{fields}"), result.is_ok());
         result

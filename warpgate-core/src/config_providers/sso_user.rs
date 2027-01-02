@@ -35,7 +35,7 @@ pub async fn resolve_and_map_sso_user<C: ConfigProvider + Send + ?Sized>(
 
     let mappings = &provider_config.role_mappings;
     if let Some(remote_groups) = &response.access_roles {
-        let managed_role_names = managed_role_names(mappings.as_ref());
+        let managed_role_names = mappings.as_ref().map(managed_role_names);
         let granted = granted_roles(mappings.as_ref(), remote_groups);
 
         debug!(
@@ -47,7 +47,7 @@ pub async fn resolve_and_map_sso_user<C: ConfigProvider + Send + ?Sized>(
 
     if let Some(remote_admins) = response.admin_roles.clone() {
         let admin_map = &provider_config.admin_role_mappings;
-        let managed_admin_names = managed_role_names(admin_map.as_ref());
+        let managed_admin_names = admin_map.as_ref().map(managed_role_names);
 
         let active_admin_names: Vec<String> = remote_admins
             .iter()
@@ -107,9 +107,10 @@ pub fn preview_sso_roles(
     }
 }
 
-/// Roles that SSO role sync grants and revokes. `None` means all roles
-fn managed_role_names(mappings: Option<&RoleMappings>) -> Option<Vec<String>> {
-    mappings.map(|m| m.values().flatten().cloned().collect())
+/// Roles that SSO role sync grants and revokes. Without mappings, it manages
+/// all roles
+fn managed_role_names(mappings: &RoleMappings) -> Vec<String> {
+    mappings.values().flatten().cloned().collect()
 }
 
 /// Roles that a provider group maps to. Without mappings, a group maps to the

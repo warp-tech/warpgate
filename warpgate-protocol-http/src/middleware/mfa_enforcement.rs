@@ -46,13 +46,11 @@ impl SurfacePath {
         Some(match (method, path) {
             (_, "" | "/" | "/api/auth/state" | "/api/sso/return") => Self::Bootstrap,
             _ if path.starts_with("/assets/") => Self::Bootstrap,
-            (&Method::GET, "/admin" | "/api/info" | "/api/logo" | "/api/sso/providers") => {
+            (&Method::GET, "/admin" | "/api/info" | "/api/logo" | "/api/sso/providers")
+            | (&Method::POST, "/api/auth/login" | "/api/auth/otp" | "/api/auth/logout") => {
                 Self::Bootstrap
             }
             (&Method::GET, _) if path_match("/api/sso/providers/*/start", path) => Self::Bootstrap,
-            (&Method::POST, "/api/auth/login" | "/api/auth/otp" | "/api/auth/logout") => {
-                Self::Bootstrap
-            }
             (&Method::POST, "/api/profile/credentials/otp" | "/api/sso/logout/redirect") => {
                 Self::MfaSetup
             }

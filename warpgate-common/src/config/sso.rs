@@ -54,7 +54,7 @@ pub enum SsoReturnUrlDomainPreference {
     HostHeader,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Object)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Object)]
 pub struct SsoProviderKubernetesConfig {
     /// Public OIDC client id used by kubectl (kubelogin). Must be listed in the
     /// provider's `additional_trusted_audiences`.
@@ -93,7 +93,7 @@ fn _parse_bootstrap_claim(value: Option<serde_json::Value>) -> ParseResult<Optio
 }
 
 #[derive(
-    Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Object, FromJsonQueryResult,
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Object, FromJsonQueryResult,
 )]
 pub struct SsoProviderConfig {
     #[oai(validator(min_length = 1, max_length = 255))]
@@ -158,7 +158,7 @@ impl SsoProviderConfig {
 
     /// Apple sends no groups, and mappings without groups would take every
     /// mapped role away at each login
-    pub fn check_role_mappings(&self) -> Result<(), &'static str> {
+    pub const fn check_role_mappings(&self) -> Result<(), &'static str> {
         let mapped = self.role_mappings.is_some() || self.admin_role_mappings.is_some();
         if mapped && matches!(self.provider, SsoInternalProviderConfig::Apple(_)) {
             return Err("Apple does not provide groups, role mappings cannot be used");
@@ -167,7 +167,7 @@ impl SsoProviderConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Object)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Object)]
 pub struct RoleClaims {
     /// OIDC claim to read group memberships from (e.g. "groups").
     /// When unset, the warpgate_roles / warpgate_admin_roles claims are used.
@@ -177,7 +177,7 @@ pub struct RoleClaims {
     pub admin_roles_claim: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Object)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Object)]
 pub struct GoogleProviderConfig {
     #[oai(validator(min_length = 1, max_length = 255))]
     pub client_id: String,
@@ -192,7 +192,7 @@ pub struct GoogleProviderConfig {
     pub admin_email: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Object)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Object)]
 pub struct AppleProviderConfig {
     #[oai(validator(min_length = 1, max_length = 255))]
     pub client_id: String,
@@ -205,7 +205,7 @@ pub struct AppleProviderConfig {
     pub team_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Object)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Object)]
 pub struct AzureProviderConfig {
     #[oai(validator(min_length = 1, max_length = 255))]
     pub client_id: String,
@@ -218,7 +218,7 @@ pub struct AzureProviderConfig {
     pub roles: RoleClaims,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Object)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Object)]
 pub struct CustomProviderConfig {
     #[oai(validator(min_length = 1, max_length = 255))]
     pub client_id: String,
@@ -243,7 +243,7 @@ pub struct CustomProviderConfig {
     pub trust_unknown_audiences: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Union)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Union)]
 #[serde(tag = "type")]
 #[oai(rename = "SsoProviderSettings", discriminator_name = "type", one_of)]
 pub enum SsoInternalProviderConfig {

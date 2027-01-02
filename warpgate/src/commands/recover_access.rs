@@ -32,24 +32,23 @@ pub async fn command(params: &GlobalParams, username: Option<&String>) -> Result
         .map(std::convert::TryInto::try_into)
         .collect::<Result<Vec<UserConfig>, _>>()?;
     users.sort_by(|a, b| natural_cmp(&a.username, &b.username));
-    let user = match username {
-        Some(username) => users
+    let user = if let Some(username) = username {
+        users
             .iter_mut()
             .find(|x| x.username.to_lowercase() == username.to_lowercase())
-            .ok_or_else(|| anyhow::anyhow!("User not found"))?,
-        None => {
-            let usernames = users
-                .iter()
-                .map(|user| user.username.as_str())
-                .collect::<Vec<_>>();
-            let selected_index = dialoguer::Select::with_theme(&theme)
-                .with_prompt("Select a user to recover access for")
-                .items(&usernames)
-                .default(0)
-                .interact()?;
-            #[allow(clippy::indexing_slicing)]
-            &mut users[selected_index]
-        }
+            .ok_or_else(|| anyhow::anyhow!("User not found"))?
+    } else {
+        let usernames = users
+            .iter()
+            .map(|user| user.username.as_str())
+            .collect::<Vec<_>>();
+        let selected_index = dialoguer::Select::with_theme(&theme)
+            .with_prompt("Select a user to recover access for")
+            .items(&usernames)
+            .default(0)
+            .interact()?;
+        #[allow(clippy::indexing_slicing)]
+        &mut users[selected_index]
     };
 
     let password = Secret::new(

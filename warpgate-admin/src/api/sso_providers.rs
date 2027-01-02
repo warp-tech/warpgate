@@ -135,6 +135,7 @@ enum GetSsoProvidersResponse {
     Ok(Json<Vec<SsoProviderModel>>),
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(ApiResponse)]
 enum GetSsoProviderResponse {
     #[oai(status = 200)]
@@ -143,6 +144,7 @@ enum GetSsoProviderResponse {
     NotFound,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(ApiResponse)]
 enum CreateSsoProviderResponse {
     #[oai(status = 201)]
@@ -190,22 +192,24 @@ enum PreviewSsoProviderUrlsResponse {
     Ok(Json<SsoProviderUrls>),
 }
 
+// By value, so that it can be passed to `map_err`
+#[allow(clippy::needless_pass_by_value)]
 fn invalid(message: impl ToString) -> WarpgateError {
     WarpgateError::InvalidRequest(message.to_string())
 }
 
+/// Provider kind, issuer URL, discovery URL and client ID
+type SecretDestination<'a> = (
+    Discriminant<SsoInternalProviderConfig>,
+    String,
+    Option<String>,
+    &'a str,
+);
+
 /// The client secret is sent to this issuer and discovery URL for this client ID
 fn secret_destination(
     provider: &SsoInternalProviderConfig,
-) -> Result<
-    (
-        Discriminant<SsoInternalProviderConfig>,
-        String,
-        Option<String>,
-        &str,
-    ),
-    WarpgateError,
-> {
+) -> Result<SecretDestination<'_>, WarpgateError> {
     Ok((
         discriminant(provider),
         provider.issuer_url()?,
@@ -294,7 +298,7 @@ fn require_known_roles(
         .flat_map(|mappings| mappings.values().flatten().map(String::as_str))
         .filter(|role| !known.contains(&role_key(role)))
         .collect();
-    unknown.sort();
+    unknown.sort_unstable();
     unknown.dedup();
     if unknown.is_empty() {
         Ok(())

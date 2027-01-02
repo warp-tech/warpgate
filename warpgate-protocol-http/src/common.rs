@@ -722,7 +722,7 @@ pub async fn inject_request_authorization<E: Endpoint + 'static>(
     };
 
     let Some(auth) = auth else {
-        return Ok(ep.data(ctx).call(req).await?);
+        return ep.data(ctx).call(req).await;
     };
 
     // The only place the user enters the request's log span: before this
@@ -746,7 +746,7 @@ pub async fn inject_request_authorization<E: Endpoint + 'static>(
     if !is_cluster_peer {
         assert_mfa_setup_gate(&actx, surface, &req, &session).await?;
     }
-    Ok(ep.data(actx).data(ctx).call(req).instrument(span).await?)
+    ep.data(actx).data(ctx).call(req).instrument(span).await
 }
 
 #[cfg(test)]

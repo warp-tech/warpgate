@@ -54,7 +54,7 @@ async fn checked(
 ) -> Result<Result<UserSsoCredential, Refusal>, WarpgateError> {
     let provider_id = body
         .provider_id
-        .or(existing.map(|existing| existing.provider_id))
+        .or_else(|| existing.map(|existing| existing.provider_id))
         .filter(|_| body.provider_id.is_some() || body.provider.is_none());
     let provider = match (provider_id, &body.provider) {
         (Some(id), _) => SsoProvider::Entity::find_by_id(id).one(db).await?,

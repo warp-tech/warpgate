@@ -497,7 +497,7 @@ impl VaultBackend {
                     == NameAccess::Allowed,
                 name,
                 kind: ItemKind::SshRole,
-                tags: Default::default(),
+                tags: HashMap::default(),
                 // Signing rejects role names that fail this check
                 enabled: validate_path_segment(&role).is_ok(),
             };
@@ -510,16 +510,13 @@ impl VaultBackend {
 }
 
 /// Returns `false` and marks the listing as truncated if no requests are left
-fn spend(requests: &mut usize, listing: &mut Listing) -> bool {
-    match requests.checked_sub(1) {
-        Some(left) => {
-            *requests = left;
-            true
-        }
-        None => {
-            listing.truncated = true;
-            false
-        }
+const fn spend(requests: &mut usize, listing: &mut Listing) -> bool {
+    if let Some(left) = requests.checked_sub(1) {
+        *requests = left;
+        true
+    } else {
+        listing.truncated = true;
+        false
     }
 }
 

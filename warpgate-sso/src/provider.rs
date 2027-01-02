@@ -19,17 +19,17 @@ struct AppleIDClaims<'a> {
     iss: &'a str,
 }
 
-pub(crate) fn client_id(config: &SsoInternalProviderConfig) -> ClientId {
+pub fn client_id(config: &SsoInternalProviderConfig) -> ClientId {
     ClientId::new(config.client_id().to_owned())
 }
 
-pub(crate) fn issuer_url(config: &SsoInternalProviderConfig) -> Result<IssuerUrl, SsoError> {
+pub fn issuer_url(config: &SsoInternalProviderConfig) -> Result<IssuerUrl, SsoError> {
     Ok(IssuerUrl::new(config.issuer_url()?)?)
 }
 
 /// `secret` is the configured secret. For Apple it is the key that signs a
 /// short-lived client secret
-pub(crate) fn client_secret(
+pub fn client_secret(
     config: &SsoInternalProviderConfig,
     secret: &Secret<String>,
 ) -> Result<ClientSecret, SsoError> {
@@ -76,7 +76,7 @@ pub(crate) fn client_secret(
     )?))
 }
 
-pub(crate) fn extra_parameters(config: &SsoInternalProviderConfig) -> HashMap<String, String> {
+pub fn extra_parameters(config: &SsoInternalProviderConfig) -> HashMap<String, String> {
     match config {
         SsoInternalProviderConfig::Apple(_) => {
             HashMap::from([("response_mode".to_string(), "form_post".to_string())])
@@ -85,13 +85,13 @@ pub(crate) fn extra_parameters(config: &SsoInternalProviderConfig) -> HashMap<St
     }
 }
 
-pub(crate) const fn auth_type(config: &SsoInternalProviderConfig) -> AuthType {
+pub const fn auth_type(config: &SsoInternalProviderConfig) -> AuthType {
     match config {
         SsoInternalProviderConfig::Apple(_) => AuthType::RequestBody,
         _ => AuthType::BasicAuth,
     }
 }
 
-pub(crate) const fn needs_pkce_verifier(config: &SsoInternalProviderConfig) -> bool {
+pub const fn needs_pkce_verifier(config: &SsoInternalProviderConfig) -> bool {
     !matches!(config, SsoInternalProviderConfig::Apple(_))
 }

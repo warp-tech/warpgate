@@ -16,12 +16,12 @@ use russh::keys::{Algorithm, Certificate, EcdsaCurve, HashAlg};
 use warpgate_common::helpers::rng::get_crypto_rng;
 
 /// Certificates are backdated for targets whose clock is behind
-const CLOCK_SKEW: Duration = Duration::from_secs(5 * 60);
+const CLOCK_SKEW: Duration = Duration::from_mins(5);
 /// Only has to cover one handshake
-const LIFETIME: Duration = Duration::from_secs(10 * 60);
+const LIFETIME: Duration = Duration::from_mins(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CaKey {
+pub struct CaKey {
     pub public: KeyData,
     curve: Option<EcdsaCurve>,
 }
@@ -69,7 +69,7 @@ impl CaKey {
         }
     }
 
-    pub fn algorithm(&self) -> SignatureAlgorithm {
+    pub const fn algorithm(&self) -> SignatureAlgorithm {
         match self.curve {
             None => SignatureAlgorithm::Rs512,
             Some(EcdsaCurve::NistP256) => SignatureAlgorithm::Es256,
@@ -118,7 +118,7 @@ impl CaKey {
     }
 }
 
-fn field_size(curve: EcdsaCurve) -> usize {
+const fn field_size(curve: EcdsaCurve) -> usize {
     match curve {
         EcdsaCurve::NistP256 => 32,
         EcdsaCurve::NistP384 => 48,
@@ -139,7 +139,7 @@ fn left_pad(bytes: &[u8], size: usize) -> Result<Vec<u8>, String> {
 
 /// An unsigned user certificate for one principal. It is built twice with the same
 /// fields: first to get the bytes to sign, then with the signature
-pub(crate) struct Unsigned {
+pub struct Unsigned {
     nonce: [u8; 32],
     serial: u64,
     subject: KeyData,

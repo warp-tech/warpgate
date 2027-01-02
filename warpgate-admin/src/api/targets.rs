@@ -204,7 +204,7 @@ impl DetailApi {
                     &err.to_string(),
                 )));
             }
-            Err(err @ ResourceError::ProtocolChange) => {
+            Err(err @ (ResourceError::ProtocolChange | ResourceError::InvalidSecretRef(_))) => {
                 return Ok(UpdateTargetResponse::BadRequest(invalid_field(
                     "options",
                     &err.to_string(),
@@ -213,12 +213,6 @@ impl DetailApi {
             Err(err @ ResourceError::InvalidTlsCa(_)) => {
                 return Ok(UpdateTargetResponse::BadRequest(invalid_field(
                     "options.tls.ca",
-                    &err.to_string(),
-                )));
-            }
-            Err(err @ ResourceError::InvalidSecretRef(_)) => {
-                return Ok(UpdateTargetResponse::BadRequest(invalid_field(
-                    "options",
                     &err.to_string(),
                 )));
             }

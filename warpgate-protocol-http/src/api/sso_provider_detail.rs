@@ -63,6 +63,7 @@ impl Api {
         method = "get",
         operation_id = "start_sso"
     )]
+    #[allow(clippy::too_many_arguments)]
     async fn api_start_sso(
         &self,
         req: &Request,

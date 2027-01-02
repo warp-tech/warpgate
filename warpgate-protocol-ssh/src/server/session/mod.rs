@@ -172,6 +172,7 @@ impl std::fmt::Debug for ServerSession {
 }
 
 impl ServerSession {
+    #[allow(clippy::too_many_arguments)]
     pub async fn start(
         remote_address: SocketAddr,
         services: &Services,
@@ -340,7 +341,7 @@ impl ServerSession {
     /// A forwarded connection gets its closing line here
     fn remove_channel(&mut self, id: Uuid) {
         if let Some(connection) = self.channels.close(id) {
-            self.log_connection_closed(connection);
+            self.log_connection_closed(&connection);
         }
     }
 

@@ -166,7 +166,7 @@ fn http_client(crypto_level: TlsCryptoLevel) -> Result<ReqwestHttpClient, AzureE
     })
 }
 
-pub(crate) fn client_options(crypto_level: TlsCryptoLevel) -> Result<ClientOptions, AzureError> {
+pub fn client_options(crypto_level: TlsCryptoLevel) -> Result<ClientOptions, AzureError> {
     Ok(ClientOptions {
         transport: Some(Transport::new(Arc::new(http_client(crypto_level)?))),
         ..Default::default()

@@ -46,24 +46,28 @@ async fn up(manager: &SchemaManager<'_>, config: &ConfigMigrationValues) -> Resu
             .await?;
     }
 
-    let mut stmt = Query::update();
-    stmt.table(parameters::Entity);
-    let mut imported = false;
-    if let Some(timeout) = config.ssh_inactivity_timeout {
-        stmt.value(Alias::new(INACTIVITY_TIMEOUT), seconds(timeout));
-        imported = true;
-    }
-    if let Some(interval) = config.ssh_keepalive_interval {
-        stmt.value(Alias::new(KEEPALIVE_INTERVAL), seconds(interval));
-        imported = true;
-    }
-    if let Some(timeout) = config.ssh_target_handshake_timeout {
-        // `0s` waited indefinitely
-        let value = (!timeout.is_zero()).then(|| seconds(timeout));
-        stmt.value(Alias::new(TARGET_HANDSHAKE_TIMEOUT), value);
-        imported = true;
-    }
-    if imported {
+    let imported: Vec<_> = [
+        config
+            .ssh_inactivity_timeout
+            .map(|timeout| (INACTIVITY_TIMEOUT, Some(seconds(timeout)))),
+        config
+            .ssh_keepalive_interval
+            .map(|interval| (KEEPALIVE_INTERVAL, Some(seconds(interval)))),
+        config.ssh_target_handshake_timeout.map(|timeout| {
+            // `0s` waited indefinitely
+            let value = (!timeout.is_zero()).then(|| seconds(timeout));
+            (TARGET_HANDSHAKE_TIMEOUT, value)
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !imported.is_empty() {
+        let mut stmt = Query::update();
+        stmt.table(parameters::Entity);
+        for (column, value) in imported {
+            stmt.value(Alias::new(column), value);
+        }
         manager.get_connection().execute(&stmt).await?;
     }
     Ok(())

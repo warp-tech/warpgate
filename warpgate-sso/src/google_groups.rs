@@ -126,7 +126,7 @@ async fn get_access_token(
     Ok(token.access_token)
 }
 
-pub(crate) fn check_key(private_key_pem: &str) -> Result<(), SsoError> {
+pub fn check_key(private_key_pem: &str) -> Result<(), SsoError> {
     EncodingKey::from_rsa_pem(private_key_pem.as_bytes())
         .map(|_| ())
         .map_err(|e| token_error("key is invalid", e))

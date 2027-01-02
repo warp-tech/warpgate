@@ -453,7 +453,7 @@ fn check_signing_still_possible(
         return Err(WarpgateError::InvalidRequest(format!(
             "SSH signing roles have no tags, so an allowed path is needed (such as ssh/sign/role) for: {}",
             certificate_targets
-                .into_iter()
+                .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -481,7 +481,6 @@ impl BackendUsage {
                 .values()
                 .flatten()
                 .chain(&self.certificate_targets)
-                .into_iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ")

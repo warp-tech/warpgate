@@ -1019,15 +1019,14 @@ impl ConfigProvider for DatabaseConfigProvider {
                 granted_by_key.get(&role_key(role_name)),
             ) {
                 (assignment, Some(groups)) => {
-                    let assignment = match assignment {
-                        Some(assignment) => assignment,
-                        None => {
-                            info!("Adding role {role_name} for user {username} (from SSO)");
-                            entities::UserRoleAssignment::Entity::idempotent_grant(
-                                db, user.id, role.id, None,
-                            )
-                            .await?
-                        }
+                    let assignment = if let Some(assignment) = assignment {
+                        assignment
+                    } else {
+                        info!("Adding role {role_name} for user {username} (from SSO)");
+                        entities::UserRoleAssignment::Entity::idempotent_grant(
+                            db, user.id, role.id, None,
+                        )
+                        .await?
                     };
                     // An OIDC bearer login runs on every Kubernetes request.
                     // Unchanged groups must not cost a write

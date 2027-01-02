@@ -178,6 +178,7 @@ pub enum NextStep {
 }
 
 /// What [`TargetPhase::direct_open`] did with a port-forward open
+#[allow(clippy::large_enum_variant)]
 pub enum DirectOpen {
     /// [`TargetPhase::admit`] returns it
     Parked,

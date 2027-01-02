@@ -224,13 +224,12 @@ impl ResponseError for WarpgateError {
             Self::InvalidRequest(_) => poem::http::StatusCode::BAD_REQUEST,
             Self::RequestBodyTooLarge => poem::http::StatusCode::PAYLOAD_TOO_LARGE,
             Self::RequestBodyTimeout => poem::http::StatusCode::REQUEST_TIMEOUT,
-            Self::NoAdminAccess | Self::NoAdminPermission(_) | Self::TargetUserOutranksAdmin => {
-                poem::http::StatusCode::FORBIDDEN
-            }
+            Self::NoAdminAccess
+            | Self::NoAdminPermission(_)
+            | Self::TargetUserOutranksAdmin
+            | Self::SessionNotApproved
+            | Self::ImpersonationRefused(_) => poem::http::StatusCode::FORBIDDEN,
             Self::SessionLimitReached => poem::http::StatusCode::TOO_MANY_REQUESTS,
-            Self::SessionNotApproved | Self::ImpersonationRefused(_) => {
-                poem::http::StatusCode::FORBIDDEN
-            }
             Self::ClusterPeerUnreachable(_) => poem::http::StatusCode::BAD_GATEWAY,
             _ => poem::http::StatusCode::INTERNAL_SERVER_ERROR,
         }
