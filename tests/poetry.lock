@@ -861,14 +861,14 @@ ssh = ["bcrypt (>=3.1.5)"]
 
 [[package]]
 name = "deepmerge"
-version = "3.0.1"
+version = "4.0.1"
 description = "A toolset for deeply merging Python dictionaries."
 optional = false
 python-versions = ">=3.8"
 groups = ["main"]
 files = [
-    {file = "deepmerge-3.0.1-py3-none-any.whl", hash = "sha256:35c96f6a68fcf90719a5b31d9f8042ecef6c00fb56836660d33455d0f5cfda65"},
-    {file = "deepmerge-3.0.1.tar.gz", hash = "sha256:35b39a4cb92cf328d6eca61cbbf65f68a37c2ceb3085f0f853cbb2e52a59fc23"},
+    {file = "deepmerge-4.0.1-py3-none-any.whl", hash = "sha256:6da2dd853cc51abb3968436b22bc0e9e72783c563e8116157822f81a50092b00"},
+    {file = "deepmerge-4.0.1.tar.gz", hash = "sha256:202ddf31db72511b14999f3a80e2067c410ee56a32a2030316a9fe529b6d7438"},
 ]
 
 [package.extras]
@@ -2871,4 +2871,4 @@ propcache = ">=0.2.1"
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.10"
-content-hash = "79a93a4c64667d709b830776fa9e97055f4f64e7247f8242196c688be00f2b0d"
+content-hash = "d3182f5bfc6e6dc9382259c079e3b6b67fa355e0d03b25eed39669905655e7ca"
